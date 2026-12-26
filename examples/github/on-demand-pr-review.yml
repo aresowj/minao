@@ -141,27 +141,23 @@ jobs:
       - *trusted
       - *install
 
-      - name: Compute closed PR cancellation group
-        id: decide
-        if: github.event_name == 'pull_request' && github.event.action == 'closed'
-        shell: bash
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          {
-            echo "should_run=false"
-            echo "concurrency_group=pr-review-${PR_NUMBER}"
-          } >> "$GITHUB_OUTPUT"
-
       - name: Evaluate the review trigger
         id: decide
-        if: github.event_name != 'pull_request' || github.event.action != 'closed'
         shell: bash
         env:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
+          EVENT_NAME: ${{ github.event_name }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" && "$PR_ACTION" == "closed" ]]; then
+            {
+              echo "should_run=false"
+              echo "concurrency_group=pr-review-${PR_NUMBER}"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           "$MINAO_BIN" ci gate --github-output
 
       - name: Clean up trusted reviewer

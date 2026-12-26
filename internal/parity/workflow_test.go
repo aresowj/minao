@@ -58,7 +58,7 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		"startsWith(github.event.comment.body, '/review')",
 		"github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository",
 		"if: github.event_name != 'pull_request' || github.event.action != 'closed'",
-		"name: Compute closed PR cancellation group",
+		"if [[ \"$EVENT_NAME\" == \"pull_request\" && \"$PR_ACTION\" == \"closed\" ]]; then",
 		"echo \"concurrency_group=pr-review-${PR_NUMBER}\"",
 		"ref: ${{ steps.pr_head.outputs.checkout_ref }}",
 		"fetch-depth: 0\n          persist-credentials: false",
