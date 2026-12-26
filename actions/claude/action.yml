@@ -1,0 +1,80 @@
+name: Run Claude review
+description: >-
+  Run the Claude Code review action with either the Claude Code OAuth token or
+  Anthropic Workload Identity Federation. This composite action is the CI
+  bridge for the local Claude binary adapter; it emits the Action execution
+  file consumed by the adapter's finalize stage. Local Claude binary auth is
+  handled separately by the adapter's opt-in credential/profile configuration.
+
+inputs:
+  auth-mode:
+    description: 'Authentication mode: `oauth` or `wif`.'
+    required: true
+  claude-oauth-token:
+    description: Claude Code OAuth token (used for auth-mode oauth).
+    required: false
+    default: ''
+  anthropic-federation-rule-id:
+    description: Workload Identity Federation rule id (used for auth-mode wif).
+    required: false
+    default: ''
+  anthropic-organization-id:
+    description: Anthropic organization id for WIF.
+    required: false
+    default: ''
+  anthropic-service-account-id:
+    description: Anthropic service account id for WIF.
+    required: false
+    default: ''
+  anthropic-workspace-id:
+    description: Anthropic workspace id for WIF.
+    required: false
+    default: ''
+  github-token:
+    description: GITHUB_TOKEN passed to the Claude action.
+    required: true
+  prompt:
+    description: Review prompt from the prepare stage.
+    required: true
+  claude-args:
+    description: Quoted Claude CLI arguments from the prepare stage.
+    required: true
+
+outputs:
+  execution_file:
+    description: Claude execution transcript path, when the action emitted one.
+    value: ${{ steps.claude_oauth.outputs.execution_file || steps.claude_wif.outputs.execution_file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run Claude review via Claude Code OAuth Token (subscription)
+      id: claude_oauth
+      if: inputs.auth-mode == 'oauth'
+      uses: anthropics/claude-code-action@acfe7992852970efb4fee683d63d628e3e52df67 # v1.0.286
+      with:
+        claude_code_oauth_token: ${{ inputs.claude-oauth-token }}
+        github_token: ${{ inputs.github-token }}
+        plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+        plugins: "code-review@claude-plugins-official"
+        prompt: ${{ inputs.prompt }}
+        claude_args: ${{ inputs.claude-args }}
+        display_report: "true"
+        show_full_output: "true"
+
+    - name: Run Claude review via Anthropic Workload Identity Federation
+      id: claude_wif
+      if: inputs.auth-mode == 'wif'
+      uses: anthropics/claude-code-action@acfe7992852970efb4fee683d63d628e3e52df67 # v1.0.286
+      with:
+        anthropic_federation_rule_id: ${{ inputs.anthropic-federation-rule-id }}
+        anthropic_organization_id: ${{ inputs.anthropic-organization-id }}
+        anthropic_service_account_id: ${{ inputs.anthropic-service-account-id }}
+        anthropic_workspace_id: ${{ inputs.anthropic-workspace-id }}
+        github_token: ${{ inputs.github-token }}
+        plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+        plugins: "code-review@claude-plugins-official"
+        prompt: ${{ inputs.prompt }}
+        claude_args: ${{ inputs.claude-args }}
+        display_report: "true"
+        show_full_output: "true"

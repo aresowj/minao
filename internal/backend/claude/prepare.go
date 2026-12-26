@@ -1,0 +1,507 @@
+// Package claude implements the Claude Code review backend: prompt and
+// argument preparation compatible with the legacy on-demand workflow, an
+// isolated local-binary adapter (native /review for compatible Git targets,
+// headless prompt mode for standalone material), and conservative failure
+// classification from the final structured transcript result.
+package claude
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+const (
+	// DefaultMaxTurns bounds one review session's assistant turns.
+	DefaultMaxTurns = 12
+	// DefaultEffort is used when a request leaves effort unset or "default".
+	DefaultEffort = "medium"
+)
+
+// PromptArgs is the prepare contract consumed by the Claude Code Action. The
+// JSON field names match the legacy `pr-review-claude.mjs prepare --json`
+// output and GitHub output keys.
+type PromptArgs struct {
+	ClaudePrompt string `json:"claude_prompt"`
+	ClaudeArgs   string `json:"claude_args"`
+}
+
+// PrepareInput is the typed port of the environment consumed by the legacy
+// buildClaudePromptAndArgs function.
+type PrepareInput struct {
+	PRNumber         string
+	AutoFix          bool
+	ReviewMode       string
+	LastReviewedSHA  string
+	ReviewHead       string
+	ReviewBase       string
+	Model            string
+	Effort           string
+	GitHubRepository string
+	GitHubWorkspace  string
+	Home             string
+}
+
+// PrepareEnvNames lists the environment variables read by the legacy prepare
+// CLI. They are the only inputs that cross the Action preparation boundary.
+var PrepareEnvNames = []string{
+	"PR_NUMBER",
+	"AUTO_FIX",
+	"REVIEW_MODE",
+	"LAST_REVIEWED_SHA",
+	"REVIEW_HEAD",
+	"REVIEW_BASE",
+	"MODEL",
+	"EFFORT",
+	"GITHUB_REPOSITORY",
+	"GITHUB_WORKSPACE",
+	"HOME",
+}
+
+// BuildClaudePromptAndArgsFromEnv maps the legacy environment names into
+// PrepareInput and builds the prompt and quoted claude_args string.
+func BuildClaudePromptAndArgsFromEnv(env map[string]string) (PromptArgs, error) {
+	if env == nil {
+		env = map[string]string{}
+	}
+	return BuildClaudePromptAndArgs(PrepareInput{
+		PRNumber:         env["PR_NUMBER"],
+		AutoFix:          env["AUTO_FIX"] == "true",
+		ReviewMode:       env["REVIEW_MODE"],
+		LastReviewedSHA:  env["LAST_REVIEWED_SHA"],
+		ReviewHead:       env["REVIEW_HEAD"],
+		ReviewBase:       env["REVIEW_BASE"],
+		Model:            env["MODEL"],
+		Effort:           env["EFFORT"],
+		GitHubRepository: env["GITHUB_REPOSITORY"],
+		GitHubWorkspace:  env["GITHUB_WORKSPACE"],
+		Home:             env["HOME"],
+	})
+}
+
+var (
+	safeModelRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/@:+-]*$`)
+	safeRefRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
+	repoSlugRe   = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+	digitsRe     = regexp.MustCompile(`^[0-9]+$`)
+	effortValues = map[string]bool{
+		"low": true, "medium": true, "high": true, "xhigh": true, "max": true,
+	}
+)
+
+// BuildClaudePromptAndArgs builds the legacy `/code-review:code-review`
+// prompt and the shell-quoted `claude_args` string for the Claude Code
+// Action. Normal inputs are byte-identical to the legacy implementation;
+// values that could split or inject arguments are rejected, and every
+// generated token is quoted for the Action's shell-quote parser.
+func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
+	if strings.TrimSpace(in.PRNumber) == "" {
+		return PromptArgs{}, errors.New("PR_NUMBER is required")
+	}
+	if !digitsRe.MatchString(in.PRNumber) || in.PRNumber == "0" {
+		return PromptArgs{}, errors.New("PR_NUMBER must be a positive integer")
+	}
+	if strings.TrimSpace(in.Model) == "" {
+		return PromptArgs{}, errors.New("MODEL is required")
+	}
+	if !safeModelRe.MatchString(in.Model) || len(in.Model) > 128 {
+		return PromptArgs{}, fmt.Errorf("MODEL contains unsupported characters: %q", in.Model)
+	}
+	if strings.TrimSpace(in.Effort) == "" {
+		return PromptArgs{}, errors.New("EFFORT is required")
+	}
+	if !safeModelRe.MatchString(in.Effort) || len(in.Effort) > 64 {
+		return PromptArgs{}, fmt.Errorf("EFFORT contains unsupported characters: %q", in.Effort)
+	}
+	if in.GitHubRepository != "" && (!repoSlugRe.MatchString(in.GitHubRepository) || len(in.GitHubRepository) > 200) {
+		return PromptArgs{}, fmt.Errorf("GITHUB_REPOSITORY must be owner/name: %q", in.GitHubRepository)
+	}
+	for name, value := range map[string]string{
+		"LAST_REVIEWED_SHA": in.LastReviewedSHA,
+		"REVIEW_HEAD":       in.ReviewHead,
+		"REVIEW_BASE":       in.ReviewBase,
+	} {
+		if value == "" {
+			continue
+		}
+		if !safeRefRe.MatchString(value) || len(value) > 128 {
+			return PromptArgs{}, fmt.Errorf("%s contains unsupported characters", name)
+		}
+	}
+	if err := validatePathValue("HOME", in.Home); err != nil {
+		return PromptArgs{}, err
+	}
+	if err := validatePathValue("GITHUB_WORKSPACE", in.GitHubWorkspace); err != nil {
+		return PromptArgs{}, err
+	}
+
+	prompt := "/code-review:code-review"
+	if in.AutoFix {
+		prompt += " --fix"
+		// `dontAsk` has nobody to approve a denied call, so say up front which
+		// read commands are unavailable and what to use instead.
+		prompt += " Use `gh pr diff`/`gh pr view` to read the change: `git diff`, `git log` and `git show` are denied in this run."
+	}
+	prompt += fmt.Sprintf(" %s/pull/%s — Return your complete review in your final response. Do NOT post comments to GitHub directly. Run all subagents synchronously (never use run_in_background or async agents), and do not end your turn until all subagents have returned and your complete review is written.", in.GitHubRepository, in.PRNumber)
+	if in.ReviewMode == "incremental" {
+		prompt += fmt.Sprintf(" INCREMENTAL REVIEW: this PR was reviewed up to commit %s; the head is now %s. Report new findings only for changes made after %s. Then check each finding of the previous AI review (read it with `gh pr view %s --json reviews`) and state whether it is addressed.", in.LastReviewedSHA, in.ReviewHead, in.LastReviewedSHA, in.PRNumber)
+		if in.ReviewBase != "" && in.ReviewBase != in.LastReviewedSHA {
+			prompt += fmt.Sprintf(" The base branch was merged into this PR since %s, so `git log %s..%s` also lists the base branch's own commits. Those belong to other PRs: do not review or report findings on them. The PR's own changes since the last review are exactly `git diff %s..%s` (%s is a local commit: %s with that merge applied); conflict resolutions in the merge commit are in scope.", in.LastReviewedSHA, in.LastReviewedSHA, in.ReviewHead, in.ReviewBase, in.ReviewHead, in.ReviewBase, in.LastReviewedSHA)
+		}
+	}
+	prompt += " End with exactly one standalone line, choosing exactly one of these values: Review verdict: APPROVE; Review verdict: COMMENT; Review verdict: REQUEST_CHANGES. APPROVE only when there are no actionable findings; REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking findings. The runner uses this line to choose the GitHub review event."
+
+	args := buildClaudeArgsString(in)
+	return PromptArgs{ClaudePrompt: prompt, ClaudeArgs: args}, nil
+}
+
+func validatePathValue(name, value string) error {
+	if value == "" {
+		return nil
+	}
+	if len(value) > 4096 {
+		return fmt.Errorf("%s is too long", name)
+	}
+	for _, r := range value {
+		if r == 0 || r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%s contains control characters", name)
+		}
+	}
+	return nil
+}
+
+func buildClaudeArgsString(in PrepareInput) string {
+	var parts []string
+	if in.AutoFix {
+		parts = append(parts, "--allowedTools")
+		for _, rule := range claudeAllowedRules(true) {
+			parts = append(parts, quoteShell(rule))
+		}
+	}
+	parts = append(parts, "--disallowedTools")
+	for _, rule := range claudeDisallowedRules(in.AutoFix, in.Home, in.GitHubWorkspace) {
+		parts = append(parts, quoteShell(rule))
+	}
+	// Model and effort are validated to safe tokens and emitted unquoted, as
+	// in the frozen legacy contract. All rules and the settings JSON are
+	// emitted as single-quoted tokens.
+	parts = append(parts,
+		"--model", in.Model,
+		"--effort", in.Effort,
+		"--max-turns", strconv.Itoa(DefaultMaxTurns),
+		"--settings", quoteShell(claudeSettingsJSON),
+	)
+	if in.AutoFix {
+		parts = append(parts, "--permission-mode", "dontAsk")
+	}
+	return strings.Join(parts, " ")
+}
+
+const claudeSettingsJSON = `{"disableAllHooks":true}`
+
+// claudeAllowedRules returns the exact auto-fix allowlist from the legacy
+// contract. Read-only legacy arguments do not pass an allowlist.
+func claudeAllowedRules(autoFix bool) []string {
+	rules := []string{
+		"Read",
+		"Grep",
+		"Glob",
+		"Edit",
+		"Write",
+		"TodoWrite",
+		"Agent",
+		"Skill",
+		"Bash(git status:*)",
+		"Bash(git add:*)",
+		"Bash(git commit:*)",
+		"Bash(gh pr view:*)",
+		"Bash(gh pr diff:*)",
+		"Bash(gh pr list:*)",
+		"Bash(git rev-parse:*)",
+		"Bash(git merge-base:*)",
+		"Bash(git ls-files:*)",
+		"Bash(npm test:*)",
+		"Bash(npm run test)",
+		"Bash(npm run lint)",
+		"Bash(npm run typecheck)",
+		"Bash(npm run test:behaviors)",
+		"Bash(npm run test:e2e)",
+		"Bash(npm run test:preflight)",
+		"Bash(npm run test:release-tools)",
+		"Bash(go test:*)",
+		"Bash(gofmt:*)",
+	}
+	if autoFix {
+		rules = append(rules, "Bash(git push)")
+	}
+	return rules
+}
+
+// claudeDisallowedRules returns the deny list from the legacy contract.
+// Auto-fix adds mutation, network, and persistence guards; read-only keeps
+// only ScheduleWakeup denied, matching the legacy Action prepare output.
+func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
+	rules := []string{"ScheduleWakeup"}
+	if !autoFix {
+		return rules
+	}
+	rules = append(rules,
+		"WebFetch",
+		"WebSearch",
+		"Edit(.git/**)",
+		"Edit(**/.git/**)",
+		"Edit(.claude/**)",
+		"Edit(**/.claude/**)",
+		"Edit(.husky/**)",
+		"Edit(**/.husky/**)",
+		"Edit(.mcp.json)",
+		"Edit(**/.mcp.json)",
+		"Edit(.claude.json)",
+		"Edit(**/.claude.json)",
+		"Edit(.github/actions/**)",
+		"Edit(.github/path-filters.json)",
+		"Edit(.github/pr-reviewer-*.json)",
+		"Edit(**/.github/pr-reviewer-*.json)",
+		"Edit(.github/prompts/**)",
+		"Edit(**/.github/prompts/**)",
+		"Edit(scripts/pr-review*)",
+		"Edit(**/scripts/pr-review*)",
+		"Edit(patches/**)",
+		"Edit(**/patches/**)",
+		"Bash(curl:*)",
+		"Bash(wget:*)",
+		"Bash(ssh:*)",
+		"Bash(scp:*)",
+		"Bash(nc:*)",
+		"Bash(gh api:*)",
+		"Bash(gh secret:*)",
+		"Bash(gh workflow:*)",
+		"Bash(gh auth:*)",
+		"Bash(git remote:*)",
+		"Bash(git config:*)",
+		"Bash(docker:*)",
+		"Bash(podman:*)",
+		"Bash(kubectl:*)",
+		"Bash(git push -*)",
+		"Bash(git push origin:*)",
+		"Bash(git checkout:*)",
+		"Bash(git switch:*)",
+		"Bash(git reset:*)",
+		"Bash(git rebase:*)",
+		"Bash(git merge:*)",
+		"Bash(git cherry-pick:*)",
+		"Bash(git restore:*)",
+		"Bash(git branch -D:*)",
+		"Bash(git fetch:*)",
+		"Bash(git clone:*)",
+		"Bash(git submodule:*)",
+		"Bash(npm install:*)",
+		"Bash(npm ci:*)",
+		"Bash(npm exec:*)",
+		"Bash(npm publish:*)",
+		"Bash(npm run -*)",
+		"Bash(npm run-script:*)",
+		"Bash(npx:*)",
+		"Bash(node:*)",
+	)
+	if home != "" {
+		homeRoot := "//" + strings.TrimPrefix(home, "/")
+		for _, homeFile := range []string{
+			".bashrc",
+			".bash_profile",
+			".profile",
+			".zshrc",
+			".zprofile",
+			".gitconfig",
+			".git-credentials",
+			".npmrc",
+			".claude.json",
+		} {
+			rules = append(rules, fmt.Sprintf("Edit(%s/%s)", homeRoot, homeFile))
+		}
+		for _, homeDir := range []string{".config", ".claude", ".ssh", ".local", ".opencode"} {
+			rules = append(rules, fmt.Sprintf("Edit(%s/%s/**)", homeRoot, homeDir))
+		}
+	}
+	if workspace != "" {
+		workspaceRoot := "//" + strings.TrimPrefix(workspace, "/")
+		for _, sensitiveDir := range []string{
+			".git",
+			".claude",
+			".husky",
+			".github/actions",
+			".github/prompts",
+			"patches",
+		} {
+			rules = append(rules, fmt.Sprintf("Edit(%s/%s/**)", workspaceRoot, sensitiveDir))
+		}
+		for _, sensitiveFile := range []string{
+			".mcp.json",
+			".claude.json",
+			".github/path-filters.json",
+		} {
+			rules = append(rules, fmt.Sprintf("Edit(%s/%s)", workspaceRoot, sensitiveFile))
+		}
+		rules = append(rules,
+			fmt.Sprintf("Edit(%s/.github/pr-reviewer-*.json)", workspaceRoot),
+			fmt.Sprintf("Edit(%s/scripts/pr-review*)", workspaceRoot),
+		)
+	}
+	return rules
+}
+
+// quoteShell returns a single-quoted POSIX shell word. Reading it with
+// SplitShellWords reproduces the original string exactly.
+func quoteShell(value string) string {
+	if value == "" {
+		return "''"
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// SplitShellWords parses the simple POSIX quoting emitted by the prepare
+// contract. It is intended for tests and consumers that need argv tokens from
+// claude_args without spawning a shell.
+func SplitShellWords(value string) ([]string, error) {
+	var (
+		words   []string
+		current strings.Builder
+		started bool
+	)
+	flush := func() {
+		if started {
+			words = append(words, current.String())
+			current.Reset()
+			started = false
+		}
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			flush()
+		case '\'':
+			started = true
+			i++
+			closed := false
+			for i < len(value) {
+				if value[i] == '\'' {
+					closed = true
+					break
+				}
+				current.WriteByte(value[i])
+				i++
+			}
+			if !closed {
+				return nil, errors.New("unterminated single quote")
+			}
+		case '"':
+			started = true
+			i++
+			closed := false
+			for i < len(value) {
+				if value[i] == '"' {
+					closed = true
+					break
+				}
+				if value[i] == '\\' && i+1 < len(value) {
+					i++
+				}
+				current.WriteByte(value[i])
+				i++
+			}
+			if !closed {
+				return nil, errors.New("unterminated double quote")
+			}
+		case '\\':
+			started = true
+			if i+1 >= len(value) {
+				return nil, errors.New("trailing backslash")
+			}
+			i++
+			current.WriteByte(value[i])
+		default:
+			started = true
+			current.WriteByte(c)
+		}
+	}
+	flush()
+	return words, nil
+}
+
+// RunPrepare implements the legacy `prepare [--json]` CLI contract using the
+// supplied getenv and writers. It returns the process exit code: 0 on success,
+// 2 on usage or validation errors.
+func RunPrepare(args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if len(args) == 0 || args[0] != "prepare" {
+		writeUsage(stderr)
+		return 2
+	}
+	jsonMode := false
+	for _, arg := range args[1:] {
+		if arg == "--json" {
+			jsonMode = true
+			continue
+		}
+		fmt.Fprintf(stderr, "ERROR: Unsupported prepare option '%s'.\n", arg)
+		writeUsage(stderr)
+		return 2
+	}
+	env := make(map[string]string, len(PrepareEnvNames))
+	for _, name := range PrepareEnvNames {
+		env[name] = getenv(name)
+	}
+	prepared, err := BuildClaudePromptAndArgsFromEnv(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: prepare failed: %v\n", err)
+		return 2
+	}
+	if jsonMode {
+		encoder := json.NewEncoder(stdout)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(prepared); err != nil {
+			fmt.Fprintf(stderr, "ERROR: prepare failed: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+	outputPath := getenv("GITHUB_OUTPUT")
+	if outputPath == "" {
+		fmt.Fprintln(stderr, "ERROR: prepare requires GITHUB_OUTPUT (or --json for stdout).")
+		return 2
+	}
+	f, err := os.OpenFile(outputPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		fmt.Fprintf(stderr, "ERROR: prepare failed: %v\n", err)
+		return 2
+	}
+	_, writeErr := fmt.Fprintf(f, "claude_prompt=%s\nclaude_args=%s\n", prepared.ClaudePrompt, prepared.ClaudeArgs)
+	closeErr := f.Close()
+	if writeErr != nil || closeErr != nil {
+		if writeErr != nil {
+			fmt.Fprintf(stderr, "ERROR: prepare failed: %v\n", writeErr)
+		} else {
+			fmt.Fprintf(stderr, "ERROR: prepare failed: %v\n", closeErr)
+		}
+		return 2
+	}
+	return 0
+}
+
+func writeUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage: prepare [--json]")
+}
