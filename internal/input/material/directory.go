@@ -1,0 +1,679 @@
+package material
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/aresowj/freshayes/internal/review"
+)
+
+var excludedDirectoryNames = map[string]bool{
+	".git":         true,
+	".expo":        true,
+	".next":        true,
+	".venv":        true,
+	"__pycache__":  true,
+	"build":        true,
+	"coverage":     true,
+	"dist":         true,
+	"node_modules": true,
+	"target":       true,
+	"vendor":       true,
+}
+
+var secretDirectoryNames = map[string]bool{
+	".aws":   true,
+	".gnupg": true,
+	".ssh":   true,
+}
+
+var secretFileNames = map[string]bool{
+	".git-credentials": true,
+	".htpasswd":        true,
+	".netrc":           true,
+	".npmrc":           true,
+	".pypirc":          true,
+	"auth.json":        true,
+	"credentials":      true,
+	"credentials.json": true,
+	"id_dsa":           true,
+	"id_ecdsa":         true,
+	"id_ed25519":       true,
+	"id_rsa":           true,
+	"secret":           true,
+	"secrets":          true,
+}
+
+var secretFileSuffixes = []string{
+	".jks",
+	".key",
+	".keystore",
+	".p12",
+	".pem",
+	".pfx",
+	".secret",
+}
+
+var allowedEnvTemplates = map[string]bool{
+	".env.example":  true,
+	".env.sample":   true,
+	".env.template": true,
+}
+
+func isSecretFile(name string) bool {
+	lower := strings.ToLower(name)
+	if secretFileNames[lower] {
+		return true
+	}
+	if strings.HasPrefix(lower, ".env") && !allowedEnvTemplates[lower] {
+		return true
+	}
+	if strings.HasPrefix(lower, "secret.") || strings.HasPrefix(lower, "secrets.") {
+		return true
+	}
+	for _, suffix := range secretFileSuffixes {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *collectState) collectDirectory(ctx context.Context, rootArg, op string) error {
+	if err := ctx.Err(); err != nil {
+		return contextError(op, err)
+	}
+	absRoot, err := filepath.Abs(rootArg)
+	if err != nil {
+		return invalidError(op, "input directory %q: %v", rootArg, err)
+	}
+	canonical, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return invalidError(op, "input directory %q: %v", rootArg, err)
+	}
+	return s.walkDirectory(ctx, canonical, canonical, "", rootArg, nil, op)
+}
+
+func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, relDir, rootArg string, inherited []ignoreRule, op string) error {
+	if err := ctx.Err(); err != nil {
+		return contextError(op, err)
+	}
+	if s.stopped {
+		return nil
+	}
+	rules := inherited
+	ignoreLabel := sourceLabel(rootArg, joinRel(relDir, ".gitignore"))
+	ignorePath := filepath.Join(dirAbs, ".gitignore")
+	ignoreInfo, err := os.Lstat(ignorePath)
+	switch {
+	case err == nil:
+		if ignoreInfo.Mode()&os.ModeSymlink != 0 {
+			s.addLimitation("skipped symlink ignore file %q; treating its directory as ignored", ignoreLabel)
+			rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "symlink .gitignore"))
+		} else if ignoreInfo.Mode().IsRegular() {
+			if ignoreInfo.Size() > maxIgnoreFileBytes {
+				s.addLimitation("ignore file %q exceeds %d bytes; treating its directory as ignored", ignoreLabel, maxIgnoreFileBytes)
+				rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "oversized .gitignore"))
+			} else {
+				f, openErr := os.Open(ignorePath)
+				if openErr != nil {
+					s.addLimitation("ignore file %q could not be read; treating its directory as ignored", ignoreLabel)
+					rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "unreadable .gitignore"))
+				} else {
+					data, tooLarge, readErr := readLimited(ctx, f, maxIgnoreFileBytes)
+					f.Close()
+					if readErr != nil {
+						if ctxErr := ctx.Err(); ctxErr != nil {
+							return contextError(op, ctxErr)
+						}
+						s.addLimitation("ignore file %q could not be read; treating its directory as ignored", ignoreLabel)
+						rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "unreadable .gitignore"))
+					} else if tooLarge || !utf8.Valid(data) || strings.IndexByte(string(data), 0) >= 0 {
+						s.addLimitation("ignore file %q is invalid or oversized; treating its directory as ignored", ignoreLabel)
+						rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "invalid .gitignore"))
+					} else {
+						parsed, warnings := parseIgnoreFile(string(data), relDir, ignoreLabel)
+						for _, warning := range warnings {
+							s.addLimitation("%s", warning)
+						}
+						rules = appendRules(rules, parsed)
+					}
+				}
+			}
+		} else {
+			s.addLimitation("ignore path %q is not a regular file; treating its directory as ignored", ignoreLabel)
+			rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "non-regular .gitignore"))
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// No ignore file in this directory.
+	default:
+		s.addLimitation("ignore file %q could not be read; treating its directory as ignored", ignoreLabel)
+		rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "unreadable .gitignore"))
+	}
+
+	entries, err := os.ReadDir(dirAbs)
+	if err != nil {
+		if relDir != "" {
+			s.addLimitation("skipped unreadable directory %q: %v", sourceLabel(rootArg, relDir), err)
+			return nil
+		}
+		return invalidError(op, "input directory %q could not be read: %v", rootArg, err)
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return contextError(op, err)
+		}
+		if s.stopped {
+			return nil
+		}
+		name := entry.Name()
+		if name == ".git" {
+			continue
+		}
+		rel := joinRel(relDir, name)
+		label := sourceLabel(rootArg, rel)
+		absEntry := filepath.Join(dirAbs, name)
+
+		info, lstatErr := os.Lstat(absEntry)
+		if lstatErr != nil {
+			s.addLimitation("skipped entry %q: %v", label, lstatErr)
+			continue
+		}
+		effectivePath := absEntry
+		effectiveInfo := info
+		if info.Mode()&os.ModeSymlink != 0 {
+			resolved, resolveErr := filepath.EvalSymlinks(absEntry)
+			if resolveErr != nil {
+				s.addLimitation("skipped unresolvable symlink %q", label)
+				continue
+			}
+			if !withinRoot(rootCanon, resolved) {
+				s.addLimitation("skipped symlink outside scope %q", label)
+				continue
+			}
+			targetInfo, statErr := os.Stat(resolved)
+			if statErr != nil {
+				s.addLimitation("skipped symlink %q: %v", label, statErr)
+				continue
+			}
+			if targetInfo.IsDir() {
+				s.addLimitation("skipped symlink to directory %q", label)
+				continue
+			}
+			targetRel, relErr := filepath.Rel(rootCanon, resolved)
+			if relErr != nil {
+				s.addLimitation("skipped symlink %q: %v", label, relErr)
+				continue
+			}
+			targetRel = filepath.ToSlash(targetRel)
+			if reason, silent := protectedResolvedPath(targetRel); silent {
+				continue
+			} else if reason != "" {
+				s.addLimitation("skipped symlink %q to %s %q", label, reason, targetRel)
+				continue
+			}
+			if ignoreDecision(rules, targetRel, false) {
+				s.addLimitation("skipped ignored path %q", label)
+				continue
+			}
+			effectivePath = resolved
+			effectiveInfo = targetInfo
+		}
+
+		isDir := effectiveInfo.IsDir()
+		if isDir {
+			if excludedDirectoryNames[name] {
+				s.addLimitation("skipped excluded directory %q", label)
+				continue
+			}
+			if secretDirectoryNames[name] {
+				s.addLimitation("skipped secret directory %q", label)
+				continue
+			}
+		} else if effectiveInfo.Mode().IsRegular() {
+			if isSecretFile(name) {
+				s.addLimitation("skipped secret file %q", label)
+				continue
+			}
+		} else {
+			s.addLimitation("skipped non-regular entry %q", label)
+			continue
+		}
+
+		if ignoreDecision(rules, rel, isDir) {
+			s.addLimitation("skipped ignored path %q", label)
+			continue
+		}
+
+		if isDir {
+			if err := s.walkDirectory(ctx, rootCanon, effectivePath, rel, rootArg, rules, op); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.collectWalkFile(ctx, effectivePath, label, effectiveInfo, op); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *collectState) collectWalkFile(ctx context.Context, absPath, label string, info os.FileInfo, op string) error {
+	if err := ctx.Err(); err != nil {
+		return contextError(op, err)
+	}
+	if info.Size() > s.limits.MaxTextBytes {
+		s.addLimitation("skipped oversized file %q: %d bytes exceeds the %d-byte limit", label, info.Size(), s.limits.MaxTextBytes)
+		return nil
+	}
+	if s.fileCount >= s.limits.MaxFiles {
+		s.addLimitation("stopped collecting after %d files; further entries were skipped", s.limits.MaxFiles)
+		s.stopped = true
+		return nil
+	}
+	remaining := s.limits.MaxTotalTextBytes - s.textBytes
+	if remaining <= 0 {
+		s.addLimitation("stopped collecting at the %d-byte total text limit", s.limits.MaxTotalTextBytes)
+		s.stopped = true
+		return nil
+	}
+	readLimit := s.limits.MaxTextBytes
+	if remaining < readLimit {
+		readLimit = remaining
+	}
+	f, err := os.Open(absPath)
+	if err != nil {
+		s.addLimitation("skipped unreadable file %q: %v", label, err)
+		return nil
+	}
+	defer f.Close()
+	data, tooLarge, err := readLimited(ctx, f, readLimit)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return contextError(op, ctxErr)
+		}
+		s.addLimitation("skipped unreadable file %q: %v", label, err)
+		return nil
+	}
+	if tooLarge {
+		if readLimit < s.limits.MaxTextBytes {
+			s.addLimitation("stopped collecting at the %d-byte total text limit before %q", s.limits.MaxTotalTextBytes, label)
+			s.stopped = true
+			return nil
+		}
+		s.addLimitation("skipped oversized file %q: exceeds the %d-byte limit", label, s.limits.MaxTextBytes)
+		return nil
+	}
+	if err := validateTextBytes(data); err != nil {
+		if strings.Contains(err.Error(), "empty") {
+			s.addLimitation("skipped empty file %q", label)
+		} else {
+			s.addLimitation("skipped binary or non-UTF-8 file %q", label)
+		}
+		return nil
+	}
+	s.text = append(s.text, review.LabeledText{Label: label, Text: string(data)})
+	s.fileCount++
+	s.textBytes += int64(len(data))
+	return nil
+}
+
+func sourceLabel(rootArg, rel string) string {
+	if rel == "" {
+		return sanitizeLabel(filepath.ToSlash(filepath.Clean(rootArg)))
+	}
+	cleanRoot := filepath.Clean(rootArg)
+	var joined string
+	if cleanRoot == "." {
+		joined = filepath.FromSlash(rel)
+	} else {
+		joined = filepath.Join(cleanRoot, filepath.FromSlash(rel))
+	}
+	return sanitizeLabel(filepath.ToSlash(joined))
+}
+
+func joinRel(dir, name string) string {
+	if dir == "" {
+		return name
+	}
+	if name == "" {
+		return dir
+	}
+	return path.Join(dir, name)
+}
+
+// protectedResolvedPath checks every component of a symlink target's path
+// relative to the walk root so in-scope links cannot bypass secret, .git, or
+// excluded-directory filtering. A silent result means the target is inside
+// .git and should be skipped without a limitation.
+func protectedResolvedPath(rel string) (reason string, silent bool) {
+	if rel == "" || rel == "." {
+		return "", false
+	}
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		if part == ".git" {
+			return "", true
+		}
+		if excludedDirectoryNames[part] {
+			return "excluded directory", false
+		}
+		if secretDirectoryNames[part] {
+			return "secret directory", false
+		}
+		if i == len(parts)-1 && isSecretFile(part) {
+			return "secret file", false
+		}
+	}
+	return "", false
+}
+
+func withinRoot(root, candidate string) bool {
+	rel, err := filepath.Rel(root, candidate)
+	if err != nil {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// --- Ignore matcher ---------------------------------------------------------
+
+type ignoreRule struct {
+	base     string
+	pattern  string
+	source   string
+	regex    *regexp.Regexp
+	negate   bool
+	dirOnly  bool
+	matchAll bool
+}
+
+func ignoreAllRule(base, source, reason string) ignoreRule {
+	return ignoreRule{base: base, pattern: reason, source: source, matchAll: true}
+}
+
+func appendRule(rules []ignoreRule, rule ignoreRule) []ignoreRule {
+	out := make([]ignoreRule, len(rules), len(rules)+1)
+	copy(out, rules)
+	return append(out, rule)
+}
+
+func appendRules(rules, extra []ignoreRule) []ignoreRule {
+	if len(extra) == 0 {
+		return rules
+	}
+	out := make([]ignoreRule, len(rules), len(rules)+len(extra))
+	copy(out, rules)
+	return append(out, extra...)
+}
+
+func parseIgnoreFile(content, baseRel, source string) ([]ignoreRule, []string) {
+	var rules []ignoreRule
+	var warnings []string
+	lines := strings.Split(content, "\n")
+	for number, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		line = trimTrailingUnescapedSpaces(line)
+		if line == "" || line[0] == '#' {
+			continue
+		}
+		original := line
+		negate := false
+		if line[0] == '!' {
+			negate = true
+			line = line[1:]
+			if line == "" {
+				continue
+			}
+		}
+		dirOnly := false
+		if hasUnescapedTrailingSlash(line) {
+			dirOnly = true
+			line = line[:len(line)-1]
+		}
+		anchored := false
+		if strings.HasPrefix(line, "/") {
+			anchored = true
+			line = line[1:]
+		}
+		if line == "" {
+			continue
+		}
+		hasSlash := anchored || containsUnescapedSlash(line)
+		regexPattern, err := globToRegex(line)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("unsupported ignore pattern %q in %q (line %d): %v; treating its directory scope as ignored", original, source, number+1, err))
+			rules = append(rules, ignoreRule{base: baseRel, pattern: original, source: source, matchAll: true})
+			continue
+		}
+		if !hasSlash {
+			regexPattern = `(?:.*/)?` + regexPattern
+		}
+		re, err := regexp.Compile(`^` + regexPattern + `$`)
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("unsupported ignore pattern %q in %q (line %d); treating its directory scope as ignored", original, source, number+1))
+			rules = append(rules, ignoreRule{base: baseRel, pattern: original, source: source, matchAll: true})
+			continue
+		}
+		rules = append(rules, ignoreRule{
+			base:    baseRel,
+			pattern: original,
+			source:  source,
+			regex:   re,
+			negate:  negate,
+			dirOnly: dirOnly,
+		})
+	}
+	return rules, warnings
+}
+
+func ignoreDecision(rules []ignoreRule, rel string, isDir bool) bool {
+	ignored := false
+	for _, rule := range rules {
+		sub, ok := rule.relative(rel)
+		if !ok {
+			continue
+		}
+		if rule.matchAll {
+			ignored = true
+			continue
+		}
+		if rule.dirOnly && !isDir {
+			continue
+		}
+		if rule.regex.MatchString(sub) {
+			ignored = !rule.negate
+		}
+	}
+	return ignored
+}
+
+func (r ignoreRule) relative(rel string) (string, bool) {
+	if r.base == "" {
+		return rel, true
+	}
+	prefix := r.base + "/"
+	if !strings.HasPrefix(rel, prefix) {
+		return "", false
+	}
+	return strings.TrimPrefix(rel, prefix), true
+}
+
+func trimTrailingUnescapedSpaces(line string) string {
+	for len(line) > 0 && line[len(line)-1] == ' ' {
+		backslashes := 0
+		for i := len(line) - 2; i >= 0 && line[i] == '\\'; i-- {
+			backslashes++
+		}
+		if backslashes%2 == 1 {
+			break
+		}
+		line = line[:len(line)-1]
+	}
+	return line
+}
+
+func hasUnescapedTrailingSlash(line string) bool {
+	if !strings.HasSuffix(line, "/") {
+		return false
+	}
+	backslashes := 0
+	for i := len(line) - 2; i >= 0 && line[i] == '\\'; i-- {
+		backslashes++
+	}
+	return backslashes%2 == 0
+}
+
+func containsUnescapedSlash(line string) bool {
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '/' {
+			return true
+		}
+	}
+	return false
+}
+
+func globToRegex(pattern string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(pattern); {
+		c := pattern[i]
+		switch c {
+		case '\\':
+			if i+1 >= len(pattern) {
+				return "", errors.New("trailing escape")
+			}
+			i++
+			b.WriteString(regexp.QuoteMeta(string(pattern[i])))
+			i++
+		case '*':
+			if i+1 < len(pattern) && pattern[i+1] == '*' {
+				j := i
+				for j < len(pattern) && pattern[j] == '*' {
+					j++
+				}
+				if j < len(pattern) && pattern[j] == '/' {
+					b.WriteString(`(?:.*/)?`)
+					i = j + 1
+				} else {
+					b.WriteString(`.*`)
+					i = j
+				}
+			} else {
+				b.WriteString(`[^/]*`)
+				i++
+			}
+		case '?':
+			if i+1 < len(pattern) && pattern[i+1] == '(' {
+				return "", errors.New("extglob is not supported")
+			}
+			b.WriteString(`[^/]`)
+			i++
+		case '[':
+			class, next, err := translateCharacterClass(pattern, i)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(class)
+			i = next
+		case '{':
+			return "", errors.New("brace patterns are not supported")
+		case '@', '+', '!':
+			if i+1 < len(pattern) && pattern[i+1] == '(' {
+				return "", errors.New("extglob is not supported")
+			}
+			b.WriteString(regexp.QuoteMeta(string(c)))
+			i++
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+			i++
+		}
+	}
+	return b.String(), nil
+}
+
+func translateCharacterClass(pattern string, start int) (string, int, error) {
+	i := start + 1
+	if i >= len(pattern) {
+		return "", 0, errors.New("unterminated character class")
+	}
+	negated := false
+	if pattern[i] == '!' || pattern[i] == '^' {
+		negated = true
+		i++
+	}
+	var content strings.Builder
+	if i < len(pattern) && pattern[i] == ']' {
+		content.WriteString(`\]`)
+		i++
+	}
+	for i < len(pattern) && pattern[i] != ']' {
+		c := pattern[i]
+		if c == '[' {
+			return "", 0, errors.New("nested character classes are not supported")
+		}
+		if c == '\\' {
+			if i+1 >= len(pattern) {
+				return "", 0, errors.New("trailing escape in character class")
+			}
+			i++
+			escaped := pattern[i]
+			if strings.ContainsRune(`\.+*?()|[]{}^$-`, rune(escaped)) {
+				content.WriteByte('\\')
+			}
+			content.WriteByte(escaped)
+			i++
+			continue
+		}
+		if c == '^' {
+			content.WriteString(`\^`)
+			i++
+			continue
+		}
+		if c == '-' {
+			// Keep a range only when it sits between two class members.
+			if content.Len() == 0 || i+1 >= len(pattern) || pattern[i+1] == ']' {
+				content.WriteString(`\-`)
+			} else {
+				content.WriteByte('-')
+			}
+			i++
+			continue
+		}
+		content.WriteByte(c)
+		i++
+	}
+	if i >= len(pattern) {
+		return "", 0, errors.New("unterminated character class")
+	}
+	if content.Len() == 0 {
+		return "", 0, errors.New("empty character class")
+	}
+	var out strings.Builder
+	out.WriteByte('[')
+	if negated {
+		out.WriteByte('^')
+	}
+	out.WriteString(content.String())
+	out.WriteByte(']')
+	return out.String(), i + 1, nil
+}
