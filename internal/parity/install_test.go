@@ -25,7 +25,7 @@ func TestConsumerInstall(t *testing.T) {
 	if !ok {
 		t.Fatal("missing install script")
 	}
-	script, _, _ := strings.Cut(body, "\n\n")
+	script, _, _ := strings.Cut(body, "\n      - name:")
 	fixture := t.TempDir()
 	write := func(name, content string) {
 		path := filepath.Join(fixture, name)
@@ -71,7 +71,16 @@ echo "freshayes $BINARY_VERSION"
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Dir = t.TempDir()
-			cmd.Env = []string{"PATH=" + fixture + ":" + os.Getenv("PATH"), "FIXTURE=" + fixture, "ARCH=" + tc.arch, "RUNNER_ARCH=" + tc.runner, "RELEASE_VERSION=1.2.3", "GH_TOKEN=" + tc.token, "BINARY_VERSION=" + tc.version, "SHA256_" + strings.ToUpper(tc.arch) + "=" + tc.pin}
+			cmd.Env = []string{
+				"PATH=" + fixture + ":" + os.Getenv("PATH"),
+				"FIXTURE=" + fixture,
+				"ARCH=" + tc.arch,
+				"RUNNER_ARCH=" + tc.runner,
+				"RELEASE_VERSION=1.2.3",
+				"GH_TOKEN=" + tc.token,
+				"BINARY_VERSION=" + tc.version,
+				"SHA256_" + strings.ToUpper(tc.arch) + "=" + tc.pin,
+			}
 			if out, err := cmd.CombinedOutput(); (err == nil) != tc.success {
 				t.Fatalf("install: %v: %s", err, out)
 			}
