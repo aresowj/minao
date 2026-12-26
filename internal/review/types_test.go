@@ -197,6 +197,43 @@ func TestJSONExamples(t *testing.T) {
 	assertJSONRoundTrip(t, executionResult)
 }
 
+func TestExecutionResultResponseFormat(t *testing.T) {
+	if ResponseFormatMarkdown != "" {
+		t.Fatalf("zero-value ResponseFormatMarkdown = %q, want empty", ResponseFormatMarkdown)
+	}
+	if !ResponseFormatMarkdown.Valid() || !ResponseFormatStructured.Valid() {
+		t.Fatal("known response formats must be valid")
+	}
+	if ResponseFormat("json").Valid() {
+		t.Fatal("unsupported response format must be invalid")
+	}
+
+	var raw ExecutionResult
+	if raw.ResponseFormat != ResponseFormatMarkdown {
+		t.Fatalf("zero ExecutionResult format = %q, want markdown", raw.ResponseFormat)
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatalf("marshal raw ExecutionResult: %v", err)
+	}
+	if strings.Contains(string(encoded), "response_format") {
+		t.Fatalf("zero response format must be omitted: %s", encoded)
+	}
+	assertJSONRoundTrip(t, raw)
+
+	structured := ExecutionResult{
+		Status:         StatusCompleted,
+		ResponseFormat: ResponseFormatStructured,
+		Verdict:        VerdictPass,
+		Summary:        "Structured only.",
+		Limitations:    []string{"partial checkout"},
+	}
+	if structured.ResponseFormat != ResponseFormatStructured {
+		t.Fatalf("structured format = %q", structured.ResponseFormat)
+	}
+	assertJSONRoundTrip(t, structured)
+}
+
 func TestIncompleteReviewHandling(t *testing.T) {
 	completedAttempt := Attempt{
 		Backend: "opencode",

@@ -16,7 +16,15 @@ import (
 )
 
 func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionResult, error) {
-	parsed, err := e.parser.Parse(result.Markdown, output.ParseOptions{Diagnostics: e.opts.Diagnostics})
+	parseOpts := output.ParseOptions{Diagnostics: e.opts.Diagnostics}
+	if result.ResponseFormat != review.ResponseFormatMarkdown {
+		return output.NormalizeExecutionResult(result, parseOpts)
+	}
+	if strings.TrimSpace(result.Markdown) == "" {
+		return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "engine.parse",
+			errors.New("completed review response is empty"))
+	}
+	parsed, err := e.parser.Parse(result.Markdown, parseOpts)
 	if err != nil {
 		if review.ErrorClassOf(err) == review.ClassInternal {
 			return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "engine.parse", err)
@@ -37,10 +45,11 @@ func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionR
 	}
 	parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
 	parsed.Markdown = result.Markdown
-	if parsed.Verdict == "" {
+	if !parsed.Verdict.Valid() {
 		parsed.Verdict = review.VerdictComment
 	}
-	return parsed, nil
+	parsed.ResponseFormat = review.ResponseFormatStructured
+	return output.NormalizeExecutionResult(parsed, parseOpts)
 }
 
 func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext) (review.ReviewResult, error) {

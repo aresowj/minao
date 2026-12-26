@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/prompt"
 	"github.com/aresowj/minao/internal/provider"
@@ -827,6 +828,247 @@ func TestMalformedResultNeverFailsOverOrApproves(t *testing.T) {
 	if first.callCount() != 1 || second.callCount() != 0 {
 		t.Fatalf("calls first=%d second=%d, want 1/0", first.callCount(), second.callCount())
 	}
+}
+
+func TestStructuredResultBypassesRawParserAndKeepsVerdict(t *testing.T) {
+	t.Run("structured only pass", func(t *testing.T) {
+		parserCalls := 0
+		backend := &fakeBackend{
+			id: "opencode",
+			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+				return review.ExecutionResult{
+					Status:         review.StatusCompleted,
+					ResponseFormat: review.ResponseFormatStructured,
+					Verdict:        review.VerdictPass,
+					Summary:        "Structured summary.",
+					// Conflicting Markdown must not be reparsed over the structured verdict.
+					Markdown: "Review verdict: REQUEST_CHANGES\n",
+				}, nil
+			},
+		}
+		engine := mustEngine(t, Options{
+			Registry:  mustDefaultRegistry(t),
+			Discovery: okDiscovery(t),
+			Source:    &fakeSource{context: sampleContext()},
+			Backends:  map[string]review.Backend{"deepseek": backend},
+			Parser: ParserFunc(func(string, output.ParseOptions) (review.ExecutionResult, error) {
+				parserCalls++
+				return review.ExecutionResult{Status: review.StatusCompleted, Verdict: review.VerdictComment}, nil
+			}),
+		})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek",
+			ExplicitModel:    "deepseek/deepseek-flash",
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if parserCalls != 0 {
+			t.Fatalf("raw parser called %d times for structured result", parserCalls)
+		}
+		if outcome.Result.Status != review.StatusCompleted || outcome.Result.Verdict != review.VerdictPass || !outcome.Result.Approved() {
+			t.Fatalf("structured result was altered: %+v", outcome.Result)
+		}
+		if outcome.Result.Summary != "Structured summary." || outcome.Result.Markdown != "Review verdict: REQUEST_CHANGES\n" {
+			t.Fatalf("summary/markdown were not preserved: %+v", outcome.Result)
+		}
+		if len(outcome.Result.Attempts) != 1 || outcome.Result.Attempts[0].Verdict != review.VerdictPass {
+			t.Fatalf("attempts = %+v", outcome.Result.Attempts)
+		}
+	})
+
+	t.Run("structured limitations withhold approval", func(t *testing.T) {
+		backend := &fakeBackend{
+			id: "opencode",
+			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+				return review.ExecutionResult{
+					Status:         review.StatusCompleted,
+					ResponseFormat: review.ResponseFormatStructured,
+					Verdict:        review.VerdictPass,
+					Summary:        "Partial inspection.",
+					Limitations:    []string{"binary asset skipped"},
+				}, nil
+			},
+		}
+		engine := mustEngine(t, Options{
+			Registry:  mustDefaultRegistry(t),
+			Discovery: okDiscovery(t),
+			Source:    &fakeSource{context: sampleContext()},
+			Backends:  map[string]review.Backend{"deepseek": backend},
+		})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek",
+			ExplicitModel:    "deepseek/deepseek-flash",
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if outcome.Result.Verdict != review.VerdictComment || outcome.Result.Approved() {
+			t.Fatalf("limitations must withhold approval: %+v", outcome.Result)
+		}
+		if !containsText(outcome.Result.Limitations, "binary asset skipped") {
+			t.Fatalf("limitations = %v", outcome.Result.Limitations)
+		}
+	})
+
+	t.Run("invalid structured location rejected", func(t *testing.T) {
+		backend := &fakeBackend{
+			id: "opencode",
+			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+				return review.ExecutionResult{
+					Status:         review.StatusCompleted,
+					ResponseFormat: review.ResponseFormatStructured,
+					Verdict:        review.VerdictChangesRequested,
+					Findings: []review.Finding{{
+						Severity:    review.SeverityHigh,
+						Description: "missing location",
+					}},
+				}, nil
+			},
+		}
+		engine := mustEngine(t, Options{
+			Registry:  mustDefaultRegistry(t),
+			Discovery: okDiscovery(t),
+			Source:    &fakeSource{context: sampleContext()},
+			Backends:  map[string]review.Backend{"deepseek": backend},
+		})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek",
+			ExplicitModel:    "deepseek/deepseek-flash",
+		}, nil)
+		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete {
+			t.Fatalf("err = %v (class %s)", err, review.ErrorClassOf(err))
+		}
+		if outcome.Result.Status != review.StatusFailed || outcome.Result.Approved() {
+			t.Fatalf("unexpected result: %+v", outcome.Result)
+		}
+	})
+}
+
+func TestEmptyRawResponseIsIncomplete(t *testing.T) {
+	for _, markdown := range []string{"", " \n\t "} {
+		backend := &fakeBackend{
+			id: "opencode",
+			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+				return review.ExecutionResult{
+					Status:   review.StatusCompleted,
+					Verdict:  review.VerdictPass,
+					Markdown: markdown,
+				}, nil
+			},
+		}
+		engine := mustEngine(t, Options{
+			Registry:  mustDefaultRegistry(t),
+			Discovery: okDiscovery(t),
+			Source:    &fakeSource{context: sampleContext()},
+			Backends:  map[string]review.Backend{"deepseek": backend},
+		})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek",
+			ExplicitModel:    "deepseek/deepseek-flash",
+		}, nil)
+		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete {
+			t.Fatalf("markdown %q: err = %v (class %s)", markdown, err, review.ErrorClassOf(err))
+		}
+		if outcome.Result.Status != review.StatusFailed || outcome.Result.Verdict != "" || outcome.Result.Approved() {
+			t.Fatalf("markdown %q: incomplete result: %+v", markdown, outcome.Result)
+		}
+		if len(outcome.Result.Attempts) != 1 || outcome.Result.Attempts[0].Status != review.StatusFailed {
+			t.Fatalf("markdown %q: attempts = %+v", markdown, outcome.Result.Attempts)
+		}
+	}
+}
+
+func TestInjectedParserHookForRawMarkdown(t *testing.T) {
+	const raw = "CUSTOM RAW REVIEW\nReview verdict: APPROVE\n"
+	parserCalls := 0
+	backend := &fakeBackend{
+		id: "opencode",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{
+				Status:   review.StatusCompleted,
+				Verdict:  review.VerdictPass,
+				Markdown: raw,
+			}, nil
+		},
+	}
+	engine := mustEngine(t, Options{
+		Registry:  mustDefaultRegistry(t),
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: sampleContext()},
+		Backends:  map[string]review.Backend{"deepseek": backend},
+		Parser: ParserFunc(func(response string, opts output.ParseOptions) (review.ExecutionResult, error) {
+			parserCalls++
+			if response != raw {
+				t.Fatalf("parser response = %q, want raw markdown", response)
+			}
+			return review.ExecutionResult{
+				Status:      review.StatusCompleted,
+				Verdict:     review.VerdictChangesRequested,
+				Summary:     "Parsed by injected hook.",
+				Limitations: []string{"hook limitation"},
+			}, nil
+		}),
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek",
+		ExplicitModel:    "deepseek/deepseek-flash",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if parserCalls != 1 {
+		t.Fatalf("parser calls = %d, want 1", parserCalls)
+	}
+	if outcome.Result.Verdict != review.VerdictChangesRequested || outcome.Result.Summary != "Parsed by injected hook." {
+		t.Fatalf("injected parser output was not used: %+v", outcome.Result)
+	}
+	if !containsText(outcome.Result.Limitations, "hook limitation") {
+		t.Fatalf("limitations = %v", outcome.Result.Limitations)
+	}
+	if outcome.Result.Markdown != raw {
+		t.Fatalf("raw markdown not preserved: %q", outcome.Result.Markdown)
+	}
+	if outcome.Result.Approved() {
+		t.Fatal("changes_requested result must not approve")
+	}
+
+	t.Run("parser incomplete result rejected", func(t *testing.T) {
+		backend := &fakeBackend{
+			id: "opencode",
+			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+				return review.ExecutionResult{Status: review.StatusCompleted, Markdown: "raw"}, nil
+			},
+		}
+		engine := mustEngine(t, Options{
+			Registry:  mustDefaultRegistry(t),
+			Discovery: okDiscovery(t),
+			Source:    &fakeSource{context: sampleContext()},
+			Backends:  map[string]review.Backend{"deepseek": backend},
+			Parser: ParserFunc(func(string, output.ParseOptions) (review.ExecutionResult, error) {
+				return review.ExecutionResult{Status: review.StatusSkipped}, nil
+			}),
+		})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek",
+			ExplicitModel:    "deepseek/deepseek-flash",
+		}, nil)
+		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete {
+			t.Fatalf("err = %v (class %s)", err, review.ErrorClassOf(err))
+		}
+		if outcome.Result.Approved() || outcome.Result.Status != review.StatusFailed {
+			t.Fatalf("result = %+v", outcome.Result)
+		}
+	})
+}
+
+func containsText(values []string, target string) bool {
+	for _, value := range values {
+		if strings.Contains(value, target) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestActionPrepareResumeBridgeAndSplitInvocation(t *testing.T) {
