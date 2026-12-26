@@ -1,0 +1,284 @@
+# FreshAyes configuration and provider registry
+
+FreshAyes ships its provider, harness, and generic pinned skill defaults as
+embedded JSON assets in `internal/provider/assets/`. Configuration only selects
+from or extends that data; target repositories cannot supply executable
+settings, binaries, endpoints, or policy changes.
+
+## Precedence and trust
+
+Configuration is loaded in descending precedence:
+
+1. **Explicit CLI settings** (`provider`, `model`, `effort`, `modelOptions`)
+2. **Trusted project config**: `<root>/.freshayes/config.json`
+3. **Personal config**: `os.UserConfigDir()/freshayes/config.json` and
+   `os.UserConfigDir()/freshayes/providers.json`
+4. **Embedded defaults** (`assets/providers.json` and `assets/skills.json`)
+
+Fields merge individually: non-empty `provider`, `model`, and `effort` override
+lower layers. `modelOptions` merge per selector and per provider key, so a
+higher layer replaces only the entries it names.
+
+Project trust is explicit:
+
+- Locally, `LoadOptions.TrustProjectConfig` must be true before
+  `<ProjectRoot>/.freshayes/config.json` is read. Without trust that file is
+  ignored (even if malformed or hostile).
+- `LoadOptions.TrustedRoot` is an explicitly trusted config root.
+- In CI (`LoadOptions.CI`), `TrustedRoot` is **required** and must resolve to a
+  different directory than `ProjectRoot`. Config is read only from
+  `<TrustedRoot>/.freshayes/config.json`; the PR checkout's config is ignored
+  even when `TrustProjectConfig` is set.
+
+Registry overlays may only:
+
+- Add **new** providers on an opt-in harness profile (`http` or `codex`).
+  Built-in providers cannot be modified.
+- Add aliases for existing providers (case-insensitive lookup; aliases cannot
+  collide with a provider or harness name and cannot form chains).
+
+The following are always denied:
+
+- Changing `fallbackList`, `defaultProvider`, `allowCommentModelOverride`,
+  `allowedCommentAssociations`, `reviewLabels`, or harnesses/binaries.
+- Adding providers on the non-opt-in `claude` or `opencode` harnesses.
+- Setting `baseURL` on non-HTTP profiles, using plain HTTP for a non-loopback
+  host, or embedding credentials in URLs.
+- Storing credential values. Credentials are environment variable **names**
+  (`authEnvVars`) validated as `^[A-Z][A-Z0-9_]*$`. Literal secret fields,
+  unknown fields, sensitive model-option headers, and invalid env names fail
+  validation without echoing values.
+- Making `read_only` false or widening a provider's capabilities past its
+  harness bounds.
+
+## Registry schema
+
+`assets/providers.json` (schema version 2):
+
+```json
+{
+  "version": 2,
+  "defaultProvider": "commandcode",
+  "allowCommentModelOverride": false,
+  "fallbackList": [
+    { "provider": "commandcode", "model": "commandcode/deepseek/deepseek-v4.1-flash" }
+  ],
+  "allowedCommentAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
+  "reviewLabels": { "ai-review:anthropic": "anthropic" },
+  "aliases": {},
+  "providers": {
+    "provider-id": {
+      "displayName": "Name",
+      "harness": "opencode",
+      "openWeight": true,
+      "manualOnly": false,
+      "model": "provider/model",
+      "modelNote": "description",
+      "effort": "default",
+      "authEnvVars": ["PROVIDER_API_KEY"],
+      "candidateEnvVars": ["PROVIDER_API_KEY"],
+      "probeEnvVar": "PROVIDER_API_KEY",
+      "profilePaths": ["~/.config/opencode"],
+      "profileAuthKey": "provider-id",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profileAuthFirst": false,
+      "profilePresenceFallback": false,
+      "authProbe": {
+        "kind": "http_status",
+        "envVar": "PROVIDER_API_KEY",
+        "baseURLEnvVar": "PROVIDER_API_BASE_URL",
+        "defaultBaseURL": "https://api.example.com",
+        "path": "/v1/models",
+        "header": "Authorization",
+        "prefix": "Bearer ",
+        "extraHeaders": {}
+      },
+      "baseURL": "https://only-for-http-harness.example/v1",
+      "capabilities": {
+        "read_only": true,
+        "network_access": true,
+        "max_input_bytes": 1048576,
+        "max_timeout_seconds": 600,
+        "supported_media_types": ["image/png"]
+      }
+    }
+  },
+  "harnesses": {
+    "harness-id": {
+      "displayName": "Name",
+      "kind": "cli",
+      "binary": "tool",
+      "fallbackBinaries": [],
+      "installNpmPackage": "@scope/tool",
+      "installNpmVersion": "1.2.3",
+      "promptFile": ".github/prompts/review-tool.md",
+      "invokeMode": "mode",
+      "allowedTools": [],
+      "doctorArgs": [],
+      "reviewArgs": [],
+      "timeoutSeconds": 1200,
+      "maxSteps": 20,
+      "optIn": false,
+      "capabilities": { "read_only": true, "network_access": true }
+    }
+  }
+}
+```
+
+Invariants validated by `Registry.Validate()` and `ValidateProvider`:
+
+- Every provider names an existing harness. `openWeight: true` requires the
+  `opencode` harness.
+- Every fallback entry names an existing **non-manual-only** provider and an
+  explicit model. Opt-in harnesses never appear in `fallbackList`.
+- A manual-only provider cannot be `defaultProvider`.
+- `allowCommentModelOverride` remains `false`; only known comment associations
+  are accepted.
+- Harness npm installs carry exact `x.y.z` versions.
+- Every harness and provider capability declares `read_only: true` and
+  positive input/timeout bounds. Provider capabilities may only narrow the
+  harness declaration.
+
+### Built-in providers
+
+The six original providers are preserved with the original fallback order:
+
+| Provider | Harness | Model | Notes |
+|---|---|---|---|
+| `commandcode` *(default)* | `opencode` | `commandcode/deepseek/deepseek-v4.1-flash` | fallback 1 |
+| `opencode-go` | `opencode` | `opencode-go/deepseek-v4.1-flash` | fallback 2 |
+| `opencode` | `opencode` | `opencode/muse-ember-1.1-free` | fallback 3 |
+| `openrouter` | `opencode` | `openrouter/deepseek/deepseek-v4.1-flash` | fallback 4 |
+| `deepseek` | `opencode` | `deepseek/deepseek-flash` | fallback 5, zero-token balance check |
+| `anthropic` | `claude` | `opus` | `manualOnly: true`; never automatic |
+
+`ai-review:anthropic` and `/review provider=anthropic` manually pin Anthropic
+Opus. Model overrides in PR comments remain ignored
+(`allowCommentModelOverride: false`).
+
+### Built-in harnesses and opt-in profiles
+
+- `claude` (Claude Code CLI, opens with `@anthropic-ai/claude-code@2.1.330`)
+- `opencode` (OpenCode CLI, `@opencode/cli@2.4.2`, `maxSteps: 20`)
+- `codex` (**opt-in**): Codex CLI profile, binary `codex`, media list declared
+- `http` (**opt-in**): OpenAI-compatible HTTP profile, no binary, requires a
+  provider `baseURL`
+
+Extra compatible HTTP provider (personal `providers.json` or trusted project
+config):
+
+```json
+{
+  "version": 1,
+  "providers": {
+    "local-llm": {
+      "displayName": "Local compatible model",
+      "harness": "http",
+      "model": "local/review-model",
+      "baseURL": "http://127.0.0.1:11434/v1",
+      "authEnvVars": ["LOCAL_LLM_API_KEY"],
+      "capabilities": {
+        "read_only": true,
+        "network_access": true,
+        "max_input_bytes": 524288,
+        "max_timeout_seconds": 300,
+        "supported_media_types": ["image/png"]
+      }
+    }
+  },
+  "aliases": { "local": "local-llm" }
+}
+```
+
+Remote endpoints must use HTTPS; plain HTTP is accepted only for `localhost`,
+`127.0.0.1`, and `::1`.
+
+## Configuration files
+
+`config.json` (personal or trusted project `.freshayes/config.json`):
+
+```json
+{
+  "version": 1,
+  "provider": "openrouter",
+  "model": "openrouter/deepseek/deepseek-v4.1-flash",
+  "effort": "default",
+  "modelOptions": {
+    "openrouter/deepseek/deepseek-v4.1-flash": {
+      "openrouter": {
+        "provider": { "order": ["DeepSeek"], "allow_fallbacks": false }
+      }
+    }
+  },
+  "providers": {},
+  "aliases": {}
+}
+```
+
+`providers.json` (personal only, schema version 1 or 2) accepts `providers`
+and `aliases` only. Unknown fields and unsupported versions are errors.
+Configuration files are bounded to 1 MiB and parsed strictly.
+
+### Model options (OpenRouter-compatible)
+
+`ModelOptions` maps a full model selector (or bare model ID) to per-provider
+overrides. In `config.json` the field is `modelOptions`; the CLI can parse the
+explicit `FRESHAYES_MODEL_OPTIONS` JSON string with `ParseModelOptions`.
+
+- A value with none of `settings`, `headers`, or `body` is shorthand request
+  `body` (legacy behavior).
+- A value with any of those keys is structured and may contain only those
+  keys; each must be a JSON object. Header values must be strings.
+- Sensitive headers (`Authorization`, `Cookie`, `x-api-key`, etc.) are rejected
+  so credentials stay in environment variables.
+- `LookupModelOptions(options, provider, model)` returns the OpenCode provider
+  ID, base model ID (any `#variant` suffix stripped), and matching config. It
+  checks the full selector, base selector, and bare model ID, then picks the
+  exact provider key or the sole provider key when unambiguous.
+
+## Selection and candidate usability
+
+`ResolveProvider(ctx, registry, input, discovery)` ports the legacy resolver:
+
+- `ExplicitProvider`/`ExplicitModel` produce source `explicit`.
+- `RepoProvider`/`RepoModel` (repository/config variables) produce source
+  `repo_var`.
+- Explicit/config selections never fall back. A missing provider is inferred
+  with `InferProviderForModel`: exact default-model match, then
+  `provider/model` namespace (including aliases), then `defaultProvider`.
+- With neither set, the fallback list is walked in order. Each attempt is
+  validated and checked through injected `Discovery`; failures are recorded as
+  secret-free attempts. Exhaustion returns `*NoUsableProviderError`.
+- `NextProvider(ctx, registry, excludes, discovery, opts)` returns the first
+  usable fallback entry whose `provider:model` key is not excluded, and never
+  offers manual-only Anthropic.
+
+`CheckCandidateUsability` is data-driven from the provider entry:
+
+1. `candidateEnvVars`: a non-empty env variable name satisfies usability
+   immediately.
+2. `probeEnvVar` + `authProbe`: if present, injected discovery runs the
+   declarative zero-token check (`balance` or `http_status`). A failed probe
+   fails that candidate immediately.
+3. `profileAuthKey` in `profileAuthPath`: OpenCode `auth.json` entry lookup,
+   disabled when `CheckOptions.FreshOpenCode` or
+   `CheckOptions.DisableProfileAuth` is set. `profileAuthFirst` moves this ahead
+   of env/probe checks (used by `deepseek`).
+4. `profilePresenceFallback` and `profilePaths`: legacy Anthropic profile path
+   presence fallback, disabled by `DisableProfileAuth` only.
+
+`OSDiscovery` implements environment lookup, home/path checks, secret-free
+`auth.json` key checks, and bounded stdlib HTTP probes (`DEEPSEEK_API_BASE_URL`,
+`ANTHROPIC_API_BASE_URL`, `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`). It never
+logs or returns credential values. Tests inject fake discovery and never call
+live endpoints. Zero `CheckOptions` matches legacy behavior (profiles allowed,
+no forced fresh-OpenCode isolation).
+
+## Generic pinned skills
+
+`assets/skills.json` pins only generic review skills:
+`pr-review-toolkit`, `code-review-and-quality`, `security-review`, and
+`gha-security-review`. Each entry pins an `owner/repo`, a 40-character lowercase
+commit SHA, a relative path, and an entrypoint. Validation rejects mutable
+refs, absolute paths, parent traversal, and duplicate names. Expo/React Native
+specific pins stay in the source repository and are not embedded here.

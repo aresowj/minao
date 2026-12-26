@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": 1,
+  "skills": [
+    {
+      "name": "pr-review-toolkit",
+      "repo": "anthropics/claude-plugins-official",
+      "commit": "0fbfda5a91f4adc311daca25acc99132f40f0b6e",
+      "path": "plugins/pr-review-toolkit",
+      "entrypoint": "commands/review-pr.md",
+      "description": "Generic PR review toolkit for structured multi-aspect pull request reviews."
+    },
+    {
+      "name": "code-review-and-quality",
+      "repo": "addyosmani/agent-skills",
+      "commit": "e997ac5b9a74eab332d5e9793bb38a38c8cfdd74",
+      "path": "skills/code-review-and-quality",
+      "entrypoint": "SKILL.md",
+      "description": "Structured diff review for correctness, security, performance, readability, and architecture."
+    },
+    {
+      "name": "security-review",
+      "repo": "getsentry/skills",
+      "commit": "a582c51ee29d0f35e6ac321340796f77d43da733",
+      "path": "skills/security-review",
+      "entrypoint": "SKILL.md",
+      "description": "Systematic security review for injection, authentication, and cryptography risks."
+    },
+    {
+      "name": "gha-security-review",
+      "repo": "getsentry/skills",
+      "commit": "a582c51ee29d0f35e6ac321340796f77d43da733",
+      "path": "skills/gha-security-review",
+      "entrypoint": "SKILL.md",
+      "description": "GitHub Actions workflow security review for pwn-request, injection, and leaked secrets."
+    }
+  ]
+}

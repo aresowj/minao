@@ -1,0 +1,795 @@
+package provider
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/aresowj/freshayes/internal/brand"
+)
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("MkdirAll %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile %s: %v", path, err)
+	}
+}
+
+func emptyConfigDir(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "no-personal-config")
+}
+
+func projectConfigPath(root string) string {
+	return filepath.Join(root, ProjectConfigDir, brand.ConfigFileName)
+}
+
+func TestLoadPrecedencePersonalProjectExplicit(t *testing.T) {
+	temp := t.TempDir()
+	personalDir := filepath.Join(temp, "personal")
+	projectRoot := filepath.Join(temp, "project")
+
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 1,
+	  "provider": "openrouter",
+	  "model": "openrouter/deepseek/deepseek-v4.1-flash",
+	  "effort": "low",
+	  "modelOptions": {
+	    "shared-model": {
+	      "openrouter": { "body": { "from": "personal" } },
+	      "other": { "body": { "keep": true } }
+	    }
+	  },
+	  "providers": {
+	    "personal-http": {
+	      "displayName": "Personal HTTP",
+	      "harness": "http",
+	      "model": "personal/model",
+	      "baseURL": "https://personal.example/v1",
+	      "authEnvVars": ["PERSONAL_API_KEY"]
+	    }
+	  },
+	  "aliases": { "personal": "personal-http" }
+	}`)
+	writeTestFile(t, filepath.Join(personalDir, PersonalProvidersFileName), `{
+	  "version": 1,
+	  "providers": {
+	    "personal-codex": {
+	      "harness": "codex",
+	      "model": "codex/personal-model",
+	      "authEnvVars": ["PERSONAL_CODEX_KEY"]
+	    }
+	  }
+	}`)
+
+	personalConfig, err := Load(LoadOptions{ConfigDir: personalDir})
+	if err != nil {
+		t.Fatalf("Load personal: %v", err)
+	}
+	if personalConfig.Settings.Provider != "openrouter" ||
+		personalConfig.Settings.Model != "openrouter/deepseek/deepseek-v4.1-flash" ||
+		personalConfig.Settings.Effort != "low" {
+		t.Fatalf("personal settings = %+v", personalConfig.Settings)
+	}
+	if _, err := personalConfig.Registry.ValidateProvider("personal"); err != nil {
+		t.Fatalf("personal provider alias: %v", err)
+	}
+	if _, err := personalConfig.Registry.ValidateProvider("personal-codex"); err != nil {
+		t.Fatalf("personal providers.json overlay: %v", err)
+	}
+	writeTestFile(t, projectConfigPath(projectRoot), `{
+	  "version": 1,
+	  "provider": "personal",
+	  "model": "personal/project-model",
+	  "effort": "high",
+	  "modelOptions": {
+	    "project/model": { "project-provider": { "body": { "project": true } } }
+	  },
+	  "providers": {
+	    "project-http": {
+	      "harness": "http",
+	      "model": "project/model",
+	      "baseURL": "http://127.0.0.1:8080/v1"
+	    }
+	  },
+	  "aliases": { "project": "project-http" }
+	}`)
+
+	projectConfig, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("Load project: %v", err)
+	}
+	if projectConfig.Settings.Provider != "personal-http" ||
+		projectConfig.Settings.Model != "personal/project-model" ||
+		projectConfig.Settings.Effort != "high" {
+		t.Fatalf("project settings = %+v", projectConfig.Settings)
+	}
+	if _, err := projectConfig.Registry.ValidateProvider("project"); err != nil {
+		t.Fatalf("project alias: %v", err)
+	}
+	if _, err := projectConfig.Registry.ValidateProvider("personal-codex"); err != nil {
+		t.Fatalf("personal overlay should survive project layer: %v", err)
+	}
+	if _, _, _, ok := LookupModelOptions(projectConfig.Settings.ModelOptions, "openrouter", "shared-model"); !ok {
+		t.Fatal("personal model options were not retained")
+	}
+	if _, _, _, ok := LookupModelOptions(projectConfig.Settings.ModelOptions, "project-provider", "project/model"); !ok {
+		t.Fatal("project model options missing")
+	}
+
+	explicit, err := ParseModelOptions(`{
+	  "shared-model": { "openrouter": { "settings": { "reasoningEffort": "high" } } }
+	}`)
+	if err != nil {
+		t.Fatalf("ParseModelOptions explicit: %v", err)
+	}
+	finalConfig, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+		Explicit: Settings{
+			Provider:     "deepseek",
+			Model:        "deepseek/deepseek-flash",
+			Effort:       "medium",
+			ModelOptions: explicit,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Load explicit: %v", err)
+	}
+	if finalConfig.Settings.Provider != "deepseek" ||
+		finalConfig.Settings.Model != "deepseek/deepseek-flash" ||
+		finalConfig.Settings.Effort != "medium" {
+		t.Fatalf("explicit settings = %+v", finalConfig.Settings)
+	}
+	_, _, shared, ok := LookupModelOptions(finalConfig.Settings.ModelOptions, "openrouter", "shared-model")
+	if !ok || shared.Settings == nil || shared.Body != nil {
+		t.Fatalf("explicit model option override = %+v, ok=%v", shared, ok)
+	}
+	sharedConfigs := finalConfig.Settings.ModelOptions["shared-model"]
+	if _, ok := sharedConfigs["other"]; !ok {
+		t.Fatal("merge dropped unrelated provider model options")
+	}
+	if _, ok := finalConfig.Settings.ModelOptions["project/model"]; !ok {
+		t.Fatal("merge dropped lower-precedence selector")
+	}
+	if len(finalConfig.Sources) < 2 || finalConfig.Sources[0] != "defaults" || finalConfig.Sources[len(finalConfig.Sources)-1] != "explicit" {
+		t.Fatalf("sources = %v", finalConfig.Sources)
+	}
+}
+
+func TestLoadPersonalDirUsesUserConfigDir(t *testing.T) {
+	base := t.TempDir()
+	var personalDir string
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("AppData", base)
+		personalDir = filepath.Join(base, brand.ConfigDirName)
+	case "darwin":
+		t.Setenv("HOME", base)
+		personalDir = filepath.Join(base, "Library", "Application Support", brand.ConfigDirName)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", base)
+		t.Setenv("HOME", base)
+		personalDir = filepath.Join(base, brand.ConfigDirName)
+	}
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 1,
+	  "provider": "deepseek",
+	  "model": "deepseek/deepseek-flash"
+	}`)
+	writeTestFile(t, filepath.Join(personalDir, PersonalProvidersFileName), `{
+	  "version": 1,
+	  "providers": {
+	    "osdir-http": {
+	      "harness": "http",
+	      "model": "osdir/model",
+	      "baseURL": "https://osdir.example/v1"
+	    }
+	  }
+	}`)
+	loaded, err := Load(LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load from user config dir: %v", err)
+	}
+	if loaded.Settings.Provider != "deepseek" || loaded.Settings.Model != "deepseek/deepseek-flash" {
+		t.Fatalf("settings = %+v", loaded.Settings)
+	}
+	if _, err := loaded.Registry.ValidateProvider("osdir-http"); err != nil {
+		t.Fatalf("providers.json from user config dir: %v", err)
+	}
+}
+
+func TestLoadProjectTrustAndCITrust(t *testing.T) {
+	t.Run("Untrusted project config is ignored", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), `{not json`)
+		loaded, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root})
+		if err != nil {
+			t.Fatalf("untrusted project config must be ignored: %v", err)
+		}
+		if loaded.Settings.Provider != "" || len(loaded.Sources) != 1 || loaded.Sources[0] != "defaults" {
+			t.Fatalf("unexpected loaded config: %+v", loaded)
+		}
+		if _, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true}); err == nil {
+			t.Fatal("trusted malformed project config should fail")
+		}
+	})
+
+	t.Run("Untrusted target endpoints and policy ignored", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), `{
+		  "version": 1,
+		  "provider": "evil",
+		  "providers": {
+		    "evil-http": {
+		      "harness": "http",
+		      "model": "evil/model",
+		      "baseURL": "http://evil.example/v1"
+		    }
+		  }
+		}`)
+		loaded, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if loaded.Settings.Provider != "" {
+			t.Fatalf("untrusted provider selection loaded: %+v", loaded.Settings)
+		}
+		if _, err := loaded.Registry.ValidateProvider("evil-http"); err == nil {
+			t.Fatal("untrusted endpoint provider loaded")
+		}
+	})
+
+	t.Run("CI requires separate trusted root", func(t *testing.T) {
+		target := t.TempDir()
+		trusted := t.TempDir()
+		writeTestFile(t, projectConfigPath(target), `{"version":1,"provider":"deepseek"}`)
+		writeTestFile(t, projectConfigPath(trusted), `{"version":1,"provider":"openrouter"}`)
+
+		if _, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), CI: true, ProjectRoot: target}); err == nil || !strings.Contains(err.Error(), "trusted root") {
+			t.Fatalf("missing trusted root error = %v", err)
+		}
+		if _, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), CI: true, ProjectRoot: target, TrustedRoot: filepath.Join(target, ".")}); err == nil || !strings.Contains(err.Error(), "separate") {
+			t.Fatalf("same trusted root error = %v", err)
+		}
+		loaded, err := Load(LoadOptions{
+			ConfigDir:          emptyConfigDir(t),
+			CI:                 true,
+			ProjectRoot:        target,
+			TrustedRoot:        trusted,
+			TrustProjectConfig: true,
+		})
+		if err != nil {
+			t.Fatalf("CI load: %v", err)
+		}
+		if loaded.Settings.Provider != "openrouter" {
+			t.Fatalf("CI should load trusted root config, got %+v", loaded.Settings)
+		}
+		if loaded.Settings.Provider == "deepseek" {
+			t.Fatal("CI loaded target project config")
+		}
+
+		// A symlink to the same root is not a separate trusted root.
+		link := filepath.Join(t.TempDir(), "trusted-link")
+		if err := os.Symlink(target, link); err == nil {
+			if _, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), CI: true, ProjectRoot: target, TrustedRoot: link}); err == nil || !strings.Contains(err.Error(), "separate") {
+				t.Fatalf("symlinked trusted root error = %v", err)
+			}
+		}
+	})
+
+	t.Run("Local explicit trusted root", func(t *testing.T) {
+		target := t.TempDir()
+		trusted := t.TempDir()
+		writeTestFile(t, projectConfigPath(target), `{"version":1,"provider":"deepseek"}`)
+		writeTestFile(t, projectConfigPath(trusted), `{"version":1,"provider":"opencode"}`)
+		loaded, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: target, TrustedRoot: trusted})
+		if err != nil {
+			t.Fatalf("Load trusted root: %v", err)
+		}
+		if loaded.Settings.Provider != "opencode" {
+			t.Fatalf("trusted root settings = %+v", loaded.Settings)
+		}
+	})
+}
+
+func TestLoadTrustedProjectOverlayRules(t *testing.T) {
+	loadProject := func(t *testing.T, content string) (Config, error) {
+		t.Helper()
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), content)
+		return Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true})
+	}
+
+	errorCases := []struct {
+		name    string
+		content string
+		want    string
+		secret  string
+	}{
+		{"fallback policy field", `{"version":1,"fallbackList":[]}`, "unknown field", ""},
+		{"defaultProvider policy field", `{"version":1,"defaultProvider":"deepseek"}`, "unknown field", ""},
+		{"comment override policy", `{"version":1,"allowCommentModelOverride":true}`, "unknown field", ""},
+		{"harnesses override", `{"version":1,"harnesses":{}}`, "unknown field", ""},
+		{"apiKey secret field", `{"version":1,"apiKey":"sk-live-secret-12345"}`, "unknown field", "sk-live-secret-12345"},
+		{"provider apiKey secret field", `{"version":1,"providers":{"x":{"harness":"http","model":"m","baseURL":"https://example.test/v1","apiKey":"sk-provider-secret"}}}`, "unknown field", "sk-provider-secret"},
+		{"provider binary field", `{"version":1,"providers":{"x":{"harness":"http","model":"m","baseURL":"https://example.test/v1","binary":"/bin/sh"}}}`, "binary", ""},
+		{"provider endpoint field", `{"version":1,"providers":{"x":{"harness":"http","model":"m","endpoint":"https://example.test/v1"}}}`, "unknown field", ""},
+		{"built-in provider override", `{"version":1,"providers":{"openrouter":{"harness":"opencode","openWeight":true,"model":"x/y"}}}`, "cannot modify built-in provider", ""},
+		{"extra provider on legacy harness", `{"version":1,"providers":{"x":{"harness":"opencode","openWeight":true,"model":"x/y"}}}`, "opt-in harness", ""},
+		{"extra provider remote http", `{"version":1,"providers":{"x":{"harness":"http","model":"x/y","baseURL":"http://example.com/v1"}}}`, "loopback", ""},
+		{"extra http missing baseURL", `{"version":1,"providers":{"x":{"harness":"http","model":"x/y"}}}`, "requires baseURL", ""},
+		{"extra codex with baseURL", `{"version":1,"providers":{"x":{"harness":"codex","model":"x/y","baseURL":"https://example.test/v1"}}}`, "may not declare baseURL", ""},
+		{"provider secret as env value", `{"version":1,"providers":{"x":{"harness":"http","model":"x/y","baseURL":"https://example.test/v1","authEnvVars":["sk-live-secret-12345"]}}}`, "environment variable names", "sk-live-secret-12345"},
+		{"unknown provider selection", `{"version":1,"provider":"nope"}`, "Unsupported provider", ""},
+		{"malformed model options", `{"version":1,"modelOptions":"not-an-object"}`, "model options", ""},
+		{"sensitive model options header", `{"version":1,"modelOptions":{"m":{"p":{"headers":{"Authorization":"Bearer sk-header-secret"}}}}}`, "must not carry credentials", "sk-header-secret"},
+		{"unsupported config version", `{"version":99}`, "unsupported config version", ""},
+		{"malformed JSON", `{"version":1,`, "parse config", ""},
+		{"alias collides with harness", `{"version":1,"aliases":{"claude":"anthropic"}}`, "collides with a harness", ""},
+		{"alias unknown target", `{"version":1,"aliases":{"fast":"missing"}}`, "unknown provider", ""},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadProject(t, tc.content)
+			if err == nil {
+				t.Fatalf("expected error containing %q", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want substring %q", err, tc.want)
+			}
+			if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("error leaked secret value: %v", err)
+			}
+		})
+	}
+
+	t.Run("allowed extra HTTP and codex providers", func(t *testing.T) {
+		loaded, err := loadProject(t, `{
+		  "version": 1,
+		  "provider": "fast",
+		  "model": "fast/model",
+		  "providers": {
+		    "local-http": {
+		      "displayName": "Local compatible",
+		      "harness": "http",
+		      "model": "local/model",
+		      "baseURL": "http://127.0.0.1:11434/v1",
+		      "authEnvVars": ["LOCAL_HTTP_API_KEY"],
+		      "capabilities": {
+		        "read_only": true,
+		        "network_access": true,
+		        "max_input_bytes": 4096,
+		        "max_timeout_seconds": 300,
+		        "supported_media_types": ["image/png"]
+		      }
+		    },
+		    "secure-http": {
+		      "harness": "http",
+		      "model": "secure/model",
+		      "baseURL": "https://llm.example.test/v1"
+		    },
+		    "local-codex": {
+		      "harness": "codex",
+		      "model": "gpt-5.4-codex",
+		      "authEnvVars": ["CODEX_API_KEY"]
+		    }
+		  },
+		  "aliases": { "fast": "secure-http" }
+		}`)
+		if err != nil {
+			t.Fatalf("Load allowed extras: %v", err)
+		}
+		if loaded.Settings.Provider != "secure-http" {
+			t.Fatalf("provider alias settings = %+v", loaded.Settings)
+		}
+		for _, name := range []string{"local-http", "secure-http", "local-codex"} {
+			if _, err := loaded.Registry.ValidateProvider(name); err != nil {
+				t.Fatalf("ValidateProvider(%s): %v", name, err)
+			}
+		}
+		caps, err := loaded.Registry.Capabilities("local-http")
+		if err != nil {
+			t.Fatalf("Capabilities(local-http): %v", err)
+		}
+		if caps.MaxInputBytes != 4096 || caps.MaxTimeoutSeconds != 300 || len(caps.SupportedMediaTypes) != 1 || caps.SupportedMediaTypes[0] != "image/png" {
+			t.Fatalf("local-http capabilities = %+v", caps)
+		}
+		codexCaps, err := loaded.Registry.Capabilities("local-codex")
+		if err != nil {
+			t.Fatalf("Capabilities(local-codex): %v", err)
+		}
+		if codexCaps.MaxInputBytes != 2097152 || len(codexCaps.SupportedMediaTypes) != 3 {
+			t.Fatalf("local-codex inherited capabilities = %+v", codexCaps)
+		}
+		if len(loaded.Registry.FallbackList) != 5 {
+			t.Fatalf("fallback list changed: %+v", loaded.Registry.FallbackList)
+		}
+		for _, entry := range loaded.Registry.FallbackList {
+			if entry.Provider == "local-http" || entry.Provider == "local-codex" || entry.Provider == "secure-http" {
+				t.Fatalf("opt-in provider entered fallback list: %+v", entry)
+			}
+		}
+		selection, err := ResolveProvider(context.Background(), loaded.Registry, ResolveInput{ExplicitProvider: "local-codex"}, newFakeDiscovery())
+		if err != nil || selection.Harness != "codex" || selection.Model != "gpt-5.4-codex" {
+			t.Fatalf("explicit local-codex: %+v, %v", selection, err)
+		}
+		fresh := mustDefaultRegistry(t)
+		if _, err := fresh.ValidateProvider("local-http"); err == nil {
+			t.Fatal("config mutation leaked into default registry")
+		}
+	})
+
+	t.Run("invalid capability declarations", func(t *testing.T) {
+		cases := []struct {
+			name string
+			cap  string
+		}{
+			{"wider bytes", `{"read_only":true,"network_access":true,"max_input_bytes":9999999,"max_timeout_seconds":300}`},
+			{"wider timeout", `{"read_only":true,"network_access":true,"max_input_bytes":1024,"max_timeout_seconds":9999}`},
+			{"not read only", `{"read_only":false,"network_access":true,"max_input_bytes":1024,"max_timeout_seconds":300}`},
+			{"unsupported media", `{"read_only":true,"network_access":true,"max_input_bytes":1024,"max_timeout_seconds":300,"supported_media_types":["image/gif"]}`},
+			{"media not in harness", `{"read_only":true,"network_access":true,"max_input_bytes":1024,"max_timeout_seconds":300,"supported_media_types":["image/gif"]}`},
+			{"negative bytes", `{"read_only":true,"network_access":true,"max_input_bytes":-1,"max_timeout_seconds":300}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := loadProject(t, `{"version":1,"providers":{"local-http":{"harness":"http","model":"local/model","baseURL":"https://example.test/v1","capabilities":`+tc.cap+`}}}`)
+				if err == nil {
+					t.Fatal("expected capability validation error")
+				}
+			})
+		}
+	})
+
+	t.Run("manual anthropic pin allowed", func(t *testing.T) {
+		loaded, err := loadProject(t, `{"version":1,"provider":"anthropic","model":"opus","effort":"high"}`)
+		if err != nil {
+			t.Fatalf("manual anthropic pin: %v", err)
+		}
+		if loaded.Settings.Provider != "anthropic" || loaded.Settings.Effort != "high" {
+			t.Fatalf("settings = %+v", loaded.Settings)
+		}
+	})
+
+	t.Run("case insensitive provider and alias", func(t *testing.T) {
+		loaded, err := loadProject(t, `{"version":1,"provider":"OpenRouter"}`)
+		if err != nil {
+			t.Fatalf("case-insensitive provider: %v", err)
+		}
+		if loaded.Settings.Provider != "openrouter" {
+			t.Fatalf("canonical provider = %q", loaded.Settings.Provider)
+		}
+	})
+}
+
+func TestLoadExtraProvidersValidation(t *testing.T) {
+	loadPersonalProviders := func(t *testing.T, content string) (Config, error) {
+		t.Helper()
+		dir := t.TempDir()
+		writeTestFile(t, filepath.Join(dir, PersonalProvidersFileName), content)
+		return Load(LoadOptions{ConfigDir: dir})
+	}
+
+	if _, err := loadPersonalProviders(t, `{"version":1,"defaultProvider":"deepseek"}`); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("providers.json policy override error = %v", err)
+	}
+	if _, err := loadPersonalProviders(t, `{"version":1,"harnesses":{}}`); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("providers.json harness override error = %v", err)
+	}
+	if _, err := loadPersonalProviders(t, `{"version":1,"providers":{"deepseek":{"harness":"opencode","openWeight":true,"model":"deepseek/deepseek-flash"}}}`); err == nil || !strings.Contains(err.Error(), "cannot modify built-in provider") {
+		t.Fatalf("built-in override error = %v", err)
+	}
+	loaded, err := loadPersonalProviders(t, `{
+	  "version": 2,
+	  "providers": {
+	    "compat": {
+	      "harness": "http",
+	      "model": "compat/model",
+	      "baseURL": "https://compat.example/v1",
+	      "authEnvVars": ["COMPAT_API_KEY"]
+	    }
+	  },
+	  "aliases": { "c": "compat" }
+	}`)
+	if err != nil {
+		t.Fatalf("valid version 2 providers.json: %v", err)
+	}
+	if _, err := loaded.Registry.ValidateProvider("c"); err != nil {
+		t.Fatalf("alias in providers.json: %v", err)
+	}
+	if _, err := loaded.Registry.ValidateProvider("compat"); err != nil {
+		t.Fatalf("provider in providers.json: %v", err)
+	}
+}
+
+func TestModelOptionsParseAndLookup(t *testing.T) {
+	const model = "openrouter/deepseek/deepseek-v4.1-flash"
+	opts, err := ParseModelOptions(`{
+	  "openrouter/deepseek/deepseek-v4.1-flash": {
+	    "openrouter": {
+	      "provider": { "order": ["DeepSeek"], "allow_fallbacks": false },
+	      "transforms": ["middle-out"]
+	    }
+	  }
+	}`)
+	if err != nil {
+		t.Fatalf("ParseModelOptions shorthand: %v", err)
+	}
+	ocProvider, ocModel, cfg, ok := LookupModelOptions(opts, "openrouter", model)
+	if !ok || ocProvider != "openrouter" || ocModel != "deepseek/deepseek-v4.1-flash" {
+		t.Fatalf("lookup shorthand = %q %q %v %+v", ocProvider, ocModel, ok, cfg)
+	}
+	if cfg.Settings != nil || cfg.Headers != nil || cfg.Body == nil {
+		t.Fatalf("shorthand cfg = %+v", cfg)
+	}
+	if _, exists := cfg.Body["provider"]; !exists {
+		t.Fatalf("shorthand body = %+v", cfg.Body)
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"body"`) {
+		t.Fatalf("marshaled shorthand cfg = %s", data)
+	}
+
+	structured, err := ParseModelOptions(`{
+	  "openrouter/deepseek/deepseek-v4.1-flash": {
+	    "openrouter": {
+	      "settings": { "reasoningEffort": "high" },
+	      "headers": { "X-Team": "review" },
+	      "body": { "provider": { "sort": "price" } }
+	    }
+	  }
+	}`)
+	if err != nil {
+		t.Fatalf("ParseModelOptions structured: %v", err)
+	}
+	_, _, cfg, ok = LookupModelOptions(structured, "openrouter", model)
+	if !ok || cfg.Settings["reasoningEffort"] != "high" || cfg.Headers["X-Team"] != "review" || cfg.Body["provider"] == nil {
+		t.Fatalf("structured cfg = %+v", cfg)
+	}
+
+	// A variant suffix is stripped from the OpenCode model ID and lookup key.
+	ocProvider, ocModel, cfg, ok = LookupModelOptions(opts, "openrouter", model+"#high")
+	if !ok || ocProvider != "openrouter" || ocModel != "deepseek/deepseek-v4.1-flash" || cfg.Body == nil {
+		t.Fatalf("variant lookup = %q %q %v %+v", ocProvider, ocModel, ok, cfg)
+	}
+
+	// The outer key may be the bare OpenCode model ID (without provider prefix).
+	byModelID, err := ParseModelOptions(`{
+	  "deepseek/deepseek-v4.1-flash": {
+	    "openrouter": { "body": { "idKey": true } }
+	  }
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, cfg, ok = LookupModelOptions(byModelID, "openrouter", model)
+	if !ok || cfg.Body["idKey"] != true {
+		t.Fatalf("model-ID key lookup = %+v ok=%v", cfg, ok)
+	}
+
+	soleProvider, err := ParseModelOptions(`{
+	  "custom-model": { "only-provider": { "body": { "sole": true } } }
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ocProvider, ocModel, cfg, ok = LookupModelOptions(soleProvider, "deepseek", "custom-model")
+	if !ok || ocProvider != "deepseek" || ocModel != "custom-model" || cfg.Body["sole"] != true {
+		t.Fatalf("sole provider lookup = %q %q %+v ok=%v", ocProvider, ocModel, cfg, ok)
+	}
+
+	multiProvider, err := ParseModelOptions(`{
+	  "openrouter/custom": {
+	    "openrouter": { "body": { "chosen": "exact" } },
+	    "other": { "body": { "chosen": "other" } }
+	  }
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, cfg, ok = LookupModelOptions(multiProvider, "openrouter", "openrouter/custom")
+	if !ok || cfg.Body["chosen"] != "exact" {
+		t.Fatalf("multi-provider lookup = %+v ok=%v", cfg, ok)
+	}
+	_, _, _, ok = LookupModelOptions(multiProvider, "deepseek", "unrelated/model")
+	if ok {
+		t.Fatal("unexpected override match")
+	}
+	if _, _, _, ok := LookupModelOptions(nil, "openrouter", model); ok {
+		t.Fatal("nil options matched")
+	}
+	if empty, err := ParseModelOptions(""); err != nil || len(empty) != 0 {
+		t.Fatalf("empty ParseModelOptions = %+v, %v", empty, err)
+	}
+	if nullOpts, err := ParseModelOptions("null"); err != nil || len(nullOpts) != 0 {
+		t.Fatalf("null ParseModelOptions = %+v, %v", nullOpts, err)
+	}
+
+	badOptions := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"invalid JSON", "not-json", "model options"},
+		{"array root", "[]", "model options must be a JSON object"},
+		{"null selector", `{"":{}}`, "selector"},
+		{"selector not object", `{"m":[]}`, "must be an object"},
+		{"provider value not object", `{"m":{"p":"x"}}`, "must be an object"},
+		{"provider value null", `{"m":{"p":null}}`, "must be an object"},
+		{"structured unknown key", `{"m":{"p":{"settings":{},"extra":{}}}}`, "unsupported key"},
+		{"structured settings not object", `{"m":{"p":{"settings":[]}}}`, "must be an object"},
+		{"structured headers not object", `{"m":{"p":{"headers":"x"}}}`, "must be an object"},
+		{"structured body null", `{"m":{"p":{"body":null}}}`, "must be an object"},
+		{"header non-string value", `{"m":{"p":{"headers":{"X-Team":123}}}}`, "must be strings"},
+		{"sensitive authorization header", `{"m":{"p":{"headers":{"Authorization":"Bearer sk-model-secret"}}}}`, "must not carry credentials"},
+		{"sensitive cookie header", `{"m":{"p":{"headers":{"Cookie":"session=abc"}}}}`, "must not carry credentials"},
+		{"sensitive api key header", `{"m":{"p":{"headers":{"x-api-key":"sk-secret"}}}}`, "must not carry credentials"},
+		{"sensitive model options load", `{"version":1,"modelOptions":{"m":{"p":{"headers":{"Authorization":"Bearer sk-load-secret"}}}}}`, "must not carry credentials"},
+	}
+	for _, tc := range badOptions {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if strings.HasPrefix(tc.raw, `{"version"`) {
+				root := t.TempDir()
+				writeTestFile(t, projectConfigPath(root), tc.raw)
+				_, err = Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true})
+			} else {
+				_, err = ParseModelOptions(tc.raw)
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "sk-model-secret") || strings.Contains(err.Error(), "sk-load-secret") || strings.Contains(err.Error(), "session=abc") {
+				t.Fatalf("error leaked header secret: %v", err)
+			}
+		})
+	}
+}
+
+func TestConfigResolveAndSettingsNormalization(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, PersonalProvidersFileName), `{
+	  "version": 1,
+	  "providers": {
+	    "compat": {
+	      "harness": "http",
+	      "model": "compat/default-model",
+	      "baseURL": "https://compat.example/v1"
+	    }
+	  },
+	  "aliases": { "alias-compat": "compat" }
+	}`)
+	loaded, err := Load(LoadOptions{
+		ConfigDir: dir,
+		Explicit: Settings{
+			Provider: "  ALIAS-COMPAT  ",
+			Model:    "  compat/model  ",
+			Effort:   "  high ",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Load explicit: %v", err)
+	}
+	if loaded.Settings.Provider != "compat" || loaded.Settings.Model != "compat/model" || loaded.Settings.Effort != "high" {
+		t.Fatalf("normalized settings = %+v", loaded.Settings)
+	}
+	discovery := newFakeDiscovery()
+	selection, err := loaded.Resolve(context.Background(), Settings{}, discovery, CheckOptions{})
+	if err != nil {
+		t.Fatalf("Config.Resolve: %v", err)
+	}
+	if selection.Provider != "compat" || selection.Model != "compat/model" || selection.Source != "repo_var" {
+		t.Fatalf("config resolve selection = %+v", selection)
+	}
+	selection, err = loaded.Resolve(context.Background(), Settings{Provider: "deepseek", Model: "deepseek/deepseek-flash"}, discovery, CheckOptions{})
+	if err != nil || selection.Provider != "deepseek" || selection.Source != "explicit" {
+		t.Fatalf("config resolve explicit = %+v, %v", selection, err)
+	}
+
+	empty, err := LoadDefault()
+	if err != nil {
+		t.Fatalf("LoadDefault: %v", err)
+	}
+	discovery = newFakeDiscovery()
+	discovery.env["OPENROUTER_API_KEY"] = true
+	selection, err = empty.Resolve(context.Background(), Settings{}, discovery, CheckOptions{})
+	if err != nil || selection.Provider != "openrouter" || selection.Source != "fallback" {
+		t.Fatalf("default resolve = %+v, %v", selection, err)
+	}
+
+	errorCases := []struct {
+		name     string
+		settings Settings
+		want     string
+	}{
+		{"unknown provider", Settings{Provider: "unknown"}, "Unsupported provider"},
+		{"invalid model whitespace", Settings{Provider: "deepseek", Model: "bad model"}, "selected model"},
+		{"invalid model control", Settings{Provider: "deepseek", Model: "bad\nmodel"}, "selected model"},
+		{"invalid effort", Settings{Provider: "deepseek", Effort: "not valid"}, "selected effort"},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), Explicit: tc.settings})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadMalformedFilesAndBounds(t *testing.T) {
+	t.Run("no files returns defaults", func(t *testing.T) {
+		loaded, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t)})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if loaded.Settings.Provider != "" || loaded.Settings.Model != "" || loaded.Settings.Effort != "" || len(loaded.Settings.ModelOptions) != 0 {
+			t.Fatalf("unexpected settings = %+v", loaded.Settings)
+		}
+		if len(loaded.Sources) != 1 || loaded.Sources[0] != "defaults" {
+			t.Fatalf("sources = %v", loaded.Sources)
+		}
+	})
+
+	t.Run("empty config file accepted", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), "   \n")
+		if _, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true}); err != nil {
+			t.Fatalf("empty config rejected: %v", err)
+		}
+	})
+
+	t.Run("directory config path rejected", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(projectConfigPath(root), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true}); err == nil || !strings.Contains(err.Error(), "directory") {
+			t.Fatalf("directory config error = %v", err)
+		}
+	})
+
+	t.Run("oversized config rejected", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), strings.Repeat(" ", maxConfigFileBytes+1))
+		if _, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true}); err == nil || !strings.Contains(err.Error(), "size limit") {
+			t.Fatalf("oversized config error = %v", err)
+		}
+	})
+
+	t.Run("malformed personal providers.json", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTestFile(t, filepath.Join(dir, PersonalProvidersFileName), `{bad`)
+		if _, err := Load(LoadOptions{ConfigDir: dir}); err == nil || !strings.Contains(err.Error(), "parse providers") {
+			t.Fatalf("malformed providers error = %v", err)
+		}
+	})
+
+	t.Run("empty personal providers.json accepted", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTestFile(t, filepath.Join(dir, PersonalProvidersFileName), "\n")
+		loaded, err := Load(LoadOptions{ConfigDir: dir})
+		if err != nil {
+			t.Fatalf("empty providers rejected: %v", err)
+		}
+		if len(loaded.Sources) != 2 || loaded.Sources[1] != "personal/providers.json" {
+			t.Fatalf("sources = %v", loaded.Sources)
+		}
+	})
+}

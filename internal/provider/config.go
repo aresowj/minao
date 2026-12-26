@@ -1,0 +1,657 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/aresowj/freshayes/internal/brand"
+)
+
+const (
+	// ConfigVersion is the schema version for FreshAyes config.json files.
+	ConfigVersion = 1
+	// maxConfigFileBytes bounds trusted configuration input.
+	maxConfigFileBytes = 1 << 20
+)
+
+// Settings is the selection and model-options layer. It merges from personal
+// config, project config, and explicit CLI settings.
+type Settings struct {
+	Provider     string       `json:"provider,omitempty"`
+	Model        string       `json:"model,omitempty"`
+	Effort       string       `json:"effort,omitempty"`
+	ModelOptions ModelOptions `json:"modelOptions,omitempty"`
+}
+
+// Config is the fully loaded registry and settings.
+type Config struct {
+	Registry *Registry
+	Settings Settings
+	Sources  []string
+}
+
+// LoadOptions controls configuration discovery and trust.
+type LoadOptions struct {
+	// ProjectRoot is the checkout or directory under review. Its
+	// .freshayes/config.json is ignored unless explicitly trusted locally.
+	ProjectRoot string
+	// TrustedRoot is a separate trusted checkout/config root, required in CI.
+	TrustedRoot string
+	// TrustProjectConfig grants explicit local trust to ProjectRoot's config.
+	TrustProjectConfig bool
+	// CI requires a separate TrustedRoot and never reads ProjectRoot config.
+	CI bool
+	// ConfigDir overrides os.UserConfigDir()/freshayes for personal files.
+	ConfigDir string
+	// Explicit holds CLI-level overrides with the highest precedence.
+	Explicit Settings
+}
+
+type configDocument struct {
+	Schema       string              `json:"$schema,omitempty"`
+	Version      int                 `json:"version,omitempty"`
+	Provider     string              `json:"provider,omitempty"`
+	Model        string              `json:"model,omitempty"`
+	Effort       string              `json:"effort,omitempty"`
+	ModelOptions ModelOptions        `json:"modelOptions,omitempty"`
+	Providers    map[string]Provider `json:"providers,omitempty"`
+	Aliases      map[string]string   `json:"aliases,omitempty"`
+}
+
+type providerOverlay struct {
+	Schema    string              `json:"$schema,omitempty"`
+	Version   int                 `json:"version,omitempty"`
+	Providers map[string]Provider `json:"providers,omitempty"`
+	Aliases   map[string]string   `json:"aliases,omitempty"`
+}
+
+// Load merges configuration in descending precedence: explicit CLI settings,
+// trusted project .freshayes/config.json, personal config.json and
+// providers.json, then embedded defaults. Untrusted project configuration is
+// ignored; CI requires TrustedRoot to be separate from ProjectRoot.
+func Load(opts LoadOptions) (Config, error) {
+	reg, err := DefaultRegistry()
+	if err != nil {
+		return Config{}, err
+	}
+	builtinProviders := make(map[string]bool, len(reg.Providers))
+	for name := range reg.Providers {
+		builtinProviders[name] = true
+	}
+	builtinAliases := make(map[string]bool, len(reg.Aliases))
+	for name := range reg.Aliases {
+		builtinAliases[name] = true
+	}
+
+	config := Config{Registry: reg, Sources: []string{"defaults"}}
+
+	loadConfigFile := func(path, source string) (bool, error) {
+		doc, ok, err := readConfigDocument(path)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return false, nil
+		}
+		if err := applyRegistryOverlay(reg, builtinProviders, builtinAliases, doc.Providers, doc.Aliases, source); err != nil {
+			return false, err
+		}
+		docSettings := Settings{
+			Provider:     doc.Provider,
+			Model:        doc.Model,
+			Effort:       doc.Effort,
+			ModelOptions: doc.ModelOptions,
+		}
+		config.Settings = mergeSettings(config.Settings, docSettings)
+		config.Sources = append(config.Sources, source)
+		return true, nil
+	}
+
+	personalDir := opts.ConfigDir
+	if personalDir == "" {
+		if base, err := os.UserConfigDir(); err == nil && strings.TrimSpace(base) != "" {
+			personalDir = filepath.Join(base, brand.ConfigDirName)
+		}
+	}
+	if personalDir != "" {
+		if _, err := loadConfigFile(filepath.Join(personalDir, brand.ConfigFileName), "personal/config.json"); err != nil {
+			return Config{}, err
+		}
+		providersPath := filepath.Join(personalDir, PersonalProvidersFileName)
+		overlay, ok, err := readProviderOverlay(providersPath)
+		if err != nil {
+			return Config{}, err
+		}
+		if ok {
+			if err := applyRegistryOverlay(reg, builtinProviders, builtinAliases, overlay.Providers, overlay.Aliases, "personal/providers.json"); err != nil {
+				return Config{}, err
+			}
+			config.Sources = append(config.Sources, "personal/providers.json")
+		}
+	}
+
+	projectConfigPath, err := trustedProjectConfigPath(opts)
+	if err != nil {
+		return Config{}, err
+	}
+	if projectConfigPath != "" {
+		if _, err := loadConfigFile(projectConfigPath, "project/config.json"); err != nil {
+			return Config{}, err
+		}
+	}
+
+	if err := reg.Validate(); err != nil {
+		return Config{}, err
+	}
+
+	config.Settings = mergeSettings(config.Settings, opts.Explicit)
+	normalized, err := normalizeSettings(config.Settings, reg)
+	if err != nil {
+		return Config{}, err
+	}
+	config.Settings = normalized
+	if hasSettingsValues(opts.Explicit) {
+		config.Sources = append(config.Sources, "explicit")
+	}
+	config.Registry = reg
+	return config, nil
+}
+
+// LoadDefault returns the embedded defaults with no personal or project
+// configuration.
+func LoadDefault() (Config, error) {
+	reg, err := DefaultRegistry()
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{Registry: reg, Sources: []string{"defaults"}}, nil
+}
+
+func trustedProjectConfigPath(opts LoadOptions) (string, error) {
+	project := strings.TrimSpace(opts.ProjectRoot)
+	trusted := strings.TrimSpace(opts.TrustedRoot)
+	if opts.CI {
+		if trusted == "" {
+			return "", fmt.Errorf("CI configuration requires a separate trusted root")
+		}
+		if project != "" && sameRoot(project, trusted) {
+			return "", fmt.Errorf("CI trusted root must be separate from the project root")
+		}
+		return filepath.Join(trusted, ProjectConfigDir, brand.ConfigFileName), nil
+	}
+	if opts.TrustProjectConfig && project != "" {
+		return filepath.Join(project, ProjectConfigDir, brand.ConfigFileName), nil
+	}
+	if trusted != "" {
+		return filepath.Join(trusted, ProjectConfigDir, brand.ConfigFileName), nil
+	}
+	return "", nil
+}
+
+func sameRoot(a, b string) bool {
+	ca := cleanAbsPath(a)
+	cb := cleanAbsPath(b)
+	if ca == cb {
+		return true
+	}
+	ia, erra := os.Stat(ca)
+	ib, errb := os.Stat(cb)
+	if erra == nil && errb == nil && os.SameFile(ia, ib) {
+		return true
+	}
+	return false
+}
+
+func cleanAbsPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
+}
+
+func readConfigDocument(path string) (*configDocument, bool, error) {
+	data, ok, err := readBoundedFile(path)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return &configDocument{}, true, nil
+	}
+	var doc configDocument
+	if err := decodeStrictJSON(data, &doc); err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if doc.Version != 0 && doc.Version != ConfigVersion {
+		return nil, false, fmt.Errorf("parse config %s: unsupported config version", path)
+	}
+	return &doc, true, nil
+}
+
+func readProviderOverlay(path string) (*providerOverlay, bool, error) {
+	data, ok, err := readBoundedFile(path)
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return &providerOverlay{}, true, nil
+	}
+	var overlay providerOverlay
+	if err := decodeStrictJSON(data, &overlay); err != nil {
+		return nil, false, fmt.Errorf("parse providers %s: %w", path, err)
+	}
+	if overlay.Version != 0 && overlay.Version != ConfigVersion && overlay.Version != RegistryVersion {
+		return nil, false, fmt.Errorf("parse providers %s: unsupported providers version", path)
+	}
+	return &overlay, true, nil
+}
+
+func readBoundedFile(path string) ([]byte, bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, false, nil
+	}
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return nil, false, fmt.Errorf("read %s: path is a directory", path)
+	}
+	if info.Size() > maxConfigFileBytes {
+		return nil, false, fmt.Errorf("read %s: file exceeds size limit", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > maxConfigFileBytes {
+		return nil, false, fmt.Errorf("read %s: file exceeds size limit", path)
+	}
+	return data, true, nil
+}
+
+func applyRegistryOverlay(reg *Registry, builtinProviders, builtinAliases map[string]bool, providers map[string]Provider, aliases map[string]string, source string) error {
+	for _, name := range sortedConfigKeys(providers) {
+		p := providers[name]
+		if !tokenRE.MatchString(name) {
+			return fmt.Errorf("%s: invalid provider name %q", source, name)
+		}
+		if builtinProviders[name] {
+			return fmt.Errorf("%s: cannot modify built-in provider %q", source, name)
+		}
+		h, ok := reg.Harnesses[p.Harness]
+		if !ok {
+			return fmt.Errorf("%s: provider %q references unknown harness %q", source, name, p.Harness)
+		}
+		if !h.OptIn {
+			return fmt.Errorf("%s: extra providers may only use opt-in harness profiles", source)
+		}
+		reg.Providers[name] = cloneProvider(p)
+	}
+	for _, alias := range sortedConfigKeys(aliases) {
+		target := aliases[alias]
+		if builtinAliases[alias] || builtinProviders[alias] {
+			return fmt.Errorf("%s: cannot modify built-in provider alias %q", source, alias)
+		}
+		if reg.Aliases == nil {
+			reg.Aliases = make(map[string]string)
+		}
+		reg.Aliases[alias] = target
+	}
+	return nil
+}
+
+func sortedConfigKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func mergeSettings(base, overlay Settings) Settings {
+	out := base
+	if strings.TrimSpace(overlay.Provider) != "" {
+		out.Provider = overlay.Provider
+	}
+	if strings.TrimSpace(overlay.Model) != "" {
+		out.Model = overlay.Model
+	}
+	if strings.TrimSpace(overlay.Effort) != "" {
+		out.Effort = overlay.Effort
+	}
+	out.ModelOptions = mergeModelOptions(base.ModelOptions, overlay.ModelOptions)
+	return out
+}
+
+func hasSettingsValues(s Settings) bool {
+	return strings.TrimSpace(s.Provider) != "" || strings.TrimSpace(s.Model) != "" ||
+		strings.TrimSpace(s.Effort) != "" || len(s.ModelOptions) > 0
+}
+
+func normalizeSettings(s Settings, reg *Registry) (Settings, error) {
+	out := s
+	out.Provider = strings.TrimSpace(out.Provider)
+	if out.Provider != "" {
+		canonical, err := reg.ResolveProviderName(out.Provider)
+		if err != nil {
+			return Settings{}, fmt.Errorf("selected provider: %w", err)
+		}
+		out.Provider = canonical
+	}
+	out.Model = strings.TrimSpace(out.Model)
+	if out.Model != "" {
+		if err := validateModelName(out.Model); err != nil {
+			return Settings{}, fmt.Errorf("selected model: %w", err)
+		}
+	}
+	out.Effort = strings.TrimSpace(out.Effort)
+	if out.Effort != "" && !effortRE.MatchString(out.Effort) {
+		return Settings{}, fmt.Errorf("selected effort is invalid")
+	}
+	out.ModelOptions = mergeModelOptions(nil, out.ModelOptions)
+	return out, nil
+}
+
+// Resolve resolves the loaded settings with optional additional explicit
+// overrides. Configured settings behave like repository variables; explicit
+// overrides take the explicit source.
+func (c *Config) Resolve(ctx context.Context, explicit Settings, discovery Discovery, opts CheckOptions) (Selection, error) {
+	if c == nil || c.Registry == nil {
+		return Selection{}, fmt.Errorf("config registry is nil")
+	}
+	merged := mergeSettings(c.Settings, explicit)
+	input := ResolveInput{
+		RepoProvider: merged.Provider,
+		RepoModel:    merged.Model,
+		Check:        opts,
+	}
+	if strings.TrimSpace(explicit.Provider) != "" || strings.TrimSpace(explicit.Model) != "" {
+		input.ExplicitProvider = merged.Provider
+		input.ExplicitModel = merged.Model
+	}
+	return ResolveProvider(ctx, c.Registry, input, discovery)
+}
+
+// parseModelOptionsFromString is used by ParseModelOptions.
+func parseModelOptionsFromString(raw string) (ModelOptions, error) {
+	if strings.TrimSpace(raw) == "" {
+		return ModelOptions{}, nil
+	}
+	var opts ModelOptions
+	if err := decodeJSONModelOptions([]byte(raw), &opts); err != nil {
+		return nil, err
+	}
+	return opts, nil
+}
+
+// ModelConfig is one OpenCode-style provider/model override. Explicit
+// settings/headers/body are honored as-is; a bare override is stored in Body.
+type ModelConfig struct {
+	Settings map[string]any `json:"settings,omitempty"`
+	Headers  map[string]any `json:"headers,omitempty"`
+	Body     map[string]any `json:"body,omitempty"`
+}
+
+// ProviderModelConfigs maps provider IDs to model overrides for one selector.
+type ProviderModelConfigs map[string]ModelConfig
+
+// ModelOptions maps a full model selector (or bare model ID) to provider
+// overrides.
+type ModelOptions map[string]ProviderModelConfigs
+
+// ParseModelOptions parses and validates a model-options JSON object.
+func ParseModelOptions(raw string) (ModelOptions, error) {
+	return parseModelOptionsFromString(raw)
+}
+
+func (m *ModelOptions) UnmarshalJSON(data []byte) error {
+	return decodeJSONModelOptions(data, m)
+}
+
+func decodeJSONModelOptions(data []byte, out *ModelOptions) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*out = nil
+		return nil
+	}
+	if trimmed[0] != '{' {
+		return fmt.Errorf("model options must be a JSON object")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return fmt.Errorf("model options must be a JSON object: %w", err)
+	}
+	result := make(ModelOptions, len(raw))
+	for selector, selectorRaw := range raw {
+		if strings.TrimSpace(selector) == "" || strings.ContainsAny(selector, "\x00\r\n") {
+			return fmt.Errorf("model options selector must not be empty")
+		}
+		var providers map[string]json.RawMessage
+		if err := decodeRawObject(selectorRaw, &providers); err != nil {
+			return fmt.Errorf("provider options for %q must be an object", selector)
+		}
+		configs := make(ProviderModelConfigs, len(providers))
+		for providerName, rawValue := range providers {
+			if strings.TrimSpace(providerName) == "" {
+				return fmt.Errorf("provider options for %q must name a provider", selector)
+			}
+			var fields map[string]json.RawMessage
+			if err := decodeRawObject(rawValue, &fields); err != nil {
+				return fmt.Errorf("provider options for %q must be an object", selector)
+			}
+			structured := false
+			for _, key := range []string{"settings", "headers", "body"} {
+				if _, ok := fields[key]; ok {
+					structured = true
+				}
+			}
+			cfg := ModelConfig{}
+			if structured {
+				for key := range fields {
+					if key != "settings" && key != "headers" && key != "body" {
+						return fmt.Errorf("provider options for %q contain unsupported key %q", selector, key)
+					}
+				}
+				for key, rawField := range fields {
+					obj, err := decodeAnyObject(rawField)
+					if err != nil {
+						return fmt.Errorf("%s for %q must be an object", key, selector)
+					}
+					switch key {
+					case "settings":
+						cfg.Settings = obj
+					case "headers":
+						if err := validateModelHeaders(obj, selector); err != nil {
+							return err
+						}
+						cfg.Headers = obj
+					case "body":
+						cfg.Body = obj
+					}
+				}
+			} else {
+				obj, err := decodeAnyObject(rawValue)
+				if err != nil {
+					return fmt.Errorf("provider options for %q must be an object", selector)
+				}
+				cfg.Body = obj
+			}
+			configs[providerName] = cfg
+		}
+		result[selector] = configs
+	}
+	*out = result
+	return nil
+}
+
+func decodeRawObject(data []byte, out *map[string]json.RawMessage) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("not an object")
+	}
+	if err := json.Unmarshal(trimmed, out); err != nil || *out == nil {
+		return fmt.Errorf("not an object")
+	}
+	return nil
+}
+
+func decodeAnyObject(data []byte) (map[string]any, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("not an object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("not an object")
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("not an object")
+	}
+	return obj, nil
+}
+
+func validateModelHeaders(headers map[string]any, selector string) error {
+	for key, value := range headers {
+		if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\x00\r\n:") {
+			return fmt.Errorf("header for %q has an invalid name", selector)
+		}
+		if isSensitiveHeaderName(key) {
+			return fmt.Errorf("header for %q must not carry credentials; configure authEnvVars instead", selector)
+		}
+		if _, ok := value.(string); !ok {
+			return fmt.Errorf("header values for %q must be strings", selector)
+		}
+	}
+	return nil
+}
+
+// LookupModelOptions resolves the OpenCode provider ID, base model ID (with
+// any #variant stripped), and matching model override for a selected model.
+func LookupModelOptions(opts ModelOptions, providerName, model string) (ocProvider, ocModel string, cfg ModelConfig, ok bool) {
+	modelBase := model
+	if hash := strings.IndexByte(modelBase, '#'); hash >= 0 {
+		modelBase = modelBase[:hash]
+	}
+	parts := strings.Split(modelBase, "/")
+	if len(parts) > 1 {
+		ocProvider = parts[0]
+		ocModel = strings.Join(parts[1:], "/")
+	} else {
+		ocProvider = providerName
+		ocModel = modelBase
+	}
+	if strings.TrimSpace(ocProvider) == "" {
+		ocProvider = providerName
+	}
+	if len(opts) == 0 {
+		return ocProvider, ocModel, ModelConfig{}, false
+	}
+	var byProvider ProviderModelConfigs
+	if value, found := opts[model]; found {
+		byProvider = value
+	} else if value, found := opts[modelBase]; found {
+		byProvider = value
+	} else if value, found := opts[ocModel]; found {
+		byProvider = value
+	}
+	if len(byProvider) == 0 {
+		return ocProvider, ocModel, ModelConfig{}, false
+	}
+	if value, found := byProvider[ocProvider]; found {
+		return ocProvider, ocModel, cloneModelConfig(value), true
+	}
+	if len(byProvider) == 1 {
+		for _, value := range byProvider {
+			return ocProvider, ocModel, cloneModelConfig(value), true
+		}
+	}
+	return ocProvider, ocModel, ModelConfig{}, false
+}
+
+func mergeModelOptions(base, overlay ModelOptions) ModelOptions {
+	if len(base) == 0 && len(overlay) == 0 {
+		return nil
+	}
+	out := make(ModelOptions, len(base)+len(overlay))
+	for selector, configs := range base {
+		copied := make(ProviderModelConfigs, len(configs))
+		for name, cfg := range configs {
+			copied[name] = cloneModelConfig(cfg)
+		}
+		out[selector] = copied
+	}
+	for selector, configs := range overlay {
+		if out[selector] == nil {
+			out[selector] = make(ProviderModelConfigs, len(configs))
+		}
+		for name, cfg := range configs {
+			out[selector][name] = cloneModelConfig(cfg)
+		}
+	}
+	return out
+}
+
+func cloneModelConfig(cfg ModelConfig) ModelConfig {
+	return ModelConfig{
+		Settings: cloneAnyMap(cfg.Settings),
+		Headers:  cloneAnyMap(cfg.Headers),
+		Body:     cloneAnyMap(cfg.Body),
+	}
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = cloneAny(v)
+	}
+	return out
+}
+
+func cloneAny(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneAnyMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = cloneAny(item)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+func decodeStrictJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("multiple JSON values")
+		}
+		return err
+	}
+	return nil
+}

@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": 2,
+  "defaultProvider": "commandcode",
+  "allowCommentModelOverride": false,
+  "fallbackList": [
+    {
+      "provider": "commandcode",
+      "model": "commandcode/deepseek/deepseek-v4.1-flash"
+    },
+    {
+      "provider": "opencode-go",
+      "model": "opencode-go/deepseek-v4.1-flash"
+    },
+    {
+      "provider": "opencode",
+      "model": "opencode/muse-ember-1.1-free"
+    },
+    {
+      "provider": "openrouter",
+      "model": "openrouter/deepseek/deepseek-v4.1-flash"
+    },
+    {
+      "provider": "deepseek",
+      "model": "deepseek/deepseek-flash"
+    }
+  ],
+  "allowedCommentAssociations": [
+    "OWNER",
+    "MEMBER",
+    "COLLABORATOR"
+  ],
+  "reviewLabels": {
+    "ai-review:anthropic": "anthropic",
+    "ai-review:deepseek": "deepseek",
+    "ai-review:commandcode": "commandcode",
+    "ai-review:opencode": "opencode",
+    "ai-review:opencode-go": "opencode-go",
+    "ai-review:openrouter": "openrouter"
+  },
+  "aliases": {},
+  "providers": {
+    "anthropic": {
+      "displayName": "Anthropic",
+      "harness": "claude",
+      "openWeight": false,
+      "manualOnly": true,
+      "model": "opus",
+      "modelNote": "Claude Opus latest. Manual escalation only (ai-review:anthropic label, /review anthropic); never in the automatic fallback list.",
+      "effort": "medium",
+      "authEnvVars": [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_FEDERATION_RULE_ID"
+      ],
+      "candidateEnvVars": [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "ANTHROPIC_FEDERATION_RULE_ID"
+      ],
+      "probeEnvVar": "ANTHROPIC_API_KEY",
+      "profilePaths": [
+        "~/.claude",
+        "~/.claude.json"
+      ],
+      "profilePresenceFallback": true,
+      "authProbe": {
+        "kind": "http_status",
+        "envVar": "ANTHROPIC_API_KEY",
+        "baseURLEnvVar": "ANTHROPIC_API_BASE_URL",
+        "defaultBaseURL": "https://api.anthropic.com",
+        "path": "/v1/models",
+        "header": "x-api-key",
+        "extraHeaders": {
+          "anthropic-version": "2023-06-01"
+        }
+      }
+    },
+    "deepseek": {
+      "displayName": "DeepSeek",
+      "harness": "opencode",
+      "openWeight": true,
+      "model": "deepseek/deepseek-flash",
+      "modelNote": "DeepSeek Flash via the DeepSeek API",
+      "effort": "default",
+      "authEnvVars": [
+        "DEEPSEEK_API_KEY",
+        "OPENCODE_API_KEY"
+      ],
+      "probeEnvVar": "DEEPSEEK_API_KEY",
+      "profileAuthKey": "deepseek",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profileAuthFirst": true,
+      "profilePaths": [
+        "~/.config/opencode",
+        "~/.local/share/opencode"
+      ],
+      "authProbe": {
+        "kind": "balance",
+        "envVar": "DEEPSEEK_API_KEY",
+        "baseURLEnvVar": "DEEPSEEK_API_BASE_URL",
+        "defaultBaseURL": "https://api.deepseek.com",
+        "path": "/user/balance",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      }
+    },
+    "commandcode": {
+      "displayName": "CommandCode",
+      "harness": "opencode",
+      "openWeight": true,
+      "model": "commandcode/deepseek/deepseek-v4.1-flash",
+      "modelNote": "DeepSeek v4.1 Flash via the CommandCode provider",
+      "effort": "default",
+      "authEnvVars": [
+        "COMMANDCODE_API_KEY",
+        "OPENCODE_API_KEY"
+      ],
+      "candidateEnvVars": [
+        "COMMANDCODE_API_KEY",
+        "OPENCODE_API_KEY"
+      ],
+      "profileAuthKey": "commandcode",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profilePaths": [
+        "~/.config/opencode",
+        "~/.local/share/opencode"
+      ]
+    },
+    "openrouter": {
+      "displayName": "OpenRouter",
+      "harness": "opencode",
+      "openWeight": true,
+      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+      "modelNote": "DeepSeek v4.1 Flash via OpenRouter",
+      "effort": "default",
+      "authEnvVars": [
+        "OPENROUTER_API_KEY"
+      ],
+      "candidateEnvVars": [
+        "OPENROUTER_API_KEY"
+      ],
+      "profileAuthKey": "openrouter",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profilePaths": [
+        "~/.config/opencode",
+        "~/.local/share/opencode"
+      ]
+    },
+    "opencode": {
+      "displayName": "OpenCode",
+      "harness": "opencode",
+      "openWeight": true,
+      "model": "opencode/muse-ember-1.1-free",
+      "modelNote": "Muse Ember 1.1 Free via OpenCode",
+      "effort": "default",
+      "authEnvVars": [
+        "OPENCODE_API_KEY"
+      ],
+      "candidateEnvVars": [
+        "OPENCODE_API_KEY"
+      ],
+      "profileAuthKey": "opencode",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profilePaths": [
+        "~/.config/opencode",
+        "~/.local/share/opencode"
+      ]
+    },
+    "opencode-go": {
+      "displayName": "OpenCode Go",
+      "harness": "opencode",
+      "openWeight": true,
+      "model": "opencode-go/deepseek-v4.1-flash",
+      "modelNote": "DeepSeek v4.1 Flash via the OpenCode Go subscription",
+      "effort": "default",
+      "authEnvVars": [
+        "OPENCODE_API_KEY"
+      ],
+      "candidateEnvVars": [
+        "OPENCODE_API_KEY"
+      ],
+      "profileAuthKey": "opencode-go",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profilePaths": [
+        "~/.config/opencode",
+        "~/.local/share/opencode"
+      ]
+    }
+  },
+  "harnesses": {
+    "claude": {
+      "displayName": "Claude Code CLI",
+      "kind": "cli",
+      "binary": "claude",
+      "fallbackBinaries": [],
+      "installNpmPackage": "@anthropic-ai/claude-code",
+      "installNpmVersion": "2.1.330",
+      "promptFile": ".github/prompts/review-claude.md",
+      "invokeMode": "claude-builtin-review",
+      "allowedTools": [
+        "Read",
+        "Grep",
+        "Glob",
+        "Bash(git blame:*)",
+        "Bash(git status:*)"
+      ],
+      "doctorArgs": [
+        "-p",
+        "--model",
+        "{{MODEL}}",
+        "--effort",
+        "{{EFFORT}}",
+        "--no-session-persistence"
+      ],
+      "reviewArgs": [
+        "-p",
+        "--model",
+        "{{MODEL}}",
+        "--effort",
+        "{{EFFORT}}",
+        "--max-turns",
+        "12",
+        "--no-session-persistence"
+      ],
+      "timeoutSeconds": 1200,
+      "capabilities": {
+        "read_only": true,
+        "network_access": true,
+        "max_input_bytes": 2097152,
+        "max_timeout_seconds": 1200,
+        "supported_media_types": [
+          "image/png",
+          "image/jpeg",
+          "image/webp"
+        ]
+      }
+    },
+    "opencode": {
+      "displayName": "OpenCode CLI",
+      "kind": "cli",
+      "binary": "opencode",
+      "fallbackBinaries": [],
+      "installNpmPackage": "@opencode/cli",
+      "installNpmVersion": "2.4.2",
+      "promptFile": ".github/prompts/review-opencode.md",
+      "invokeMode": "opencode-run",
+      "doctorArgs": [
+        "run",
+        "--standalone",
+        "--archived",
+        "--title",
+        "AI PR review doctor",
+        "--model",
+        "{{MODEL}}#{{EFFORT}}"
+      ],
+      "reviewArgs": [
+        "run",
+        "--standalone",
+        "--print-logs",
+        "--archived",
+        "--title",
+        "AI PR review",
+        "--model",
+        "{{MODEL}}#{{EFFORT}}"
+      ],
+      "timeoutSeconds": 1200,
+      "maxSteps": 20,
+      "capabilities": {
+        "read_only": true,
+        "network_access": true,
+        "max_input_bytes": 2097152,
+        "max_timeout_seconds": 1200,
+        "supported_media_types": [
+          "image/png",
+          "image/jpeg",
+          "image/webp"
+        ]
+      }
+    },
+    "codex": {
+      "displayName": "Codex CLI",
+      "kind": "cli",
+      "binary": "codex",
+      "fallbackBinaries": [],
+      "promptFile": "",
+      "invokeMode": "codex-exec",
+      "timeoutSeconds": 1200,
+      "optIn": true,
+      "capabilities": {
+        "read_only": true,
+        "network_access": true,
+        "max_input_bytes": 2097152,
+        "max_timeout_seconds": 1200,
+        "supported_media_types": [
+          "image/png",
+          "image/jpeg",
+          "image/webp"
+        ]
+      }
+    },
+    "http": {
+      "displayName": "OpenAI-compatible HTTP",
+      "kind": "http",
+      "invokeMode": "openai-http",
+      "timeoutSeconds": 1200,
+      "optIn": true,
+      "capabilities": {
+        "read_only": true,
+        "network_access": true,
+        "max_input_bytes": 2097152,
+        "max_timeout_seconds": 1200,
+        "supported_media_types": [
+          "image/png",
+          "image/jpeg",
+          "image/webp"
+        ]
+      }
+    }
+  }
+}
