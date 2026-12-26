@@ -233,18 +233,20 @@ func BuildEnvironment(opts EnvironmentOptions) (*Environment, error) {
 	tmpDir := filepath.Join(root.Path(), "tmp")
 
 	env := newEnvSet(BaseEnvironment(source))
-	for _, name := range profileEnvNames {
-		if value, ok := lookupEnvValue(source, name); ok {
-			env.set(name, value)
+	if opts.PreserveProfile {
+		for _, name := range profileEnvNames {
+			if value, ok := lookupEnvValue(source, name); ok {
+				env.set(name, value)
+			}
 		}
-	}
-	if !opts.PreserveProfile {
+	} else {
 		env.set("HOME", privateHome)
 		env.set("XDG_CONFIG_HOME", filepath.Join(privateHome, ".config"))
 		env.set("XDG_DATA_HOME", filepath.Join(privateHome, ".local", "share"))
 		env.set("XDG_STATE_HOME", filepath.Join(privateHome, ".local", "state"))
 		env.set("XDG_CACHE_HOME", filepath.Join(privateHome, ".cache"))
 		env.set("GIT_CONFIG_GLOBAL", gitConfigPath)
+		env.set("GIT_CONFIG_SYSTEM", os.DevNull)
 		env.set("GH_CONFIG_DIR", filepath.Join(root.Path(), "gh-config"))
 		if runtime.GOOS == "windows" {
 			env.set("USERPROFILE", privateHome)

@@ -180,8 +180,16 @@ func TestRunnerSeparatesStreamsAndPreservesArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cwd Run: %v", err)
 	}
-	if got := strings.TrimSpace(string(cwdResult.Stdout)); got != dir {
-		t.Fatalf("cwd = %q, want %q", got, dir)
+	gotCwd := strings.TrimSpace(string(cwdResult.Stdout))
+	wantCwd, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", dir, err)
+	}
+	if gotCwd, err = filepath.EvalSymlinks(gotCwd); err != nil {
+		t.Fatalf("EvalSymlinks(%q): %v", gotCwd, err)
+	}
+	if !samePath(gotCwd, wantCwd) {
+		t.Fatalf("cwd = %q, want %q", gotCwd, wantCwd)
 	}
 
 	// Paths containing spaces must work without any shell.

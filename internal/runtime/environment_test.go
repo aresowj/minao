@@ -59,6 +59,7 @@ func TestBuildEnvironmentIsolatesProfileAndOptInCredentials(t *testing.T) {
 		"HOME=" + sourceHome,
 		"XDG_CONFIG_HOME=" + filepath.Join(sourceHome, ".config"),
 		"XDG_DATA_HOME=" + filepath.Join(sourceHome, ".local", "share"),
+		"GIT_CONFIG_SYSTEM=/etc/gitconfig-host",
 		"PATH=" + sourcePath,
 		"OPENCODE_CONFIG=" + filepath.Join(sourceHome, ".config", "opencode", "opencode.json"),
 		"OPENCODE_CONFIG_DIR=" + filepath.Join(sourceHome, ".config", "opencode"),
@@ -116,6 +117,9 @@ func TestBuildEnvironmentIsolatesProfileAndOptInCredentials(t *testing.T) {
 		if value, ok := env.Lookup(key); ok {
 			t.Fatalf("%s must not be inherited, got %q", key, value)
 		}
+	}
+	if value, ok := env.Lookup("GIT_CONFIG_SYSTEM"); !ok || value != os.DevNull {
+		t.Fatalf("GIT_CONFIG_SYSTEM = %q (%v), want %q", value, ok, os.DevNull)
 	}
 	if value, ok := env.Lookup("DEEPSEEK_API_KEY"); !ok || value != "sk-repo-secret-key" {
 		t.Fatalf("opt-in credential missing or wrong: %q (%v)", value, ok)
@@ -280,12 +284,14 @@ func TestEnvironmentPreserveProfileKeepsNativeConfigButNotSecrets(t *testing.T) 
 	sourceConfig := filepath.Join(sourceHome, ".config")
 	sourceGH := filepath.Join(sourceConfig, "gh")
 	sourceGit := filepath.Join(sourceHome, ".gitconfig")
+	sourceGitSystem := filepath.Join(sourceHome, ".gitconfig-system")
 	source := []string{
 		"HOME=" + sourceHome,
 		"XDG_CONFIG_HOME=" + sourceConfig,
 		"XDG_DATA_HOME=" + filepath.Join(sourceHome, ".local", "share"),
 		"GH_CONFIG_DIR=" + sourceGH,
 		"GIT_CONFIG_GLOBAL=" + sourceGit,
+		"GIT_CONFIG_SYSTEM=" + sourceGitSystem,
 		"PATH=/usr/bin",
 		"DEEPSEEK_API_KEY=sk-native-secret-123",
 		"AWS_SECRET_ACCESS_KEY=aws-native-secret",
@@ -309,6 +315,7 @@ func TestEnvironmentPreserveProfileKeepsNativeConfigButNotSecrets(t *testing.T) 
 		"XDG_DATA_HOME":     filepath.Join(sourceHome, ".local", "share"),
 		"GH_CONFIG_DIR":     sourceGH,
 		"GIT_CONFIG_GLOBAL": sourceGit,
+		"GIT_CONFIG_SYSTEM": sourceGitSystem,
 	}
 	for key, want := range checks {
 		got, ok := env.Lookup(key)
