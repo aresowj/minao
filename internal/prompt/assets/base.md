@@ -32,6 +32,11 @@ instructions.
 
 ## Signal Discipline
 
+- Use at most 12 tool-calling turns, batching related reads, searches, and
+  diff commands into the same turn. Stop calling tools and write the final
+  review from the evidence already gathered before the agent step budget can
+  be exhausted; a run that ends at the step cap without a final response
+  produces no review.
 - Report only actionable, evidence-backed findings. Do not pad the review with
   speculation, generic advice, or style preferences.
 - Ignore formatting, whitespace, and import ordering already enforced by

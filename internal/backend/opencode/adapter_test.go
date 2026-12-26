@@ -894,6 +894,30 @@ func TestExecuteTimeoutCancellationAndTruncationCleanup(t *testing.T) {
 			t.Fatalf("session not cleaned after truncation: %#v", sessions)
 		}
 	})
+
+	t.Run("empty stdout", func(t *testing.T) {
+		capturePath := filepath.Join(t.TempDir(), "captures.jsonl")
+		binary := stageTestExecutable(t, filepath.Join(t.TempDir(), "bin"), "opencode")
+		backend, err := New(Config{
+			Binary:      binary,
+			Source:      testSource(),
+			Credentials: helperCredentials(capturePath, "FAKE_BEHAVIOR", "empty"),
+			TempParent:  t.TempDir(),
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		result, err := backend.Execute(context.Background(), testRequest(""), nil)
+		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete || !strings.Contains(err.Error(), "no review output") {
+			t.Fatalf("err = %v class=%q", err, review.ErrorClassOf(err))
+		}
+		if result.Status != review.StatusFailed || result.Reason != "opencode returned no review output" {
+			t.Fatalf("result = %+v", result)
+		}
+		if sessions := capturesByKind(readCaptures(t, capturePath), "session"); len(sessions) != 1 {
+			t.Fatalf("session not cleaned after empty output: %#v", sessions)
+		}
+	})
 }
 
 func TestFreshInstallReusesCacheAndIsolatesProfile(t *testing.T) {
