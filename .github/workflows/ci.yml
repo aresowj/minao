@@ -34,6 +34,7 @@ jobs:
           cache: false
 
       - name: Check formatting
+        if: runner.os == 'Linux'
         shell: bash
         run: test -z "$(gofmt -l .)"
 
