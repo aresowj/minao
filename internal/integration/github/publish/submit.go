@@ -1,0 +1,641 @@
+package publish
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/aresowj/freshayes/internal/integration/github/intake"
+	"github.com/aresowj/freshayes/internal/review"
+)
+
+// ReviewEvent is the GitHub pull-request review event.
+type ReviewEvent string
+
+const (
+	EventApprove        ReviewEvent = "APPROVE"
+	EventComment        ReviewEvent = "COMMENT"
+	EventRequestChanges ReviewEvent = "REQUEST_CHANGES"
+)
+
+// Valid reports whether e is a known GitHub review event.
+func (e ReviewEvent) Valid() bool {
+	switch e {
+	case EventApprove, EventComment, EventRequestChanges:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeReviewEvent canonicalizes a review event string.
+func NormalizeReviewEvent(value string) (ReviewEvent, error) {
+	event := ReviewEvent(strings.ToUpper(strings.TrimSpace(value)))
+	if !event.Valid() {
+		return "", invalidError("NormalizeReviewEvent", "unsupported review event %q", value)
+	}
+	return event, nil
+}
+
+// EventForVerdict maps a review verdict to its GitHub review event. Unknown
+// verdicts and non-blocking comments map to COMMENT, never approval.
+func EventForVerdict(verdict review.Verdict) ReviewEvent {
+	switch verdict {
+	case review.VerdictPass:
+		return EventApprove
+	case review.VerdictChangesRequested:
+		return EventRequestChanges
+	default:
+		return EventComment
+	}
+}
+
+// SubmitRequest is one PR review submission bound to the exact reviewed SHA.
+type SubmitRequest struct {
+	Repository string      `json:"repository"`
+	PRNumber   int         `json:"pr_number"`
+	HeadSHA    string      `json:"head_sha"`
+	Body       string      `json:"body"`
+	Event      ReviewEvent `json:"event"`
+	MaxBytes   int         `json:"max_bytes,omitempty"`
+}
+
+// SubmitOutcome describes what GitHub accepted for a submission.
+type SubmitOutcome struct {
+	ReviewID       int64       `json:"review_id,omitempty"`
+	Author         string      `json:"author,omitempty"`
+	RequestedEvent ReviewEvent `json:"requested_event"`
+	SubmittedEvent ReviewEvent `json:"submitted_event,omitempty"`
+	Fallback       bool        `json:"fallback,omitempty"`
+	Truncated      bool        `json:"truncated,omitempty"`
+}
+
+type reviewResponse struct {
+	ID   int64 `json:"id"`
+	User *struct {
+		Login string `json:"login"`
+	} `json:"user"`
+}
+
+func parseReviewResponse(body []byte) (int64, string) {
+	var parsed reviewResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return 0, ""
+	}
+	author := ""
+	if parsed.User != nil {
+		author = strings.TrimSpace(parsed.User.Login)
+	}
+	return parsed.ID, author
+}
+
+func isEventRejection(err error) bool {
+	var httpErr *intake.HTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	return httpErr.StatusCode == http.StatusBadRequest || httpErr.StatusCode == http.StatusUnprocessableEntity
+}
+
+func isAmbiguousError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var httpErr *intake.HTTPError
+	if !errors.As(err, &httpErr) {
+		return true
+	}
+	switch httpErr.StatusCode {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return httpErr.StatusCode >= 500
+}
+
+func marshalReviewPayload(body string, event ReviewEvent) ([]byte, error) {
+	return marshalJSON(struct {
+		Body  string      `json:"body"`
+		Event ReviewEvent `json:"event"`
+	}{Body: body, Event: event})
+}
+
+// SubmitReview verifies that the PR still points at req.HeadSHA, truncates
+// the body with the legacy notice, and submits the review. A definitive
+// rejection of a non-COMMENT event is retried once as COMMENT; ambiguous POSTs
+// are never replayed. The review stamp is not part of the review body.
+func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest) (SubmitOutcome, error) {
+	event, err := NormalizeReviewEvent(string(req.Event))
+	if err != nil {
+		return SubmitOutcome{}, err
+	}
+	outcome := SubmitOutcome{RequestedEvent: event}
+	if client == nil {
+		return outcome, invalidError("SubmitReview", "client is required")
+	}
+	if req.PRNumber <= 0 {
+		return outcome, invalidError("SubmitReview", "PR number must be positive")
+	}
+	prefix, err := intake.RepositoryPath(strings.TrimSpace(req.Repository))
+	if err != nil {
+		return outcome, invalidError("SubmitReview", "repository: %v", err)
+	}
+	if !validSHA40(req.HeadSHA) {
+		return outcome, invalidError("SubmitReview", "head SHA must be a 40-character lowercase commit id")
+	}
+	maxBytes := req.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = MaxReviewBytes
+	}
+	if maxBytes < 1 {
+		return outcome, invalidError("SubmitReview", "max bytes must be positive")
+	}
+
+	pr, err := intake.FetchPullRequest(ctx, client, req.Repository, req.PRNumber)
+	if err != nil {
+		return outcome, publishError("verify PR head", err)
+	}
+	if pr.HeadSHA != req.HeadSHA {
+		return outcome, publishError("verify PR head", fmt.Errorf("%w: expected %s, PR now has %s", ErrHeadMoved, req.HeadSHA, pr.HeadSHA))
+	}
+
+	body, truncated := truncateBody(req.Body, maxBytes, TruncatedReviewNotice)
+	outcome.Truncated = truncated
+	path := fmt.Sprintf("%s/pulls/%d/reviews", prefix, req.PRNumber)
+
+	submit := func(ev ReviewEvent) (intake.Response, error) {
+		payload, err := marshalReviewPayload(body, ev)
+		if err != nil {
+			return intake.Response{}, err
+		}
+		return client.Do(ctx, intake.Request{
+			Method:      http.MethodPost,
+			Path:        path,
+			Body:        payload,
+			MaxAttempts: 1,
+		})
+	}
+
+	resp, err := submit(event)
+	if err != nil {
+		outcome.SubmittedEvent = event
+		if event != EventComment && isEventRejection(err) {
+			fallback := EventComment
+			fallbackResp, fallbackErr := submit(fallback)
+			outcome.SubmittedEvent = fallback
+			if fallbackErr != nil {
+				rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, err)
+				if isAmbiguousError(fallbackErr) {
+					fallbackErr = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, fallbackErr)
+				}
+				return outcome, publishError("submit review", errors.Join(rejectErr, fallbackErr))
+			}
+			outcome.Fallback = true
+			outcome.SubmittedEvent = fallback
+			outcome.ReviewID, outcome.Author = parseReviewResponse(fallbackResp.Body)
+			return outcome, nil
+		}
+		if event != EventComment && isAmbiguousError(err) {
+			err = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, err)
+		}
+		return outcome, publishError("submit review", err)
+	}
+
+	outcome.SubmittedEvent = event
+	outcome.ReviewID, outcome.Author = parseReviewResponse(resp.Body)
+	return outcome, nil
+}
+
+// DismissOutcome reports which stale reviews were dismissed.
+type DismissOutcome struct {
+	Dismissed int     `json:"dismissed"`
+	ReviewIDs []int64 `json:"review_ids,omitempty"`
+}
+
+const dismissalMessage = "Superseded by the latest AI PR review verdict: COMMENT."
+
+// DismissSuperseded dismisses CHANGES_REQUESTED reviews authored by the
+// automated review bot. Any reviewer other than intake.ReviewBotLogin is
+// rejected so a person's review can never be dismissed.
+func DismissSuperseded(ctx context.Context, client *intake.Client, repository string, prNumber int, reviewer string) (DismissOutcome, error) {
+	var outcome DismissOutcome
+	reviewer = strings.TrimSpace(reviewer)
+	if !strings.EqualFold(reviewer, intake.ReviewBotLogin) {
+		return outcome, publishError("dismiss superseded", fmt.Errorf("%w: %q", ErrUntrustedReviewer, reviewer))
+	}
+	if client == nil {
+		return outcome, invalidError("DismissSuperseded", "client is required")
+	}
+	if prNumber <= 0 {
+		return outcome, invalidError("DismissSuperseded", "PR number must be positive")
+	}
+	prefix, err := intake.RepositoryPath(strings.TrimSpace(repository))
+	if err != nil {
+		return outcome, invalidError("DismissSuperseded", "repository: %v", err)
+	}
+	type staleReview struct {
+		ID int64 `json:"id"`
+	}
+	var stale []staleReview
+	err = client.GetPages(ctx, fmt.Sprintf("%s/pulls/%d/reviews", prefix, prNumber), func(resp intake.Response) error {
+		var reviews []struct {
+			ID   int64 `json:"id"`
+			User *struct {
+				Login string `json:"login"`
+			} `json:"user"`
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(resp.Body, &reviews); err != nil {
+			return fmt.Errorf("decode PR reviews: %w", err)
+		}
+		for _, item := range reviews {
+			if item.User == nil || !strings.EqualFold(item.User.Login, intake.ReviewBotLogin) {
+				continue
+			}
+			if item.State != "CHANGES_REQUESTED" {
+				continue
+			}
+			stale = append(stale, staleReview{ID: item.ID})
+		}
+		return nil
+	})
+	if err != nil {
+		return outcome, publishError("list PR reviews", err)
+	}
+	payload, err := marshalJSON(struct {
+		Message string `json:"message"`
+		Event   string `json:"event"`
+	}{Message: dismissalMessage, Event: "DISMISS"})
+	if err != nil {
+		return outcome, publishError("encode dismissal", err)
+	}
+	for _, item := range stale {
+		if item.ID <= 0 {
+			continue
+		}
+		path := fmt.Sprintf("%s/pulls/%d/reviews/%d/dismissals", prefix, prNumber, item.ID)
+		if _, err := client.Do(ctx, intake.Request{
+			Method: http.MethodPut,
+			Path:   path,
+			Body:   payload,
+		}); err != nil {
+			return outcome, publishError("dismiss superseded", fmt.Errorf("review %d: %w", item.ID, err))
+		}
+		outcome.Dismissed++
+		outcome.ReviewIDs = append(outcome.ReviewIDs, item.ID)
+	}
+	return outcome, nil
+}
+
+// PublisherOptions configures the review publisher. ExpectedHeadSHA is
+// mandatory because publication re-checks the exact reviewed commit.
+type PublisherOptions struct {
+	Client          *intake.Client
+	Repository      string
+	PRNumber        int
+	ExpectedHeadSHA string
+	Metadata        RunMetadata
+	StatusHandle    StatusHandle
+	MaxStatusBytes  int
+	MaxReviewBytes  int
+	// Reviewers are explicit --reviewer specs (@login or @org/team). They are
+	// only requested when publication is already authorized and never on sync.
+	Reviewers []string
+	Trigger   string
+	Actor     string
+}
+
+// PublishOutcome separates the AI review result from optional human reviewer
+// request details so a human-request failure cannot discard AI results.
+type PublishOutcome struct {
+	ReviewResult    review.ReviewResult `json:"review_result"`
+	ReviewSubmitted bool                `json:"review_submitted"`
+	ReviewID        int64               `json:"review_id,omitempty"`
+	Author          string              `json:"author,omitempty"`
+	RequestedEvent  ReviewEvent         `json:"requested_event,omitempty"`
+	SubmittedEvent  ReviewEvent         `json:"submitted_event,omitempty"`
+	Fallback        bool                `json:"fallback,omitempty"`
+	Truncated       bool                `json:"truncated,omitempty"`
+	Dismissed       int                 `json:"dismissed,omitempty"`
+	DismissalFailed bool                `json:"dismissal_failed,omitempty"`
+	StatusUpdated   bool                `json:"status_updated"`
+	Humans          *ReviewerOutcome    `json:"humans,omitempty"`
+}
+
+// Publisher maintains one status comment and submits a review result.
+type Publisher struct {
+	client          *intake.Client
+	repository      string
+	prNumber        int
+	expectedHeadSHA string
+	metadata        RunMetadata
+	status          *StatusWriter
+	maxReviewBytes  int
+	reviewers       []string
+	trigger         string
+	actor           string
+	requester       *ReviewerRequester
+}
+
+// NewPublisher validates core publication options.
+func NewPublisher(opts PublisherOptions) (*Publisher, error) {
+	if opts.Client == nil {
+		return nil, invalidError("NewPublisher", "client is required")
+	}
+	if _, err := intake.RepositoryPath(strings.TrimSpace(opts.Repository)); err != nil {
+		return nil, invalidError("NewPublisher", "repository: %v", err)
+	}
+	if opts.PRNumber <= 0 {
+		return nil, invalidError("NewPublisher", "PR number must be positive")
+	}
+	if !validSHA40(opts.ExpectedHeadSHA) {
+		return nil, invalidError("NewPublisher", "expected head SHA must be a 40-character lowercase commit id")
+	}
+	maxReviewBytes := opts.MaxReviewBytes
+	if maxReviewBytes == 0 {
+		maxReviewBytes = MaxReviewBytes
+	}
+	if maxReviewBytes < 1 {
+		return nil, invalidError("NewPublisher", "max review bytes must be positive")
+	}
+	status, err := NewStatusWriter(StatusWriterOptions{
+		Client:     opts.Client,
+		Repository: opts.Repository,
+		PRNumber:   opts.PRNumber,
+		Handle:     opts.StatusHandle,
+		Metadata:   opts.Metadata,
+		MaxBytes:   opts.MaxStatusBytes,
+	})
+	if err != nil {
+		return nil, err
+	}
+	requester, err := NewReviewerRequester(ReviewerRequesterOptions{
+		Client:     opts.Client,
+		Repository: opts.Repository,
+		PRNumber:   opts.PRNumber,
+		Actor:      opts.Actor,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Publisher{
+		client:          opts.Client,
+		repository:      strings.TrimSpace(opts.Repository),
+		prNumber:        opts.PRNumber,
+		expectedHeadSHA: opts.ExpectedHeadSHA,
+		metadata:        opts.Metadata,
+		status:          status,
+		maxReviewBytes:  maxReviewBytes,
+		reviewers:       append([]string(nil), opts.Reviewers...),
+		trigger:         opts.Trigger,
+		actor:           opts.Actor,
+		requester:       requester,
+	}, nil
+}
+
+// Handle returns the durable status-comment handle.
+func (p *Publisher) Handle() StatusHandle {
+	if p == nil || p.status == nil {
+		return StatusHandle{}
+	}
+	return p.status.Handle()
+}
+
+// SetMetadata changes the active attempt metadata for later status updates.
+func (p *Publisher) SetMetadata(meta RunMetadata) {
+	if p == nil || p.status == nil {
+		return
+	}
+	p.metadata = mergeRunMetadata(p.metadata, meta)
+	p.status.SetMetadata(meta)
+}
+
+func (p *Publisher) effectiveMetadata(meta RunMetadata) RunMetadata {
+	return mergeRunMetadata(p.metadata, meta)
+}
+
+// Start posts the in-progress status, or updates the tracked status comment.
+func (p *Publisher) Start(ctx context.Context) error {
+	if p == nil || p.status == nil {
+		return invalidError("Publisher.Start", "publisher is not initialized")
+	}
+	return p.status.Finalize(ctx, StatusReport{
+		Kind:     StatusInProgress,
+		Metadata: p.metadata,
+	}, "")
+}
+
+// Finalize writes a terminal status report without adding a review stamp.
+func (p *Publisher) Finalize(ctx context.Context, report StatusReport, stampSHA string) error {
+	if p == nil || p.status == nil {
+		return invalidError("Publisher.Finalize", "publisher is not initialized")
+	}
+	report.Metadata = p.effectiveMetadata(report.Metadata)
+	return p.status.Finalize(ctx, report, stampSHA)
+}
+
+// Fail finalizes the status comment as failed.
+func (p *Publisher) Fail(ctx context.Context, exitCode int, reason string) error {
+	return p.Finalize(ctx, StatusReport{
+		Kind:     StatusFailed,
+		ExitCode: exitCode,
+		Reason:   reason,
+	}, "")
+}
+
+// Cancel finalizes the status comment as cancelled.
+func (p *Publisher) Cancel(ctx context.Context) error {
+	return p.Finalize(ctx, StatusReport{Kind: StatusCancelled}, "")
+}
+
+func renderReviewMarkdown(result review.ReviewResult) string {
+	if strings.TrimSpace(result.Markdown) != "" {
+		return result.Markdown
+	}
+	var b strings.Builder
+	if summary := strings.TrimSpace(result.Summary); summary != "" {
+		b.WriteString(summary)
+		b.WriteString("\n")
+	}
+	if len(result.Findings) > 0 {
+		b.WriteString("\n### Findings\n")
+		for _, finding := range result.Findings {
+			fmt.Fprintf(&b, "- **[%s]**", finding.Severity)
+			if loc := finding.Location.String(); loc != "" {
+				fmt.Fprintf(&b, " `%s`", loc)
+			}
+			fmt.Fprintf(&b, " — %s\n", strings.TrimSpace(finding.Description))
+			if rec := strings.TrimSpace(finding.Recommendation); rec != "" {
+				fmt.Fprintf(&b, "  - Recommendation: %s\n", rec)
+			}
+		}
+	}
+	if b.Len() == 0 {
+		b.WriteString("_Review completed with no findings or output._\n")
+	}
+	return b.String()
+}
+
+// Publish implements review.Publisher. Detailed sub-results are available via
+// PublishWithOutcome.
+func (p *Publisher) Publish(ctx context.Context, request review.ReviewRequest, result review.ReviewResult) error {
+	_, err := p.PublishWithOutcome(ctx, request, result)
+	return err
+}
+
+// PublishWithOutcome submits a completed result as a PR review and finalizes
+// the status comment, or records a failed/skipped result in the status comment
+// without approving. Optional human reviewer failures are returned separately
+// after the AI result is published and stamped.
+func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.ReviewRequest, result review.ReviewResult) (PublishOutcome, error) {
+	var outcome PublishOutcome
+	if p == nil || p.client == nil || p.status == nil {
+		return outcome, invalidError("Publisher.Publish", "publisher is not initialized")
+	}
+	if err := request.Validate(); err != nil {
+		return outcome, newPartialError(StageValidate, err)
+	}
+	normalized := result.Normalize()
+	if err := normalized.Validate(); err != nil {
+		return outcome, newPartialError(StageValidate, err)
+	}
+	outcome.ReviewResult = normalized
+
+	if normalized.Status != review.StatusCompleted {
+		kind := StatusFailed
+		if normalized.Status == review.StatusSkipped {
+			kind = StatusSkipped
+		}
+		reason := strings.TrimSpace(normalized.Summary)
+		if reason == "" {
+			reason = "review did not complete"
+		}
+		if err := p.Finalize(ctx, StatusReport{Kind: kind, Reason: reason}, ""); err != nil {
+			return outcome, newPartialError(StageStatus, err)
+		}
+		outcome.StatusUpdated = true
+		return outcome, nil
+	}
+
+	event := EventForVerdict(normalized.Verdict)
+	outcome.RequestedEvent = event
+	markdown := renderReviewMarkdown(normalized)
+	submitted, err := SubmitReview(ctx, p.client, SubmitRequest{
+		Repository: p.repository,
+		PRNumber:   p.prNumber,
+		HeadSHA:    p.expectedHeadSHA,
+		Body:       markdown,
+		Event:      event,
+		MaxBytes:   p.maxReviewBytes,
+	})
+	if submitted.RequestedEvent == "" {
+		submitted.RequestedEvent = event
+	}
+	outcome.RequestedEvent = submitted.RequestedEvent
+	outcome.SubmittedEvent = submitted.SubmittedEvent
+	outcome.ReviewID = submitted.ReviewID
+	outcome.Author = submitted.Author
+	outcome.Fallback = submitted.Fallback
+	outcome.Truncated = submitted.Truncated
+
+	verdictLabel := string(outcome.RequestedEvent)
+	submittedLabel := string(outcome.SubmittedEvent)
+	if submittedLabel == "" {
+		submittedLabel = verdictLabel
+	}
+	if err != nil {
+		reason := ""
+		if errors.Is(err, ErrHeadMoved) {
+			reason = "PR head moved from the reviewed commit; review was not submitted."
+		}
+		statusErr := p.Finalize(ctx, StatusReport{
+			Kind:           StatusSubmitFailed,
+			Verdict:        verdictLabel,
+			SubmittedEvent: submittedLabel,
+			Reason:         reason,
+		}, "")
+		outcome.StatusUpdated = statusErr == nil
+		var failures []Failure
+		if statusErr != nil {
+			failures = append(failures, newFailure("status", "finalize submit failure", statusErr))
+		}
+		return outcome, newPartialError(StageReview, err, failures...)
+	}
+	outcome.ReviewSubmitted = true
+
+	var dismissalErr error
+	if outcome.SubmittedEvent == EventComment {
+		dismissed, derr := DismissSuperseded(ctx, p.client, p.repository, p.prNumber, intake.ReviewBotLogin)
+		outcome.Dismissed = dismissed.Dismissed
+		if derr != nil {
+			dismissalErr = derr
+			outcome.DismissalFailed = true
+		}
+	}
+
+	statusErr := p.Finalize(ctx, StatusReport{
+		Kind:            StatusCompleted,
+		Verdict:         verdictLabel,
+		SubmittedEvent:  submittedLabel,
+		Dismissed:       outcome.Dismissed,
+		DismissalFailed: outcome.DismissalFailed,
+	}, p.expectedHeadSHA)
+	if statusErr != nil {
+		failures := []Failure{newFailure("status", "finalize completed status", statusErr)}
+		if dismissalErr != nil {
+			failures = append(failures, newFailure("reviews", "dismiss superseded", dismissalErr))
+		}
+		return outcome, newPartialError(StageStatus, statusErr, failures...)
+	}
+	outcome.StatusUpdated = true
+
+	var failures []Failure
+	var primary error
+	if dismissalErr != nil {
+		primary = dismissalErr
+		failures = append(failures, newFailure("reviews", "dismiss superseded", dismissalErr))
+	}
+	if len(p.reviewers) > 0 {
+		human, herr := p.requester.Request(ctx, ReviewerRequest{
+			Repository: p.repository,
+			PRNumber:   p.prNumber,
+			HeadSHA:    p.expectedHeadSHA,
+			Reviewers:  p.reviewers,
+			Publish:    true,
+			Trigger:    p.trigger,
+			Actor:      p.actor,
+		})
+		outcome.Humans = &human
+		if herr != nil {
+			failures = append(failures, human.Failures...)
+			if len(human.Failures) == 0 {
+				failures = append(failures, newFailure("human_reviewers", "request human reviewers", herr))
+			}
+			if primary == nil {
+				primary = herr
+			} else {
+				primary = errors.Join(primary, herr)
+			}
+		}
+	}
+	if primary != nil {
+		if dismissalErr == nil && outcome.Humans != nil {
+			if partial, ok := primary.(*PartialError); ok && partial.Stage == StageHumanReviewers {
+				return outcome, partial
+			}
+		}
+		stage := StageDismissal
+		if dismissalErr == nil {
+			stage = StageHumanReviewers
+		} else if len(p.reviewers) > 0 && outcome.Humans != nil && len(outcome.Humans.Failures) > 0 {
+			stage = StagePartial
+		}
+		return outcome, newPartialError(stage, primary, failures...)
+	}
+	return outcome, nil
+}
