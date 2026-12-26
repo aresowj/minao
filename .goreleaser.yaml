@@ -1,0 +1,81 @@
+version: 2
+
+project_name: freshayes
+
+dist: dist
+
+builds:
+  - id: freshayes
+    main: ./cmd/freshayes
+    binary: freshayes
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: freshayes
+    ids:
+      - freshayes
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    builds_info:
+      mode: 0755
+      owner: root
+      group: root
+      mtime: "{{ .CommitDate }}"
+    files:
+      - src: README.md
+        dst: README.md
+        info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: actions/claude/action.yml
+        dst: actions/claude/action.yml
+        info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+      - src: examples/github/on-demand-pr-review.yml
+        dst: examples/github/on-demand-pr-review.yml
+        info:
+          mode: 0644
+          mtime: "{{ .CommitDate }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot"
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: aresowj
+    name: freshayes
+  draft: true
+  replace_existing_draft: true
+  prerelease: auto
+  include_meta: true
+  header: |
+    Private FreshAyes release `{{ .Tag }}` (version `{{ .Version }}`, commit `{{ .Commit }}`).
+  footer: |
+    Download and independently verify `checksums.txt` before using any archive.
+    This release is private to `aresowj/freshayes`; it does not publish packages or update downstream repositories.
