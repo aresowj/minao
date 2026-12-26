@@ -18,8 +18,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/aresowj/freshayes/internal/cli"
 )
 
 type fixtureMember struct {
@@ -462,6 +460,15 @@ func writeFixtureDist(t *testing.T, dir, version, tag, commit string) map[string
 }
 
 func TestVerifyDist(t *testing.T) {
+	t.Run("SHA-256 commit", func(t *testing.T) {
+		dir := t.TempDir()
+		commit := strings.Repeat("a", 64)
+		writeFixtureDist(t, dir, fixtureVersion, fixtureTag, commit)
+		if _, err := VerifyDist(dir, Expectation{Version: fixtureVersion, Tag: fixtureTag, Commit: commit}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	t.Run("valid", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFixtureDist(t, dir, fixtureVersion, fixtureTag, fixtureCommit)
@@ -638,7 +645,18 @@ func TestSmokeArchiveRealBinary(t *testing.T) {
 	binaryPath := filepath.Join(dir, BinaryName(target.OS))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	build := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-o", binaryPath, "./cmd/freshayes")
+	const smokeVersion = "1.2.3"
+	config, err := os.ReadFile(filepath.Join(root, ".goreleaser.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, flags, ok := strings.Cut(strings.ReplaceAll(string(config), "\r\n", "\n"), "ldflags:\n      - ")
+	if !ok {
+		t.Fatal("missing release linker flags")
+	}
+	flags, _, _ = strings.Cut(flags, "\n")
+	flags = strings.ReplaceAll(strings.TrimSpace(flags), "{{ .Version }}", smokeVersion)
+	build := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags", flags, "-o", binaryPath, "./cmd/freshayes")
 	build.Dir = root
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
 	if output, err := build.CombinedOutput(); err != nil {
@@ -661,8 +679,8 @@ func TestSmokeArchiveRealBinary(t *testing.T) {
 		{Name: TrustedActionMember, Mode: 0o644, Content: read(TrustedActionMember)},
 		{Name: ConsumerTemplateMember, Mode: 0o644, Content: read(ConsumerTemplateMember)},
 	}
-	archivePath := writeFixtureArchive(t, dir, cli.Version, target, members)
-	if err := SmokeArchive(ctx, archivePath, cli.Version); err != nil {
+	archivePath := writeFixtureArchive(t, dir, smokeVersion, target, members)
+	if err := SmokeArchive(ctx, archivePath, smokeVersion); err != nil {
 		t.Fatalf("SmokeArchive: %v", err)
 	}
 	if err := SmokeArchive(ctx, archivePath, "9.9.9"); err == nil {

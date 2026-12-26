@@ -148,8 +148,8 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	if err != nil {
 		return outcome, invalidError("SubmitReview", "repository: %v", err)
 	}
-	if !validSHA40(req.HeadSHA) {
-		return outcome, invalidError("SubmitReview", "head SHA must be a 40-character lowercase commit id")
+	if !intake.ValidCommitSHA(req.HeadSHA) {
+		return outcome, invalidError("SubmitReview", "head SHA must be a 40- or 64-character lowercase commit id")
 	}
 	maxBytes := req.MaxBytes
 	if maxBytes == 0 {
@@ -361,8 +361,8 @@ func NewPublisher(opts PublisherOptions) (*Publisher, error) {
 	if opts.PRNumber <= 0 {
 		return nil, invalidError("NewPublisher", "PR number must be positive")
 	}
-	if !validSHA40(opts.ExpectedHeadSHA) {
-		return nil, invalidError("NewPublisher", "expected head SHA must be a 40-character lowercase commit id")
+	if !intake.ValidCommitSHA(opts.ExpectedHeadSHA) {
+		return nil, invalidError("NewPublisher", "expected head SHA must be a 40- or 64-character lowercase commit id")
 	}
 	maxReviewBytes := opts.MaxReviewBytes
 	if maxReviewBytes == 0 {

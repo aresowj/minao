@@ -24,7 +24,10 @@ const (
 // ErrUnresolvedHead reports a missing, malformed, or unobtainable PR head.
 var ErrUnresolvedHead = errors.New("could not resolve exact PR head")
 
-var reviewStampPattern = regexp.MustCompile(`<!-- ai-review-sha: ([0-9a-f]{40}) -->`)
+const commitSHAExpr = `([0-9a-f]{40}|[0-9a-f]{64})`
+
+var commitSHAPattern = regexp.MustCompile("^" + commitSHAExpr + "$")
+var reviewStampPattern = regexp.MustCompile(ReviewStampPrefix + commitSHAExpr + ReviewStampSuffix)
 
 // FormatReviewStamp builds the exact marker parsed by LastReviewedSHA.
 func FormatReviewStamp(sha string) string {
@@ -38,7 +41,7 @@ func AppendReviewStamp(body, sha string) string {
 }
 
 // PullRequest is an immutable snapshot of the PR metadata needed for review.
-// HeadSHA is always an exact 40-character lowercase commit ID. A fork or a
+// HeadSHA is always an exact 40- or 64-character lowercase commit ID. A fork or a
 // missing head repository leaves TrustedHead false.
 type PullRequest struct {
 	Repository     string `json:"repository"`
@@ -63,7 +66,7 @@ func (p PullRequest) TrustedHead() bool {
 		p.Repository != "" &&
 		p.HeadRepository != "" &&
 		p.HeadRepository == p.Repository &&
-		validCommitSHA(p.HeadSHA)
+		ValidCommitSHA(p.HeadSHA)
 }
 
 // Validate checks the immutable identity fields of the snapshot.
@@ -74,10 +77,10 @@ func (p PullRequest) Validate() error {
 	if p.Number <= 0 {
 		return fmt.Errorf("%w: PR number must be positive", ErrInvalidRequest)
 	}
-	if !validCommitSHA(p.HeadSHA) {
+	if !ValidCommitSHA(p.HeadSHA) {
 		return fmt.Errorf("%w: %s", ErrUnresolvedHead, "PR head SHA is missing or invalid")
 	}
-	if p.BaseSHA != "" && !validCommitSHA(p.BaseSHA) {
+	if p.BaseSHA != "" && !ValidCommitSHA(p.BaseSHA) {
 		return fmt.Errorf("%w: PR base SHA is invalid", ErrInvalidRequest)
 	}
 	return nil
@@ -135,11 +138,11 @@ func FetchPullRequest(ctx context.Context, client *Client, repository string, nu
 		baseRepo = repository
 	}
 	headSHA := strings.TrimSpace(raw.Head.SHA)
-	if !validCommitSHA(headSHA) {
+	if !ValidCommitSHA(headSHA) {
 		return PullRequest{}, fmt.Errorf("%w: PR #%d API response carried no usable head SHA", ErrUnresolvedHead, number)
 	}
 	baseSHA := strings.TrimSpace(raw.Base.SHA)
-	if baseSHA != "" && !validCommitSHA(baseSHA) {
+	if baseSHA != "" && !ValidCommitSHA(baseSHA) {
 		return PullRequest{}, fmt.Errorf("%w: PR #%d API response carried an invalid base SHA", ErrInvalidRequest, number)
 	}
 	fork := raw.IsCrossRepository ||
@@ -210,8 +213,8 @@ func ResolveHead(ctx context.Context, client *Client, repository string, event E
 		headRepo = pr.HeadRepository
 		source = "api"
 	}
-	if !validCommitSHA(headSHA) {
-		return ResolvedHead{}, fmt.Errorf("%w: head SHA is missing or not a 40-character commit id", ErrUnresolvedHead)
+	if !ValidCommitSHA(headSHA) {
+		return ResolvedHead{}, fmt.Errorf("%w: head SHA is missing or not a 40- or 64-character commit id", ErrUnresolvedHead)
 	}
 	fork := headRepo != "" && headRepo != repository
 	trusted := headRepo != "" && headRepo == repository
@@ -303,14 +306,7 @@ func PriorAIReviewBody(ctx context.Context, client *Client, repository string, n
 	return last, nil
 }
 
-func validCommitSHA(value string) bool {
-	if len(value) != 40 {
-		return false
-	}
-	for _, c := range value {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+// ValidCommitSHA reports whether value is a full lowercase SHA-1 or SHA-256 Git object ID.
+func ValidCommitSHA(value string) bool {
+	return commitSHAPattern.MatchString(value)
 }

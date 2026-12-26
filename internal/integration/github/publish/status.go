@@ -146,18 +146,6 @@ func publishError(op string, err error) error {
 	return review.WrapError(review.ClassPublish, op, err)
 }
 
-func validSHA40(value string) bool {
-	if len(value) != 40 {
-		return false
-	}
-	for _, c := range value {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 func marshalJSON(value any) ([]byte, error) {
 	var buf bytes.Buffer
 	encoder := json.NewEncoder(&buf)
@@ -509,8 +497,8 @@ func (w *StatusWriter) Finalize(ctx context.Context, report StatusReport, stampS
 	if w == nil || w.client == nil {
 		return invalidError("StatusWriter.Finalize", "writer is not initialized")
 	}
-	if stampSHA != "" && !validSHA40(stampSHA) {
-		return invalidError("StatusWriter.Finalize", "stamp SHA must be a 40-character lowercase commit id")
+	if stampSHA != "" && !intake.ValidCommitSHA(stampSHA) {
+		return invalidError("StatusWriter.Finalize", "stamp SHA must be a 40- or 64-character lowercase commit id")
 	}
 	report.Metadata = mergeRunMetadata(w.metadata, report.Metadata)
 	body, err := RenderStatus(report)

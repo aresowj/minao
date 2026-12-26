@@ -344,7 +344,7 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 
 func TestLastReviewedSHATrustedBotStamp(t *testing.T) {
 	const c2 = "2222222222222222222222222222222222222222"
-	const c4 = "4444444444444444444444444444444444444444"
+	c4 := strings.Repeat("4", 64)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/example/freshayes/issues/42/comments" {
@@ -464,5 +464,20 @@ func TestReviewStampFormat(t *testing.T) {
 	}
 	if !reviewStampPattern.MatchString(appended) {
 		t.Fatal("formatted stamp must parse with the trusted marker pattern")
+	}
+}
+
+func TestCommitSHAAndReviewStampValidation(t *testing.T) {
+	for _, n := range []int{39, 40, 41, 63, 64, 65} {
+		sha := strings.Repeat("a", n)
+		want := n == 40 || n == 64
+		if ValidCommitSHA(sha) != want || reviewStampPattern.MatchString(FormatReviewStamp(sha)) != want {
+			t.Errorf("unexpected validation for %d hex characters", n)
+		}
+	}
+	for _, sha := range []string{strings.Repeat("A", 64), strings.Repeat("g", 64), testSHA + "\n"} {
+		if ValidCommitSHA(sha) || reviewStampPattern.MatchString(FormatReviewStamp(sha)) {
+			t.Errorf("accepted malformed commit ID %q", sha)
+		}
 	}
 }

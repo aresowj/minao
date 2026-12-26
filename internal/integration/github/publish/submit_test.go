@@ -449,11 +449,13 @@ func TestSubmitReviewSubmitsExactPayloadAndTruncates(t *testing.T) {
 	}
 	// A small body is not truncated and keeps HTML characters unescaped on the wire.
 	g.clearRequests()
+	sha256Head := strings.Repeat("a", 64)
+	g.update(func(g *fakeGitHub) { g.headSHA = sha256Head })
 	small := "Review verdict: APPROVE <b>"
 	out, err = SubmitReview(context.Background(), client, SubmitRequest{
 		Repository: testRepo,
 		PRNumber:   42,
-		HeadSHA:    testHeadSHA,
+		HeadSHA:    sha256Head,
 		Body:       small,
 		Event:      EventComment,
 	})

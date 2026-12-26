@@ -198,8 +198,8 @@ func (r *ReviewerRequester) Request(ctx context.Context, req ReviewerRequest) (R
 	if err != nil {
 		return outcome, invalidError("ReviewerRequester.Request", "repository: %v", err)
 	}
-	if req.HeadSHA != "" && !validSHA40(req.HeadSHA) {
-		return outcome, invalidError("ReviewerRequester.Request", "head SHA must be a 40-character lowercase commit id")
+	if req.HeadSHA != "" && !intake.ValidCommitSHA(req.HeadSHA) {
+		return outcome, invalidError("ReviewerRequester.Request", "head SHA must be a 40- or 64-character lowercase commit id")
 	}
 	owner := strings.SplitN(repository, "/", 2)[0]
 	actor := strings.TrimSpace(req.Actor)
