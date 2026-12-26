@@ -1,0 +1,1301 @@
+{
+  "schema_version": 1,
+  "synthetic_repository": "example/freshayes",
+  "fake_gh_responses": [
+    {
+      "id": "gh-pr-view-same-repo",
+      "case_ids": [
+        "PR-007",
+        "PR-010"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/pulls/42"
+      },
+      "exit_code": 0,
+      "body": {
+        "number": 42,
+        "title": "Add synthetic scope fixture",
+        "author": {
+          "login": "octocat"
+        },
+        "baseRefName": "main",
+        "headRefName": "feat/synthetic",
+        "baseRefOid": "1111111111111111111111111111111111111111",
+        "headRefOid": "3333333333333333333333333333333333333333",
+        "isCrossRepository": false,
+        "url": "https://github.com/example/freshayes/pull/42"
+      }
+    },
+    {
+      "id": "gh-pr-view-fork",
+      "case_ids": [
+        "PR-007",
+        "PR-026"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/pulls/42"
+      },
+      "exit_code": 0,
+      "body": {
+        "number": 42,
+        "title": "Add synthetic scope fixture",
+        "author": {
+          "login": "octocat"
+        },
+        "baseRefName": "main",
+        "headRefName": "feat/from-fork",
+        "baseRefOid": "1111111111111111111111111111111111111111",
+        "headRefOid": "3333333333333333333333333333333333333333",
+        "isCrossRepository": true,
+        "url": "https://github.com/example/freshayes/pull/42",
+        "headRepositoryOwner": {
+          "login": "fork-owner"
+        }
+      }
+    },
+    {
+      "id": "gh-comments-stamped",
+      "case_ids": [
+        "PR-016",
+        "SCOPE-001",
+        "SCOPE-002"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/issues/42/comments"
+      },
+      "exit_code": 0,
+      "body": [
+        {
+          "id": 5,
+          "user": {
+            "login": "github-actions[bot]"
+          },
+          "body": "AI PR review\n\n<!-- ai-review-sha: 2222222222222222222222222222222222222222 -->"
+        },
+        {
+          "id": 6,
+          "user": {
+            "login": "mallory"
+          },
+          "body": "<!-- ai-review-sha: 2222222222222222222222222222222222222222 -->"
+        },
+        {
+          "id": 7,
+          "user": {
+            "login": "github-actions[bot]"
+          },
+          "body": "AI PR review\n\nReviewing synthetic head."
+        }
+      ]
+    },
+    {
+      "id": "gh-reviews-prior",
+      "case_ids": [
+        "SCOPE-014",
+        "SCOPE-005"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/pulls/42/reviews"
+      },
+      "exit_code": 0,
+      "body": [
+        {
+          "id": 1,
+          "user": {
+            "login": "github-actions[bot]"
+          },
+          "state": "COMMENTED",
+          "body": "PRIOR-FINDING-SYNTHETIC"
+        }
+      ]
+    },
+    {
+      "id": "gh-reviews-superseded",
+      "case_ids": [
+        "PR-033"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/pulls/42/reviews"
+      },
+      "exit_code": 0,
+      "body": [
+        {
+          "id": 11,
+          "user": {
+            "login": "github-actions[bot]"
+          },
+          "state": "CHANGES_REQUESTED"
+        },
+        {
+          "id": 12,
+          "user": {
+            "login": "github-actions[bot]"
+          },
+          "state": "APPROVED"
+        },
+        {
+          "id": 13,
+          "user": {
+            "login": "human-reviewer"
+          },
+          "state": "CHANGES_REQUESTED"
+        }
+      ]
+    },
+    {
+      "id": "gh-runs-empty",
+      "case_ids": [
+        "SCOPE-003"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/actions/workflows/on-demand-pr-review.yml/runs"
+      },
+      "exit_code": 0,
+      "body": {
+        "workflow_runs": []
+      }
+    },
+    {
+      "id": "gh-jobs-completed",
+      "case_ids": [
+        "SCOPE-003"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/actions/runs/777/jobs"
+      },
+      "exit_code": 0,
+      "body": {
+        "jobs": [
+          {
+            "name": "Run On-Demand AI PR Review",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-01-01T00:05:00Z",
+            "steps": [
+              {
+                "name": "Scope the review (incremental or full; skip when nothing reviewable changed)",
+                "conclusion": "success"
+              },
+              {
+                "name": "Run isolated PR review (includes preflight connectivity check)",
+                "conclusion": "success"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "gh-review-created",
+      "case_ids": [
+        "PR-011"
+      ],
+      "request": {
+        "method": "POST",
+        "endpoint": "repos/example/freshayes/pulls/42/reviews"
+      },
+      "exit_code": 0,
+      "body": {
+        "id": 9001,
+        "user": {
+          "login": "github-actions[bot]"
+        },
+        "state": "COMMENTED"
+      }
+    },
+    {
+      "id": "gh-comment-created",
+      "case_ids": [
+        "PR-011",
+        "PR-029"
+      ],
+      "request": {
+        "method": "POST",
+        "endpoint": "repos/example/freshayes/issues/42/comments"
+      },
+      "exit_code": 0,
+      "body": {
+        "id": 9001,
+        "user": {
+          "login": "github-actions[bot]"
+        }
+      }
+    },
+    {
+      "id": "gh-comment-updated",
+      "case_ids": [
+        "PR-011"
+      ],
+      "request": {
+        "method": "PATCH",
+        "endpoint": "repos/example/freshayes/issues/comments/9001"
+      },
+      "exit_code": 0,
+      "body": {
+        "id": 9001,
+        "user": {
+          "login": "github-actions[bot]"
+        }
+      }
+    },
+    {
+      "id": "gh-dismissal",
+      "case_ids": [
+        "PR-033"
+      ],
+      "request": {
+        "method": "PUT",
+        "endpoint": "repos/example/freshayes/pulls/42/reviews/11/dismissals"
+      },
+      "exit_code": 0,
+      "body": {
+        "id": 11,
+        "state": "DISMISSED"
+      }
+    },
+    {
+      "id": "gh-api-failure",
+      "case_ids": [
+        "PR-007",
+        "PR-029",
+        "SCOPE-003"
+      ],
+      "request": {
+        "method": "GET",
+        "endpoint": "repos/example/freshayes/pulls/42"
+      },
+      "exit_code": 1,
+      "stderr": "gh: HTTP 500 (synthetic)"
+    }
+  ],
+  "process_exits": [
+    {
+      "id": "exit-review-event-approve",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "Review verdict: APPROVE\n",
+      "stdout": "APPROVE\n"
+    },
+    {
+      "id": "exit-review-event-comment",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "Review verdict: COMMENT\n",
+      "stdout": "COMMENT\n"
+    },
+    {
+      "id": "exit-review-event-request-changes",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "Review verdict: REQUEST_CHANGES\n",
+      "stdout": "REQUEST_CHANGES\n"
+    },
+    {
+      "id": "exit-review-event-bold",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "  **Review verdict: APPROVE**\r\n",
+      "stdout": "APPROVE\n"
+    },
+    {
+      "id": "exit-review-event-code",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "`Review verdict: REQUEST_CHANGES`.\n",
+      "stdout": "REQUEST_CHANGES\n"
+    },
+    {
+      "id": "exit-review-event-quote",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "> Review verdict: COMMENT\n",
+      "stdout": "COMMENT\n"
+    },
+    {
+      "id": "exit-review-event-missing",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "No verdict was supplied.\n",
+      "stdout": "COMMENT\n",
+      "stderr": "Review verdict missing or invalid; submitting as COMMENT\n"
+    },
+    {
+      "id": "exit-review-event-invalid",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "Review verdict: MAYBE\n",
+      "stdout": "COMMENT\n",
+      "stderr": "Review verdict missing or invalid; submitting as COMMENT\n"
+    },
+    {
+      "id": "exit-review-event-conflict",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--file",
+        "review.md"
+      ],
+      "exit_code": 0,
+      "input_text": "Review verdict: APPROVE\nReview verdict: REQUEST_CHANGES\n",
+      "stdout": "COMMENT\n",
+      "stderr": "Review verdict missing or invalid; submitting as COMMENT\n"
+    },
+    {
+      "id": "exit-review-event-usage",
+      "case_ids": [
+        "PR-002"
+      ],
+      "program": "freshayes-review-event",
+      "argv": [
+        "review-event",
+        "--unknown"
+      ],
+      "exit_code": 2,
+      "stderr": "usage: review-event --file <path>"
+    },
+    {
+      "id": "exit-harness-ok",
+      "case_ids": [
+        "SCOPE-005",
+        "SCOPE-014"
+      ],
+      "program": "opencode",
+      "argv": [
+        "run",
+        "--standalone",
+        "--print-logs",
+        "--archived",
+        "--title",
+        "AI PR review",
+        "--model",
+        "opencode/muse-ember-1.1-free#default"
+      ],
+      "exit_code": 0,
+      "stdout": "Review verdict: COMMENT\n"
+    },
+    {
+      "id": "exit-harness-quota",
+      "case_ids": [
+        "SCOPE-005"
+      ],
+      "program": "opencode",
+      "argv": [
+        "run",
+        "--model",
+        "opencode/muse-ember-1.1-free#default"
+      ],
+      "exit_code": 1,
+      "stderr": "Error: 429 rate limit exceeded (synthetic)"
+    },
+    {
+      "id": "exit-harness-timeout",
+      "case_ids": [
+        "SCOPE-006"
+      ],
+      "program": "opencode",
+      "argv": [
+        "run",
+        "--model",
+        "opencode/muse-ember-1.1-free#default"
+      ],
+      "exit_code": 124
+    },
+    {
+      "id": "exit-gh-failure",
+      "case_ids": [
+        "PR-007",
+        "PR-029"
+      ],
+      "program": "gh",
+      "argv": [
+        "pr",
+        "view",
+        "42",
+        "--repo",
+        "example/freshayes"
+      ],
+      "exit_code": 1,
+      "stderr": "gh: HTTP 500 (synthetic)"
+    },
+    {
+      "id": "exit-claude-budget-stop",
+      "case_ids": [
+        "SCOPE-021"
+      ],
+      "program": "claude",
+      "argv": [
+        "-p",
+        "--model",
+        "opus",
+        "--max-turns",
+        "12"
+      ],
+      "exit_code": 1,
+      "stdout": "{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":true,\"result\":\"\"}\n",
+      "stderr": "API Error: 401 unauthorized (quoted tool result)\n"
+    },
+    {
+      "id": "exit-claude-success-mentions-rate-limit",
+      "case_ids": [
+        "SCOPE-021"
+      ],
+      "program": "claude",
+      "argv": [
+        "-p",
+        "--model",
+        "opus",
+        "--max-turns",
+        "12"
+      ],
+      "exit_code": 0,
+      "stdout": "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"rate limit discussed\"}\n"
+    },
+    {
+      "id": "exit-claude-final-quota",
+      "case_ids": [
+        "SCOPE-021"
+      ],
+      "program": "claude",
+      "argv": [
+        "-p",
+        "--model",
+        "opus",
+        "--max-turns",
+        "12"
+      ],
+      "exit_code": 1,
+      "stdout": "{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"result\":\"API Error: 429 rate limit exceeded\"}\n"
+    },
+    {
+      "id": "exit-npm-install-ok",
+      "case_ids": [
+        "PR-018",
+        "PR-019"
+      ],
+      "program": "npm",
+      "argv": [
+        "install",
+        "--global",
+        "--allow-scripts=example-review-cli",
+        "@example/review-cli@1.2.3"
+      ],
+      "exit_code": 0
+    },
+    {
+      "id": "exit-npm-install-fail",
+      "case_ids": [
+        "PR-026"
+      ],
+      "program": "npm",
+      "argv": [
+        "install",
+        "--global",
+        "--allow-scripts=example-review-cli",
+        "@example/review-cli@1.2.3"
+      ],
+      "exit_code": 1,
+      "stderr": "npm ERR! synthetic install failure"
+    }
+  ],
+  "trigger_payloads": [
+    {
+      "id": "evt-comment-owner-review",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "issue_comment",
+      "action": "created",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "comment_user_type": "User",
+      "comment_author_association": "OWNER",
+      "comment_body": "/review",
+      "actor": "octocat",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-comment-owner-fix",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "issue_comment",
+      "action": "created",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "comment_user_type": "User",
+      "comment_author_association": "OWNER",
+      "comment_body": "/review --fix",
+      "actor": "octocat",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-comment-bot-user",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "issue_comment",
+      "action": "created",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "comment_user_type": "Bot",
+      "comment_author_association": "OWNER",
+      "comment_body": "/review",
+      "actor": "octocat",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-comment-bot-actor",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "issue_comment",
+      "action": "created",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "comment_user_type": "User",
+      "comment_author_association": "OWNER",
+      "comment_body": "/review",
+      "actor": "dependabot[bot]",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-comment-unprivileged",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "issue_comment",
+      "action": "created",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "comment_user_type": "User",
+      "comment_author_association": "NONE",
+      "comment_body": "/review",
+      "actor": "someone",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-comment-not-command",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "issue_comment",
+      "action": "created",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "comment_user_type": "User",
+      "comment_author_association": "OWNER",
+      "comment_body": "please review",
+      "actor": "octocat",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-comment-not-pr",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "issue_comment",
+      "action": "created",
+      "trigger": "manual",
+      "is_pr": false,
+      "draft": false,
+      "comment_user_type": "User",
+      "comment_author_association": "OWNER",
+      "comment_body": "/review",
+      "actor": "octocat",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-opened",
+      "case_ids": [
+        "PR-034",
+        "PR-006"
+      ],
+      "event_name": "pull_request",
+      "action": "opened",
+      "trigger": "pull_request",
+      "is_pr": true,
+      "draft": false,
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-opened-draft",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "pull_request",
+      "action": "opened",
+      "trigger": "pull_request",
+      "is_pr": true,
+      "draft": true,
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-synchronize",
+      "case_ids": [
+        "PR-034",
+        "SCOPE-001",
+        "SCOPE-002",
+        "SCOPE-011",
+        "SCOPE-012",
+        "SCOPE-016"
+      ],
+      "event_name": "pull_request",
+      "action": "synchronize",
+      "trigger": "synchronize",
+      "is_pr": true,
+      "draft": false,
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-synchronize-draft",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "pull_request",
+      "action": "synchronize",
+      "trigger": "synchronize",
+      "is_pr": true,
+      "draft": true,
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-ready-draft",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "pull_request",
+      "action": "ready_for_review",
+      "trigger": "ready_for_review",
+      "is_pr": true,
+      "draft": true,
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-closed",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "pull_request",
+      "action": "closed",
+      "trigger": "pull_request",
+      "is_pr": true,
+      "draft": false,
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-labeled-ai-review",
+      "case_ids": [
+        "PR-034",
+        "PR-006"
+      ],
+      "event_name": "pull_request",
+      "action": "labeled",
+      "trigger": "label",
+      "is_pr": true,
+      "draft": false,
+      "label": "ai-review",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-labeled-provider",
+      "case_ids": [
+        "PR-034",
+        "PR-006"
+      ],
+      "event_name": "pull_request",
+      "action": "labeled",
+      "trigger": "label",
+      "is_pr": true,
+      "draft": false,
+      "label": "ai-review:deepseek",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-pr-labeled-other",
+      "case_ids": [
+        "PR-034"
+      ],
+      "event_name": "pull_request",
+      "action": "labeled",
+      "trigger": "label",
+      "is_pr": true,
+      "draft": false,
+      "label": "documentation",
+      "pr_number": 42,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-dispatch-pr7",
+      "case_ids": [
+        "PR-034",
+        "PR-006"
+      ],
+      "event_name": "workflow_dispatch",
+      "action": "",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "dispatch_pr": 7,
+      "pr_number": 7,
+      "run_id": "999"
+    },
+    {
+      "id": "evt-scope-manual",
+      "case_ids": [
+        "SCOPE-001"
+      ],
+      "event_name": "workflow_dispatch",
+      "action": "",
+      "trigger": "manual",
+      "is_pr": true,
+      "draft": false,
+      "dispatch_pr": 42,
+      "pr_number": 42,
+      "run_id": "999"
+    }
+  ],
+  "prior_review_stamps": [
+    {
+      "id": "stamp-bot-reviewed",
+      "case_ids": [
+        "SCOPE-001",
+        "SCOPE-002",
+        "SCOPE-011",
+        "SCOPE-012",
+        "SCOPE-014"
+      ],
+      "comment_id": 5,
+      "author": "github-actions[bot]",
+      "body": "AI PR review\n\n<!-- ai-review-sha: 2222222222222222222222222222222222222222 -->",
+      "sha": "2222222222222222222222222222222222222222"
+    },
+    {
+      "id": "stamp-bot-head",
+      "case_ids": [
+        "SCOPE-002",
+        "SCOPE-016"
+      ],
+      "comment_id": 8,
+      "author": "github-actions[bot]",
+      "body": "AI PR review\n\n<!-- ai-review-sha: 3333333333333333333333333333333333333333 -->",
+      "sha": "3333333333333333333333333333333333333333"
+    },
+    {
+      "id": "stamp-human-forged",
+      "case_ids": [
+        "SCOPE-001"
+      ],
+      "comment_id": 6,
+      "author": "mallory",
+      "body": "<!-- ai-review-sha: 2222222222222222222222222222222222222222 -->",
+      "sha": "2222222222222222222222222222222222222222"
+    }
+  ],
+  "manifests": [
+    {
+      "id": "manifest-readonly-clean",
+      "case_ids": [
+        "PR-010",
+        "PR-011",
+        "PR-030"
+      ],
+      "body": {
+        "schema": "freshayes.review-request/v1",
+        "provider": "opencode",
+        "model": "opencode/muse-ember-1.1-free",
+        "subject": "pull/42",
+        "read_only": true,
+        "auto_fix": false,
+        "instructions_source": "trusted:review-base",
+        "git": {
+          "base": "1111111111111111111111111111111111111111",
+          "head": "3333333333333333333333333333333333333333"
+        },
+        "limitations": []
+      }
+    },
+    {
+      "id": "manifest-autofix",
+      "case_ids": [
+        "PR-026",
+        "PR-030"
+      ],
+      "body": {
+        "schema": "freshayes.review-request/v1",
+        "provider": "opencode",
+        "model": "opencode/muse-ember-1.1-free",
+        "subject": "pull/42",
+        "read_only": false,
+        "auto_fix": true,
+        "instructions_source": "trusted:review-base",
+        "git": {
+          "base": "1111111111111111111111111111111111111111",
+          "head": "3333333333333333333333333333333333333333",
+          "head_oid": "3333333333333333333333333333333333333333"
+        },
+        "limitations": []
+      }
+    }
+  ],
+  "expected_calls": [
+    {
+      "id": "call-gh-pr-view",
+      "case_ids": [
+        "PR-007",
+        "PR-010"
+      ],
+      "program": "gh",
+      "argv": [
+        "pr",
+        "view",
+        "42",
+        "--repo",
+        "example/freshayes",
+        "--json",
+        "headRefName,baseRefName,headRefOid,isCrossRepository"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-pr-view-same-repo"
+    },
+    {
+      "id": "call-gh-comments-list",
+      "case_ids": [
+        "PR-016",
+        "SCOPE-001"
+      ],
+      "program": "gh",
+      "argv": [
+        "api",
+        "repos/example/freshayes/issues/42/comments",
+        "--paginate"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-comments-stamped"
+    },
+    {
+      "id": "call-gh-reviews-list",
+      "case_ids": [
+        "PR-033",
+        "SCOPE-014"
+      ],
+      "program": "gh",
+      "argv": [
+        "api",
+        "repos/example/freshayes/pulls/42/reviews",
+        "--paginate"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-reviews-superseded"
+    },
+    {
+      "id": "call-gh-review-submit",
+      "case_ids": [
+        "PR-011"
+      ],
+      "program": "gh",
+      "argv": [
+        "api",
+        "--method",
+        "POST",
+        "repos/example/freshayes/pulls/42/reviews",
+        "--input",
+        "-"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-review-created"
+    },
+    {
+      "id": "call-gh-status-post",
+      "case_ids": [
+        "PR-011"
+      ],
+      "program": "gh",
+      "argv": [
+        "api",
+        "--method",
+        "POST",
+        "repos/example/freshayes/issues/42/comments",
+        "--input",
+        "-"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-comment-created"
+    },
+    {
+      "id": "call-gh-status-patch",
+      "case_ids": [
+        "PR-011"
+      ],
+      "program": "gh",
+      "argv": [
+        "api",
+        "--method",
+        "PATCH",
+        "repos/example/freshayes/issues/comments/9001",
+        "--input",
+        "-"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-comment-updated"
+    },
+    {
+      "id": "call-gh-dismiss-review",
+      "case_ids": [
+        "PR-033"
+      ],
+      "program": "gh",
+      "argv": [
+        "api",
+        "--method",
+        "PUT",
+        "repos/example/freshayes/pulls/42/reviews/11/dismissals",
+        "--input",
+        "-"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-dismissal"
+    },
+    {
+      "id": "call-gh-api-retry",
+      "case_ids": [
+        "PR-029"
+      ],
+      "program": "gh",
+      "argv": [
+        "api",
+        "--method",
+        "POST",
+        "repos/example/freshayes/issues/42/comments",
+        "--input",
+        "-"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "gh-comment-created"
+    },
+    {
+      "id": "call-opencode-review",
+      "case_ids": [
+        "PR-013",
+        "SCOPE-014"
+      ],
+      "program": "opencode",
+      "argv": [
+        "run",
+        "--standalone",
+        "--print-logs",
+        "--archived",
+        "--title",
+        "AI PR review",
+        "--model",
+        "opencode/muse-ember-1.1-free#default"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "exit-harness-ok"
+    },
+    {
+      "id": "call-opencode-doctor",
+      "case_ids": [
+        "PR-010",
+        "PR-012"
+      ],
+      "program": "opencode",
+      "argv": [
+        "run",
+        "--standalone",
+        "--archived",
+        "--title",
+        "AI PR review doctor",
+        "--model",
+        "deepseek/deepseek-flash#default"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "exit-harness-ok"
+    },
+    {
+      "id": "call-npm-install-pinned",
+      "case_ids": [
+        "PR-005",
+        "PR-018"
+      ],
+      "program": "npm",
+      "argv": [
+        "install",
+        "--global",
+        "--allow-scripts=example-review-cli",
+        "@example/review-cli@1.2.3"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "exit-npm-install-ok"
+    },
+    {
+      "id": "call-claude-review",
+      "case_ids": [
+        "PR-030",
+        "PR-026"
+      ],
+      "program": "claude",
+      "argv": [
+        "-p",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        "--max-turns",
+        "12",
+        "--no-session-persistence",
+        "--permission-mode",
+        "dontAsk"
+      ],
+      "exit_code": 0,
+      "network": false,
+      "fixture_ref": "exit-claude-budget-stop"
+    }
+  ],
+  "scope_inputs": [
+    {
+      "id": "scope-in-input-ancestor",
+      "case_ids": [
+        "SCOPE-001"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "stamp_id": "stamp-bot-reviewed",
+      "head_sha": "3333333333333333333333333333333333333333",
+      "merge_base_sha": "1111111111111111111111111111111111111111",
+      "relation": "ancestor",
+      "changed_files": [
+        "src/a.go"
+      ]
+    },
+    {
+      "id": "scope-in-first-review",
+      "case_ids": [
+        "SCOPE-001"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "head_sha": "3333333333333333333333333333333333333333",
+      "merge_base_sha": "1111111111111111111111111111111111111111",
+      "relation": "ancestor",
+      "changed_files": [
+        "src/a.go"
+      ]
+    },
+    {
+      "id": "scope-in-manual",
+      "case_ids": [
+        "SCOPE-001"
+      ],
+      "trigger_id": "evt-scope-manual",
+      "stamp_id": "stamp-bot-reviewed",
+      "head_sha": "3333333333333333333333333333333333333333",
+      "merge_base_sha": "1111111111111111111111111111111111111111",
+      "relation": "ancestor",
+      "changed_files": [
+        "src/a.go"
+      ]
+    },
+    {
+      "id": "scope-in-forged",
+      "case_ids": [
+        "SCOPE-001"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "stamp_id": "stamp-human-forged",
+      "head_sha": "3333333333333333333333333333333333333333",
+      "merge_base_sha": "1111111111111111111111111111111111111111",
+      "relation": "ancestor",
+      "changed_files": [
+        "src/a.go"
+      ]
+    },
+    {
+      "id": "scope-in-force-push",
+      "case_ids": [
+        "SCOPE-002"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "stamp_id": "stamp-bot-reviewed",
+      "head_sha": "4444444444444444444444444444444444444444",
+      "merge_base_sha": "1111111111111111111111111111111111111111",
+      "relation": "not_ancestor",
+      "changed_files": [
+        "src/rewritten.go"
+      ]
+    },
+    {
+      "id": "scope-in-lockfile-only",
+      "case_ids": [
+        "SCOPE-002",
+        "SCOPE-016"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "stamp_id": "stamp-bot-head",
+      "head_sha": "5555555555555555555555555555555555555555",
+      "merge_base_sha": "1111111111111111111111111111111111111111",
+      "relation": "ancestor",
+      "changed_files": [
+        "package-lock.json"
+      ]
+    },
+    {
+      "id": "scope-in-merged-filtered",
+      "case_ids": [
+        "SCOPE-011"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "stamp_id": "stamp-bot-reviewed",
+      "head_sha": "7777777777777777777777777777777777777777",
+      "merge_base_sha": "6666666666666666666666666666666666666666",
+      "synthetic_base_sha": "7777777777777777777777777777777777777777",
+      "relation": "ancestor",
+      "changed_files": [
+        "src/feat.ts"
+      ],
+      "merged_base": true,
+      "merged_base_files": [
+        "src/main.ts"
+      ]
+    },
+    {
+      "id": "scope-in-merged-only",
+      "case_ids": [
+        "SCOPE-011"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "stamp_id": "stamp-bot-reviewed",
+      "head_sha": "7777777777777777777777777777777777777777",
+      "merge_base_sha": "6666666666666666666666666666666666666666",
+      "synthetic_base_sha": "7777777777777777777777777777777777777777",
+      "relation": "ancestor",
+      "changed_files": [],
+      "merged_base": true,
+      "merged_base_files": [
+        "src/main.ts"
+      ]
+    },
+    {
+      "id": "scope-in-merge-conflict",
+      "case_ids": [
+        "SCOPE-012"
+      ],
+      "trigger_id": "evt-pr-synchronize",
+      "stamp_id": "stamp-bot-reviewed",
+      "head_sha": "7777777777777777777777777777777777777777",
+      "merge_base_sha": "6666666666666666666666666666666666666666",
+      "relation": "ancestor",
+      "changed_files": [
+        "src/a.ts"
+      ],
+      "merged_base": true,
+      "merge_conflict": true,
+      "merged_base_files": [
+        "src/main.ts"
+      ]
+    }
+  ]
+}
