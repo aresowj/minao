@@ -322,10 +322,20 @@ func sortedConfigKeys[V any](m map[string]V) []string {
 
 func mergeSettings(base, overlay Settings) Settings {
 	out := base
-	if strings.TrimSpace(overlay.Provider) != "" {
+	hasProvider := strings.TrimSpace(overlay.Provider) != ""
+	hasModel := strings.TrimSpace(overlay.Model) != ""
+	switch {
+	case hasProvider && hasModel:
 		out.Provider = overlay.Provider
-	}
-	if strings.TrimSpace(overlay.Model) != "" {
+		out.Model = overlay.Model
+	case hasProvider:
+		// A provider-only override must not retain a lower layer's model.
+		out.Provider = overlay.Provider
+		out.Model = ""
+	case hasModel:
+		// A model-only override must infer its provider instead of reusing a
+		// lower layer's provider.
+		out.Provider = ""
 		out.Model = overlay.Model
 	}
 	if strings.TrimSpace(overlay.Effort) != "" {
@@ -371,15 +381,12 @@ func (c *Config) Resolve(ctx context.Context, explicit Settings, discovery Disco
 	if c == nil || c.Registry == nil {
 		return Selection{}, fmt.Errorf("config registry is nil")
 	}
-	merged := mergeSettings(c.Settings, explicit)
 	input := ResolveInput{
-		RepoProvider: merged.Provider,
-		RepoModel:    merged.Model,
-		Check:        opts,
-	}
-	if strings.TrimSpace(explicit.Provider) != "" || strings.TrimSpace(explicit.Model) != "" {
-		input.ExplicitProvider = merged.Provider
-		input.ExplicitModel = merged.Model
+		ExplicitProvider: explicit.Provider,
+		ExplicitModel:    explicit.Model,
+		RepoProvider:     c.Settings.Provider,
+		RepoModel:        c.Settings.Model,
+		Check:            opts,
 	}
 	return ResolveProvider(ctx, c.Registry, input, discovery)
 }

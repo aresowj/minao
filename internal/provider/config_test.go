@@ -733,6 +733,86 @@ func TestConfigResolveAndSettingsNormalization(t *testing.T) {
 	}
 }
 
+func TestSettingsProviderModelPairMerging(t *testing.T) {
+	personalDir := t.TempDir()
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 1,
+	  "provider": "openrouter",
+	  "model": "openrouter/deepseek/deepseek-v4.1-flash"
+	}`)
+
+	t.Run("provider-only override clears lower model", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), `{"version":1,"provider":"deepseek"}`)
+		loaded, err := Load(LoadOptions{
+			ConfigDir:          personalDir,
+			ProjectRoot:        root,
+			TrustProjectConfig: true,
+		})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if loaded.Settings.Provider != "deepseek" || loaded.Settings.Model != "" {
+			t.Fatalf("provider-only merge = %+v", loaded.Settings)
+		}
+		selection, err := loaded.Resolve(context.Background(), Settings{}, newFakeDiscovery(), CheckOptions{})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if selection.Provider != "deepseek" || selection.Model != "deepseek/deepseek-flash" || selection.Source != "repo_var" {
+			t.Fatalf("provider-only resolve = %+v", selection)
+		}
+	})
+
+	t.Run("model-only override clears lower provider and infers", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), `{"version":1,"model":"openrouter/deepseek/deepseek-v4.1-flash"}`)
+		loaded, err := Load(LoadOptions{
+			ConfigDir:          personalDir,
+			ProjectRoot:        root,
+			TrustProjectConfig: true,
+		})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if loaded.Settings.Provider != "" || loaded.Settings.Model != "openrouter/deepseek/deepseek-v4.1-flash" {
+			t.Fatalf("model-only merge = %+v", loaded.Settings)
+		}
+		selection, err := loaded.Resolve(context.Background(), Settings{}, newFakeDiscovery(), CheckOptions{})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if selection.Provider != "openrouter" || selection.Model != "openrouter/deepseek/deepseek-v4.1-flash" || selection.Source != "repo_var" {
+			t.Fatalf("model-only resolve = %+v", selection)
+		}
+	})
+
+	t.Run("explicit overrides do not leak lower counterpart", func(t *testing.T) {
+		loaded, err := Load(LoadOptions{ConfigDir: personalDir})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		selection, err := loaded.Resolve(context.Background(), Settings{
+			Model: "deepseek/deepseek-flash",
+		}, newFakeDiscovery(), CheckOptions{})
+		if err != nil {
+			t.Fatalf("explicit model resolve: %v", err)
+		}
+		if selection.Provider != "deepseek" || selection.Model != "deepseek/deepseek-flash" || selection.Source != "explicit" {
+			t.Fatalf("explicit model resolve = %+v", selection)
+		}
+		selection, err = loaded.Resolve(context.Background(), Settings{
+			Provider: "anthropic",
+		}, newFakeDiscovery(), CheckOptions{})
+		if err != nil {
+			t.Fatalf("explicit provider resolve: %v", err)
+		}
+		if selection.Provider != "anthropic" || selection.Model != "opus" || selection.Source != "explicit" {
+			t.Fatalf("explicit provider resolve = %+v", selection)
+		}
+	})
+}
+
 func TestLoadMalformedFilesAndBounds(t *testing.T) {
 	t.Run("no files returns defaults", func(t *testing.T) {
 		loaded, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t)})

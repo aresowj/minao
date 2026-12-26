@@ -16,8 +16,11 @@ Configuration is loaded in descending precedence:
 4. **Embedded defaults** (`assets/providers.json` and `assets/skills.json`)
 
 Fields merge individually: non-empty `provider`, `model`, and `effort` override
-lower layers. `modelOptions` merge per selector and per provider key, so a
-higher layer replaces only the entries it names.
+lower layers. Because `provider` and `model` are a pair, an overlay that sets
+only one clears the lower layer's other field: a `provider`-only override falls
+back to that provider's default model, and a `model`-only override infers the
+provider from the model. `modelOptions` merge per selector and per provider
+key, so a higher layer replaces only the entries it names.
 
 Project trust is explicit:
 

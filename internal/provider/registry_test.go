@@ -46,17 +46,22 @@ func (d *fakeDiscovery) HomeDir() (string, error) {
 	return d.home, nil
 }
 
+func fakeDiscoveryPath(path string) string {
+	return filepath.ToSlash(path)
+}
+
 func (d *fakeDiscovery) Exists(path string) bool {
-	return d.paths[path]
+	return d.paths[fakeDiscoveryPath(path)]
 }
 
 func (d *fakeDiscovery) ProfileHasAuth(path, key string) bool {
-	d.profileAuthChecks = append(d.profileAuthChecks, path+"|"+key)
-	return d.profileAuth[path+"|"+key]
+	normalized := fakeDiscoveryPath(path) + "|" + key
+	d.profileAuthChecks = append(d.profileAuthChecks, normalized)
+	return d.profileAuth[normalized]
 }
 
 func (d *fakeDiscovery) setProfileAuth(path, key string) {
-	d.profileAuth[path+"|"+key] = true
+	d.profileAuth[fakeDiscoveryPath(path)+"|"+key] = true
 }
 
 func (d *fakeDiscovery) Probe(ctx context.Context, request ProbeRequest) ProbeResult {
