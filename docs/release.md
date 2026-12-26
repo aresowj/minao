@@ -170,8 +170,9 @@ release; do not fall back to an unverified archive.
 
 Copy `examples/github/on-demand-pr-review.yml` to the consumer's
 `.github/workflows/` directory. Use isolated, single-job Linux runners with
-Bash, Git, GitHub CLI, GNU tar, gzip and sha256sum. Configure these values in
-the consumer repository's Actions settings before enabling the workflow.
+Bash, Git, GitHub CLI, GNU tar, gzip, sha256sum, Node.js and npm. Configure
+these values in the consumer repository's Actions settings before enabling the
+workflow.
 
 | Setting | Value |
 | --- | --- |
@@ -182,9 +183,12 @@ the consumer repository's Actions settings before enabling the workflow.
 
 Only runner architectures in use need a digest. Each job downloads its archive,
 checks the configured pin before extraction, and checks the binary version.
-The release credential is scoped to installation. The workflow skips pull request
-events from forks and those triggered by Dependabot before requesting the
-token. Operators can still dispatch a review manually.
+The release credential is scoped to installation. The workflow skips pull
+request events from forks and those triggered by Dependabot, as well as
+unauthorized or non-`/review` issue comments, before requesting the token.
+Closed pull requests still join the PR concurrency group to cancel an in-flight
+review, without installing the bundle or requesting the token. Operators can
+still dispatch a review manually.
 The review job reads consumer policy from the default branch
 and uses the Claude action from the verified archive. Update the version and
 pins together when upgrading or rolling back. Source builds report `dev`.

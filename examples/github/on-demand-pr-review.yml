@@ -72,6 +72,7 @@ jobs:
 
       - &install
         name: Install verified Minao bundle
+        if: github.event_name != 'pull_request' || github.event.action != 'closed'
         shell: bash
         working-directory: ${{ steps.trusted.outputs.dir }}
         env:
@@ -123,7 +124,12 @@ jobs:
     # concurrency group. Event values are read by the Go command as data from
     # GITHUB_EVENT_PATH; they are never interpolated into shell code.
     name: Decide whether this event triggers a review
-    if: github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action == 'closed') ||
+      (
+        (github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+        (github.event_name != 'issue_comment' || (github.event.issue.pull_request != null && github.event.comment.user.type != 'Bot' && !endsWith(github.actor, '[bot]') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && startsWith(github.event.comment.body, '/review')))
+      )
     runs-on: [self-hosted, linux]
     timeout-minutes: 5
     permissions:
@@ -135,8 +141,22 @@ jobs:
       - *trusted
       - *install
 
+      - name: Compute closed PR cancellation group
+        id: decide
+        if: github.event_name == 'pull_request' && github.event.action == 'closed'
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          {
+            echo "should_run=false"
+            echo "concurrency_group=pr-review-${PR_NUMBER}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Evaluate the review trigger
         id: decide
+        if: github.event_name != 'pull_request' || github.event.action != 'closed'
         shell: bash
         env:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
@@ -210,8 +230,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Data under review only; never execute PR-authored scripts/config.
+          # No persisted write token in the untrusted checkout; Minao
+          # authenticates any guarded push from the GH_TOKEN environment.
           ref: ${{ steps.pr_head.outputs.checkout_ref }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Prepare PR review
         id: prepare
