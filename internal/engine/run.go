@@ -83,7 +83,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
 	}
-	instructions := TrustedInstructions(composed)
+	instructions := composed.Instructions
 	if strings.TrimSpace(instructions) == "" {
 		err := review.WrapError(review.ClassInvalidRequest, "engine.prompt", errors.New("composed prompt has no trusted instructions"))
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
@@ -116,7 +116,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	notify("route", "selected review provider and model", 0, &route)
 
 	if opts.DryRun {
-		preview := buildPreview(route, composed, instructions, material, opts)
+		preview := buildPreview(route, composed.Full, instructions, material, opts)
 		result := review.ReviewResult{Status: review.StatusSkipped}
 		notify("dry_run", "preview only; no model call or publication performed", 0, &route)
 		return RunOutcome{Result: result, Preview: &preview, ExitCode: ExitSuccess}, nil

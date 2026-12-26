@@ -135,7 +135,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	if err != nil {
 		return nil, err
 	}
-	instructions := TrustedInstructions(composed)
+	instructions := composed.Instructions
 	if strings.TrimSpace(instructions) == "" {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.prompt", errors.New("composed prompt has no trusted instructions"))
 	}

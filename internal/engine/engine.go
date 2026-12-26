@@ -51,7 +51,7 @@ func (f ParserFunc) Parse(response string, opts output.ParseOptions) (review.Exe
 }
 
 // PromptComposer composes trusted and untrusted layers into one prompt.
-type PromptComposer func(input prompt.Input) (string, error)
+type PromptComposer func(input prompt.Input) (prompt.Composition, error)
 
 // PromptOptions configures the trusted layers supplied to the prompt composer.
 type PromptOptions struct {
@@ -136,7 +136,7 @@ func New(opts Options) (*Engine, error) {
 		opts.Parser = ParserFunc(output.ParseResponse)
 	}
 	if opts.ComposePrompt == nil {
-		opts.ComposePrompt = prompt.Compose
+		opts.ComposePrompt = prompt.ComposeParts
 	}
 	if opts.Clock == nil {
 		opts.Clock = SystemClock{}
