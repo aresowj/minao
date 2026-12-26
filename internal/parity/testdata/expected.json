@@ -1,0 +1,414 @@
+{
+  "schema_version": 1,
+  "parser": [
+    {
+      "id": "EXP-PARSER-001",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.a",
+      "fixture_id": "exit-review-event-approve",
+      "verdict": "APPROVE",
+      "warning": false
+    },
+    {
+      "id": "EXP-PARSER-002",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.a",
+      "fixture_id": "exit-review-event-comment",
+      "verdict": "COMMENT",
+      "warning": false
+    },
+    {
+      "id": "EXP-PARSER-003",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.a",
+      "fixture_id": "exit-review-event-request-changes",
+      "verdict": "REQUEST_CHANGES",
+      "warning": false
+    },
+    {
+      "id": "EXP-PARSER-004",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.b",
+      "fixture_id": "exit-review-event-bold",
+      "verdict": "APPROVE",
+      "warning": false
+    },
+    {
+      "id": "EXP-PARSER-005",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.b",
+      "fixture_id": "exit-review-event-code",
+      "verdict": "REQUEST_CHANGES",
+      "warning": false
+    },
+    {
+      "id": "EXP-PARSER-006",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.b",
+      "fixture_id": "exit-review-event-quote",
+      "verdict": "COMMENT",
+      "warning": false
+    },
+    {
+      "id": "EXP-PARSER-007",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.c",
+      "fixture_id": "exit-review-event-missing",
+      "verdict": "COMMENT",
+      "warning": true
+    },
+    {
+      "id": "EXP-PARSER-008",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.c",
+      "fixture_id": "exit-review-event-invalid",
+      "verdict": "COMMENT",
+      "warning": true
+    },
+    {
+      "id": "EXP-PARSER-009",
+      "case_id": "PR-002",
+      "subcase_id": "PR-002.c",
+      "fixture_id": "exit-review-event-conflict",
+      "verdict": "COMMENT",
+      "warning": true
+    }
+  ],
+  "scope": [
+    {
+      "id": "EXP-SCOPE-001",
+      "case_id": "SCOPE-001",
+      "subcase_id": "SCOPE-001.a",
+      "input_id": "scope-in-input-ancestor",
+      "mode": "incremental",
+      "base": "2222222222222222222222222222222222222222",
+      "last_reviewed_sha": "2222222222222222222222222222222222222222",
+      "skip": false,
+      "reason_code": "ancestor-stamp"
+    },
+    {
+      "id": "EXP-SCOPE-002",
+      "case_id": "SCOPE-001",
+      "subcase_id": "SCOPE-001.b",
+      "input_id": "scope-in-first-review",
+      "mode": "full",
+      "base": "1111111111111111111111111111111111111111",
+      "skip": false,
+      "reason_code": "no-stamp"
+    },
+    {
+      "id": "EXP-SCOPE-003",
+      "case_id": "SCOPE-001",
+      "subcase_id": "SCOPE-001.c",
+      "input_id": "scope-in-manual",
+      "mode": "full",
+      "base": "1111111111111111111111111111111111111111",
+      "skip": false,
+      "reason_code": "manual-trigger"
+    },
+    {
+      "id": "EXP-SCOPE-004",
+      "case_id": "SCOPE-001",
+      "subcase_id": "SCOPE-001.d",
+      "input_id": "scope-in-forged",
+      "mode": "full",
+      "base": "1111111111111111111111111111111111111111",
+      "skip": false,
+      "reason_code": "untrusted-stamp"
+    },
+    {
+      "id": "EXP-SCOPE-005",
+      "case_id": "SCOPE-002",
+      "subcase_id": "SCOPE-002.a",
+      "input_id": "scope-in-force-push",
+      "mode": "full",
+      "base": "1111111111111111111111111111111111111111",
+      "skip": false,
+      "reason_code": "not-ancestor"
+    },
+    {
+      "id": "EXP-SCOPE-006",
+      "case_id": "SCOPE-002",
+      "subcase_id": "SCOPE-002.b",
+      "input_id": "scope-in-lockfile-only",
+      "mode": "incremental",
+      "base": "3333333333333333333333333333333333333333",
+      "last_reviewed_sha": "3333333333333333333333333333333333333333",
+      "skip": true,
+      "reason_code": "only-excluded-files"
+    },
+    {
+      "id": "EXP-SCOPE-007",
+      "case_id": "SCOPE-011",
+      "subcase_id": "SCOPE-011.a",
+      "input_id": "scope-in-merged-filtered",
+      "mode": "incremental",
+      "base": "7777777777777777777777777777777777777777",
+      "last_reviewed_sha": "2222222222222222222222222222222222222222",
+      "skip": false,
+      "reason_code": "excluding-merged-base"
+    },
+    {
+      "id": "EXP-SCOPE-008",
+      "case_id": "SCOPE-011",
+      "subcase_id": "SCOPE-011.b",
+      "input_id": "scope-in-merged-only",
+      "mode": "incremental",
+      "base": "7777777777777777777777777777777777777777",
+      "last_reviewed_sha": "2222222222222222222222222222222222222222",
+      "skip": true,
+      "reason_code": "only-excluded-files"
+    },
+    {
+      "id": "EXP-SCOPE-009",
+      "case_id": "SCOPE-012",
+      "subcase_id": "SCOPE-012.a",
+      "input_id": "scope-in-merge-conflict",
+      "mode": "full",
+      "base": "6666666666666666666666666666666666666666",
+      "skip": false,
+      "reason_code": "merge-conflict-fallback"
+    },
+    {
+      "id": "EXP-SCOPE-010",
+      "case_id": "SCOPE-016",
+      "subcase_id": "SCOPE-016.a",
+      "input_id": "scope-in-lockfile-only",
+      "mode": "incremental",
+      "base": "3333333333333333333333333333333333333333",
+      "last_reviewed_sha": "3333333333333333333333333333333333333333",
+      "skip": true,
+      "reason_code": "only-excluded-files"
+    }
+  ],
+  "triggers": [
+    {
+      "id": "EXP-TRIG-001",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.b",
+      "trigger_id": "evt-comment-owner-review",
+      "should_run": true,
+      "trigger": "manual",
+      "concurrency_group": "pr-review-42",
+      "auto_fix": false
+    },
+    {
+      "id": "EXP-TRIG-002",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.b",
+      "trigger_id": "evt-comment-owner-fix",
+      "should_run": true,
+      "trigger": "manual",
+      "concurrency_group": "pr-review-42",
+      "auto_fix": true
+    },
+    {
+      "id": "EXP-TRIG-003",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.b",
+      "trigger_id": "evt-comment-bot-user",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-004",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.b",
+      "trigger_id": "evt-comment-bot-actor",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-005",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.b",
+      "trigger_id": "evt-comment-unprivileged",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-006",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.b",
+      "trigger_id": "evt-comment-not-command",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-007",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.b",
+      "trigger_id": "evt-comment-not-pr",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-008",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-opened",
+      "should_run": true,
+      "trigger": "pull_request",
+      "concurrency_group": "pr-review-42"
+    },
+    {
+      "id": "EXP-TRIG-009",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-opened-draft",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-010",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-synchronize",
+      "should_run": true,
+      "trigger": "synchronize",
+      "concurrency_group": "pr-review-42"
+    },
+    {
+      "id": "EXP-TRIG-011",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-synchronize-draft",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-012",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-ready-draft",
+      "should_run": true,
+      "trigger": "ready_for_review",
+      "concurrency_group": "pr-review-42"
+    },
+    {
+      "id": "EXP-TRIG-013",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-closed",
+      "should_run": false,
+      "concurrency_group": "pr-review-42"
+    },
+    {
+      "id": "EXP-TRIG-014",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-labeled-ai-review",
+      "should_run": true,
+      "trigger": "label",
+      "concurrency_group": "pr-review-42"
+    },
+    {
+      "id": "EXP-TRIG-015",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-labeled-provider",
+      "should_run": true,
+      "trigger": "label",
+      "concurrency_group": "pr-review-42"
+    },
+    {
+      "id": "EXP-TRIG-016",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.c",
+      "trigger_id": "evt-pr-labeled-other",
+      "should_run": false,
+      "concurrency_group": "pr-review-noop-999"
+    },
+    {
+      "id": "EXP-TRIG-017",
+      "case_id": "PR-034",
+      "subcase_id": "PR-034.d",
+      "trigger_id": "evt-dispatch-pr7",
+      "should_run": true,
+      "trigger": "manual",
+      "concurrency_group": "pr-review-7"
+    }
+  ],
+  "manifests": [
+    {
+      "id": "EXP-MANIFEST-001",
+      "case_id": "PR-011",
+      "subcase_id": "PR-011.a",
+      "manifest_id": "manifest-readonly-clean",
+      "read_only": true,
+      "auto_fix": false,
+      "subject": "pull/42",
+      "provider": "opencode",
+      "model": "opencode/muse-ember-1.1-free"
+    },
+    {
+      "id": "EXP-MANIFEST-002",
+      "case_id": "PR-030",
+      "subcase_id": "PR-030.a",
+      "manifest_id": "manifest-readonly-clean",
+      "read_only": true,
+      "auto_fix": false,
+      "subject": "pull/42",
+      "provider": "opencode",
+      "model": "opencode/muse-ember-1.1-free"
+    },
+    {
+      "id": "EXP-MANIFEST-003",
+      "case_id": "PR-030",
+      "subcase_id": "PR-030.b",
+      "manifest_id": "manifest-autofix",
+      "read_only": false,
+      "auto_fix": true,
+      "subject": "pull/42",
+      "provider": "opencode",
+      "model": "opencode/muse-ember-1.1-free"
+    }
+  ],
+  "calls": [
+    {
+      "id": "EXP-CALL-001",
+      "case_id": "PR-029",
+      "subcase_id": "PR-029.a",
+      "scenario": "gh-api-retry-replays-stdin",
+      "call_ids": [
+        "call-gh-api-retry"
+      ],
+      "exit_code": 0,
+      "attempts": 3
+    },
+    {
+      "id": "EXP-CALL-002",
+      "case_id": "PR-011",
+      "subcase_id": "PR-011.a",
+      "scenario": "publish-separates-review-and-status",
+      "call_ids": [
+        "call-gh-status-post",
+        "call-gh-review-submit",
+        "call-gh-status-patch"
+      ],
+      "exit_code": 0
+    },
+    {
+      "id": "EXP-CALL-003",
+      "case_id": "PR-033",
+      "subcase_id": "PR-033.a",
+      "scenario": "dismiss-superseded-only-stale-bot",
+      "call_ids": [
+        "call-gh-reviews-list",
+        "call-gh-dismiss-review"
+      ],
+      "exit_code": 0
+    },
+    {
+      "id": "EXP-CALL-004",
+      "case_id": "PR-018",
+      "subcase_id": "PR-018.a",
+      "scenario": "fresh-opencode-install-and-clean",
+      "call_ids": [
+        "call-npm-install-pinned",
+        "call-opencode-review"
+      ],
+      "exit_code": 0
+    }
+  ]
+}

@@ -1,0 +1,2285 @@
+{
+  "schema_version": 1,
+  "baseline_id": "freshayes-v1-fa02",
+  "upstream": {
+    "source_repository": "legacy-application",
+    "source_commit": "088cc520ed766b6b79384441dba668c5d20eb298",
+    "reference_repository": "agents",
+    "reference_commit": "2f429ae1e2c30dd983545055a96c69a7004038ca",
+    "test_files": [
+      {
+        "path": "scripts/pr-review.test.mjs",
+        "cases": 34
+      },
+      {
+        "path": "scripts/pr-review-scope.test.mjs",
+        "cases": 22
+      }
+    ]
+  },
+  "source_tests": [
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 90,
+      "title": "provider registry maps real providers to harnesses and valid prompt files"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 147,
+      "title": "review verdict parser accepts all supported outcomes and defaults ambiguous output to COMMENT"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 204,
+      "title": "finalize step delegates verdict parsing to the script instead of an inline copy"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 215,
+      "title": "review job checks out the same-repo PR head for every trigger and never a fork head"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 230,
+      "title": "auto-install packages are pinned to an exact version"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 247,
+      "title": "workflow uses strict on-demand triggers, self-hosted Linux runners, concurrency, and minimal permissions"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 845,
+      "title": "resolve-autofix allows same-repo PRs and denies forks without aborting the review"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 937,
+      "title": "resolve-autofix denies a PR that changes protected paths, on any trigger"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 1068,
+      "title": "parse-comment handles supported syntaxes, ignores comment model overrides, and rejects unknown providers"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 1097,
+      "title": "doctor and dry-run work end-to-end with stubbed harnesses and clean up worktrees"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 1499,
+      "title": "non-dry-run submits findings as a PR review and keeps status in a separate comment"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 1741,
+      "title": "HOME/.local/bin takes precedence over PATH and /mnt/<drive> WSL interop paths are skipped"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 1813,
+      "title": "opencode runs standalone with per-run stderr logs, an explicit title, and never tails host-shared opencode.log on failure"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 1882,
+      "title": "opencode review config avoids interactive websearch selection and allows review tools"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2061,
+      "title": "opencode config keeps auto-fix permissive and bounds only read-only reviews"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2151,
+      "title": "parse-comment tracks explicitProvider and resolve-provider enforces precedence, zero-token fallback, and no-fallback on explicit/repo vars"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2344,
+      "title": "resolve-provider and doctor fail closed on invalid harness invariants and unmapped credentials"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2429,
+      "title": "PR_REVIEW_FRESH_OPENCODE installs opencode fresh into a per-run temp dir and cleans it up on exit"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2487,
+      "title": "PR_REVIEW_FRESH_OPENCODE reuses a cached opencode prefix without reinstalling or deleting it"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2532,
+      "title": "fresh opencode runs in an isolated home seeded only with the run secrets, not the runner profile"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2616,
+      "title": "workflow wires PR_REVIEW_PROVIDER, PR_REVIEW_MODEL, PR_REVIEW_FRESH_OPENCODE, and resolve-provider"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2647,
+      "title": "pr-reviewer-skills.json pins every external skill to a 40-char commit SHA and installs them per run"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2776,
+      "title": "pr-review.sh isolates GH_CONFIG_DIR and GIT_CONFIG_GLOBAL per run without touching HOME"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2836,
+      "title": "workflow scopes write permissions to the review job and runs reviewer scripts only from the trusted checkout"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2858,
+      "title": "workflow isolates the trusted checkout before replacing the workspace"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2893,
+      "title": "workflow fails closed on head resolution, downgrades fix checkout install failures, and stamps after truncation"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2961,
+      "title": "workflow restores trusted reviewer actions even when fix checkout fails or is cancelled"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2970,
+      "title": "claude harness config drops git diff/log/show and the script has no unrestricted npm install fallback"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 2985,
+      "title": "gh-api-retry retries with replayed stdin and returns the last failure"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 3034,
+      "title": "pr-review-claude prepare keeps the review prompt and args byte-identical"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 3093,
+      "title": "pr-review-claude prepare writes GITHUB_OUTPUT and rejects invalid input"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 3136,
+      "title": "pr-review-claude runs from a path with URL-special characters"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 3161,
+      "title": "dismiss-superseded resets only the reviewer's stale changes-requested reviews"
+    },
+    {
+      "path": "scripts/pr-review.test.mjs",
+      "line": 3246,
+      "title": "gate job decides the review trigger and concurrency group for every event"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 220,
+      "title": "review-range is incremental only for synchronize with an ancestor stamp"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 248,
+      "title": "review-range falls back to full on a force-push and skips a lockfile-only change"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 269,
+      "title": "debounce only skips a review of the same commit whose review job actually ran"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 371,
+      "title": "next-provider never offers Claude, and honors exclusions"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 396,
+      "title": "run-with-failover hands a quota error to the next provider and keeps one status comment"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 440,
+      "title": "run-with-failover hands a per-attempt timeout to the next provider instead of failing"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 472,
+      "title": "run-with-failover refuses to start when the step budget cannot fit one attempt"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 491,
+      "title": "an attempt that cannot be followed by another does not offer a handoff, so the comment is finalized"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 542,
+      "title": "a roomy step budget never widens an attempt past the harness timeoutSeconds"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 564,
+      "title": "a tight step budget narrows the attempt below the harness cap"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 619,
+      "title": "review-range leaves a merged base branch out of an incremental review"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 648,
+      "title": "review-range falls back to a full review when the base merge conflicts with the stamp"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 661,
+      "title": "an incremental prompt after a base merge names the filtered range and excludes the merged commits"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 689,
+      "title": "a synchronize review is incremental: prompt names the new range and the prior review, and OpenCode gets a step cap"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 718,
+      "title": "OpenRouter model options from PR_REVIEW_MODEL_OPTIONS are merged into the OpenCode model config"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 832,
+      "title": "a synchronize with only excluded files since the last review makes no model call and posts nothing"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 846,
+      "title": "a fresh OpenCode review never sees PR-authored OpenCode project config"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 873,
+      "title": "debounce review-step names match the workflow steps"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 889,
+      "title": "Claude failover refuses to hand off after the fix checkout changed"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 897,
+      "title": "workflow wires debounce, scope, turn caps, timeouts, failover, and stamping"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 944,
+      "title": "failover classifies only the final Claude result, never transcript text"
+    },
+    {
+      "path": "scripts/pr-review-scope.test.mjs",
+      "line": 971,
+      "title": "the registry keeps Claude Opus out of automatic routing and caps each harness"
+    }
+  ],
+  "cases": [
+    {
+      "id": "PR-001",
+      "title": "provider registry maps real providers to harnesses and valid prompt files",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 90,
+      "suite": "go:internal/provider",
+      "assertion": "Every provider maps to a known harness and existing prompt, the automatic default is OpenCode-only, and all six provider/model/label mappings match the legacy registry.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-001.a",
+          "kind": "behavior",
+          "assertion": "defaultProvider, allowCommentModelOverride=false, fallback list excludes anthropic/claude and references known models"
+        },
+        {
+          "id": "PR-001.b",
+          "kind": "guardrail",
+          "assertion": "open-weight providers use the opencode harness and manual Anthropic is absent from automatic routing"
+        },
+        {
+          "id": "PR-001.c",
+          "kind": "action_wiring",
+          "assertion": "each harness declares a binary, prompt file containing the REQUEST_CHANGES verdict contract, and no harness-owned model"
+        }
+      ]
+    },
+    {
+      "id": "PR-002",
+      "title": "review verdict parser accepts all supported outcomes and defaults ambiguous output to COMMENT",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 147,
+      "suite": "go:internal/output parser + consumer:review-event CLI",
+      "assertion": "review-event --file parses all verdict values including decorated lines, defaults missing or ambiguous output to COMMENT with a warning, and exits 2 on usage errors.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-002.a",
+          "kind": "behavior",
+          "assertion": "APPROVE, COMMENT, and REQUEST_CHANGES parse from plain verdict lines"
+        },
+        {
+          "id": "PR-002.b",
+          "kind": "behavior",
+          "assertion": "decorated bold, code-span, and quote lines parse to their verdict"
+        },
+        {
+          "id": "PR-002.c",
+          "kind": "guardrail",
+          "assertion": "missing, invalid, or conflicting verdict lines default to COMMENT and emit the missing/invalid warning"
+        },
+        {
+          "id": "PR-002.d",
+          "kind": "cli_flag",
+          "assertion": "missing --file value, missing file, or unknown flag exits 2"
+        }
+      ]
+    },
+    {
+      "id": "PR-003",
+      "title": "finalize step delegates verdict parsing to the script instead of an inline copy",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 204,
+      "suite": "consumer:FA-17 workflow",
+      "assertion": "Finalize step calls the trusted review-event subcommand instead of embedding a second parser, and the script remains the single parser implementation.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-003.a",
+          "kind": "action_wiring",
+          "assertion": "workflow finalize env assigns review_verdict from REVIEW_SCRIPT review-event --file"
+        },
+        {
+          "id": "PR-003.b",
+          "kind": "guardrail",
+          "assertion": "no inline verdict parser function exists in the workflow and the script owns review_event_from_file"
+        }
+      ]
+    },
+    {
+      "id": "PR-004",
+      "title": "review job checks out the same-repo PR head for every trigger and never a fork head",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 215,
+      "suite": "consumer:FA-17 workflow + go:internal/integration/github/intake",
+      "assertion": "Review job resolves the PR head before checkout and checks out only a same-repository head ref, never a fork or default branch as fallback.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-004.a",
+          "kind": "action_wiring",
+          "assertion": "pr_head resolution precedes the review checkout and emits ref output for every trigger"
+        },
+        {
+          "id": "PR-004.b",
+          "kind": "guardrail",
+          "assertion": "forks and unresolved metadata are refused instead of checking out a fork head"
+        }
+      ]
+    },
+    {
+      "id": "PR-005",
+      "title": "auto-install packages are pinned to an exact version",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 230,
+      "suite": "go:internal/provider + go:internal/backend/opencode",
+      "assertion": "Every npm-installed harness pins an exact semver version, and the install spec is always package@exact-version.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-005.a",
+          "kind": "action_wiring",
+          "assertion": "provider installNpmPackage entries carry exact installNpmVersion values and the script builds INSTALL_SPEC as pkg@version"
+        },
+        {
+          "id": "PR-005.b",
+          "kind": "guardrail",
+          "assertion": "no unpinned npm install fallback exists in the script"
+        }
+      ]
+    },
+    {
+      "id": "PR-006",
+      "title": "workflow uses strict on-demand triggers, self-hosted Linux runners, concurrency, and minimal permissions",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 247,
+      "suite": "consumer:FA-17 workflow + go:internal/backend/claude + go:internal/policy",
+      "assertion": "Workflow accepts only strict on-demand triggers on self-hosted Linux runners with bounded concurrency, least privilege, explicit draft/closed gates, and a fail-closed auto-fix allow/deny policy.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-006.a",
+          "kind": "action_wiring",
+          "assertion": "triggers, runner labels, cancel-in-progress, draft/closed gate, and minimal top-level permissions match the workflow contract"
+        },
+        {
+          "id": "PR-006.b",
+          "kind": "guardrail",
+          "assertion": "auto-fix uses --permission-mode dontAsk with quoted allow/deny rules, expanded absolute path denies, and never acceptEdits or bypassPermissions"
+        },
+        {
+          "id": "PR-006.c",
+          "kind": "guardrail",
+          "assertion": "deny rules cover network, git remote/config/history, home-directory persistence, and code-execution vectors without shadowing allowed commands"
+        },
+        {
+          "id": "PR-006.d",
+          "kind": "cli_flag",
+          "assertion": "claude args keep multi-word rules as single shell-quoted tokens and include the expected allowlist for auto-fix only"
+        },
+        {
+          "id": "PR-006.e",
+          "kind": "behavior",
+          "assertion": "malformed or failed auto-fix decisions downgrade to read-only and keep the review running"
+        }
+      ]
+    },
+    {
+      "id": "PR-007",
+      "title": "resolve-autofix allows same-repo PRs and denies forks without aborting the review",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 845,
+      "suite": "go:internal/workspace + go:internal/integration/github/intake",
+      "assertion": "resolve-autofix allows a vetted same-repo head and denies forks, head-is-base, missing-head, and gh failures with a reason without aborting review.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-007.a",
+          "kind": "behavior",
+          "assertion": "same-repo PR resolves allowFix true with vetted head ref while fork and missing head deny"
+        },
+        {
+          "id": "PR-007.b",
+          "kind": "guardrail",
+          "assertion": "head equals base and gh lookup failures fail closed with denial reason"
+        },
+        {
+          "id": "PR-007.c",
+          "kind": "cli_flag",
+          "assertion": "resolve-autofix --pr emits parser-friendly JSON key/value fields"
+        },
+        {
+          "id": "PR-007.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasJq"
+        }
+      ],
+      "skip": {
+        "condition": "!hasJq",
+        "reason": "requires jq"
+      }
+    },
+    {
+      "id": "PR-008",
+      "title": "resolve-autofix denies a PR that changes protected paths, on any trigger",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 937,
+      "suite": "go:internal/policy + go:internal/workspace",
+      "assertion": "resolve-autofix denies PRs touching protected paths on any trigger, validates fetched refs, pins the vetted commit, and sanitizes denial text.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-008.a",
+          "kind": "guardrail",
+          "assertion": "protected paths (workflow, prompts, scripts, patches, agent config) always deny auto-fix"
+        },
+        {
+          "id": "PR-008.b",
+          "kind": "cli_flag",
+          "assertion": "--deny-paths list and --json output drive the policy decision"
+        },
+        {
+          "id": "PR-008.c",
+          "kind": "result_contract",
+          "assertion": "denial reasons are bounded and hostile file names cannot inject Markdown"
+        },
+        {
+          "id": "PR-008.d",
+          "kind": "guardrail",
+          "assertion": "missing refs or failed fetch/diff fail closed"
+        },
+        {
+          "id": "PR-008.e",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || git --version != 0"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || git --version != 0",
+        "reason": "requires a git worktree and jq"
+      }
+    },
+    {
+      "id": "PR-009",
+      "title": "parse-comment handles supported syntaxes, ignores comment model overrides, and rejects unknown providers",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 1068,
+      "suite": "go:internal/integration/github/intake event parsing",
+      "assertion": "parse-comment accepts /review provider syntaxes, ignores comment model/effort overrides, and rejects unknown providers.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-009.a",
+          "kind": "behavior",
+          "assertion": "slash-command forms detect provider selection and auto-fix flag"
+        },
+        {
+          "id": "PR-009.b",
+          "kind": "guardrail",
+          "assertion": "comment-authored model/effort overrides are marked ignored and never change the model"
+        },
+        {
+          "id": "PR-009.c",
+          "kind": "cli_flag",
+          "assertion": "unknown or disallowed providers are rejected nonzero with an Unsupported provider error"
+        },
+        {
+          "id": "PR-009.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasJq"
+        }
+      ],
+      "skip": {
+        "condition": "!hasJq",
+        "reason": "requires jq"
+      }
+    },
+    {
+      "id": "PR-010",
+      "title": "doctor and dry-run work end-to-end with stubbed harnesses and clean up worktrees",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 1097,
+      "suite": "go:internal/engine doctor + go:internal/cli + go:internal/runtime",
+      "assertion": "doctor reports all six providers with OK probes, and dry-run exercises stubbed harnesses, prints the request manifest, and cleans up temporary worktrees.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-010.a",
+          "kind": "cli_flag",
+          "assertion": "doctor --json reports every provider harness and probe status"
+        },
+        {
+          "id": "PR-010.b",
+          "kind": "behavior",
+          "assertion": "dry-run runs the selected harness and prints the review request manifest without publishing"
+        },
+        {
+          "id": "PR-010.c",
+          "kind": "guardrail",
+          "assertion": "temporary worktrees and stubs are cleaned up so no checkout leaks"
+        },
+        {
+          "id": "PR-010.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-011",
+      "title": "non-dry-run submits findings as a PR review and keeps status in a separate comment",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 1499,
+      "suite": "go:internal/integration/github/publish + go:internal/integration/github/ci",
+      "assertion": "Non-dry-run submits the review separately from a status comment, retries failed review submissions, downgrades to COMMENT when rejected, clears stale verdicts, and stamps only after completion.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-011.a",
+          "kind": "behavior",
+          "assertion": "findings are posted as a PR review and the status stays in one separate comment"
+        },
+        {
+          "id": "PR-011.b",
+          "kind": "guardrail",
+          "assertion": "failed review submission is retried then downgraded to COMMENT instead of approving or dropping"
+        },
+        {
+          "id": "PR-011.c",
+          "kind": "action_wiring",
+          "assertion": "workflow finalize delegates verdict parsing and stale-verdict dismissal to trusted scripts"
+        },
+        {
+          "id": "PR-011.d",
+          "kind": "result_contract",
+          "assertion": "status comment is replaced and stamped with the reviewed head after completion"
+        },
+        {
+          "id": "PR-011.e",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-012",
+      "title": "HOME/.local/bin takes precedence over PATH and /mnt/<drive> WSL interop paths are skipped",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 1741,
+      "suite": "go:internal/runtime discovery + go:internal/provider",
+      "assertion": "Binary discovery prefers HOME/.local/bin (and HOME/.opencode/bin when present) over PATH and skips WSL /mnt/<drive> interop paths.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-012.a",
+          "kind": "behavior",
+          "assertion": "HOME-local opencode binary wins over another PATH binary"
+        },
+        {
+          "id": "PR-012.b",
+          "kind": "platform",
+          "assertion": "WSL /mnt/<drive> interop path lookups are skipped"
+        },
+        {
+          "id": "PR-012.c",
+          "kind": "cli_flag",
+          "assertion": "doctor discovery-only --json reports the selected binary discovery result"
+        },
+        {
+          "id": "PR-012.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-013",
+      "title": "opencode runs standalone with per-run stderr logs, an explicit title, and never tails host-shared opencode.log on failure",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 1813,
+      "suite": "go:internal/backend/opencode + go:internal/runtime",
+      "assertion": "OpenCode runs standalone with explicit titles, uses per-run stderr logs, and never reads the host-shared opencode.log on failure.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-013.a",
+          "kind": "action_wiring",
+          "assertion": "registry opencode doctor/review args include --standalone, explicit --title, and review --print-logs"
+        },
+        {
+          "id": "PR-013.b",
+          "kind": "guardrail",
+          "assertion": "each run uses its own stderr log and never tails or reads host-shared opencode.log"
+        },
+        {
+          "id": "PR-013.c",
+          "kind": "cli_flag",
+          "assertion": "review invocation passes explicit title and model/effort argument"
+        },
+        {
+          "id": "PR-013.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-014",
+      "title": "opencode review config avoids interactive websearch selection and allows review tools",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 1882,
+      "suite": "go:internal/backend/opencode config",
+      "assertion": "Generated OpenCode review config avoids interactive websearch provider selection and grants only read-only review tools with bounded shell/git diff permissions.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-014.a",
+          "kind": "guardrail",
+          "assertion": "read-only config denies shell by default, external directories, and unsafe git flag families"
+        },
+        {
+          "id": "PR-014.b",
+          "kind": "behavior",
+          "assertion": "websearch provider is configured non-interactively so review never opens a provider prompt"
+        },
+        {
+          "id": "PR-014.c",
+          "kind": "cli_flag",
+          "assertion": "PR_REVIEW_MODEL_OPTIONS body/options merge into emitted OPENCODE_CONFIG_CONTENT"
+        },
+        {
+          "id": "PR-014.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-015",
+      "title": "opencode config keeps auto-fix permissive and bounds only read-only reviews",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2061,
+      "suite": "go:internal/backend/opencode config + go:internal/policy/permissions",
+      "assertion": "OpenCode config keeps auto-fix permissive only through explicit allow rules bounded by deny rules while read-only reviews deny shell.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-015.a",
+          "kind": "guardrail",
+          "assertion": "read-only review denies shell and broad tool access"
+        },
+        {
+          "id": "PR-015.b",
+          "kind": "guardrail",
+          "assertion": "auto-fix keeps edit/test/push allowlist while denying avoidable network and destructive families"
+        },
+        {
+          "id": "PR-015.c",
+          "kind": "behavior",
+          "assertion": "deny/allow matcher negative controls confirm a deny never shadows an allowlisted command"
+        },
+        {
+          "id": "PR-015.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasJq"
+        }
+      ],
+      "skip": {
+        "condition": "!hasJq",
+        "reason": "requires jq"
+      }
+    },
+    {
+      "id": "PR-016",
+      "title": "parse-comment tracks explicitProvider and resolve-provider enforces precedence, zero-token fallback, and no-fallback on explicit/repo vars",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2151,
+      "suite": "go:internal/integration/github/intake + go:internal/provider",
+      "assertion": "parse-comment tracks explicitProvider, and resolve-provider enforces precedence, zero-token availability fallback, and no fallback on explicit or repo-pinned providers.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-016.a",
+          "kind": "behavior",
+          "assertion": "parse-comment sets explicitProvider true only when a provider is explicitly requested"
+        },
+        {
+          "id": "PR-016.b",
+          "kind": "cli_flag",
+          "assertion": "resolve-provider honors explicit provider, env/repo pins, and default routing precedence"
+        },
+        {
+          "id": "PR-016.c",
+          "kind": "guardrail",
+          "assertion": "explicit provider or repo variable disables automatic fallback even with zero tokens"
+        },
+        {
+          "id": "PR-016.d",
+          "kind": "behavior",
+          "assertion": "zero-token availability probe falls back only through usable candidates"
+        },
+        {
+          "id": "PR-016.e",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasJq"
+        }
+      ],
+      "skip": {
+        "condition": "!hasJq",
+        "reason": "requires jq"
+      }
+    },
+    {
+      "id": "PR-017",
+      "title": "resolve-provider and doctor fail closed on invalid harness invariants and unmapped credentials",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2344,
+      "suite": "go:internal/provider + go:internal/engine doctor",
+      "assertion": "resolve-provider and doctor fail closed on invalid harness invariants and unmapped credentials across direct and fallback paths.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-017.a",
+          "kind": "guardrail",
+          "assertion": "open-weight provider using wrong harness is rejected by resolve-provider and doctor"
+        },
+        {
+          "id": "PR-017.b",
+          "kind": "guardrail",
+          "assertion": "unmapped credentials never mark a provider usable on fallback or failover paths"
+        },
+        {
+          "id": "PR-017.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasJq"
+        }
+      ],
+      "skip": {
+        "condition": "!hasJq",
+        "reason": "requires jq"
+      }
+    },
+    {
+      "id": "PR-018",
+      "title": "PR_REVIEW_FRESH_OPENCODE installs opencode fresh into a per-run temp dir and cleans it up on exit",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2429,
+      "suite": "go:internal/backend/opencode + go:internal/runtime + go:internal/cli",
+      "assertion": "PR_REVIEW_FRESH_OPENCODE installs the pinned CLI into a per-run temporary prefix, ignores stale local binaries, and cleans up on exit.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-018.a",
+          "kind": "action_wiring",
+          "assertion": "fresh install uses a per-run prefix and the pinned package version"
+        },
+        {
+          "id": "PR-018.b",
+          "kind": "guardrail",
+          "assertion": "stale HOME/.local/bin and PATH opencode binaries are not used"
+        },
+        {
+          "id": "PR-018.c",
+          "kind": "behavior",
+          "assertion": "temporary prefix is removed when the run exits"
+        },
+        {
+          "id": "PR-018.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-019",
+      "title": "PR_REVIEW_FRESH_OPENCODE reuses a cached opencode prefix without reinstalling or deleting it",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2487,
+      "suite": "go:internal/backend/opencode + go:internal/runtime",
+      "assertion": "PR_REVIEW_FRESH_OPENCODE reuses an existing cached prefix without reinstalling or deleting it.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-019.a",
+          "kind": "behavior",
+          "assertion": "cached prefix binary is used and npm is not invoked"
+        },
+        {
+          "id": "PR-019.b",
+          "kind": "guardrail",
+          "assertion": "cached prefix is preserved after the run"
+        },
+        {
+          "id": "PR-019.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-020",
+      "title": "fresh opencode runs in an isolated home seeded only with the run secrets, not the runner profile",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2532,
+      "suite": "go:internal/runtime environment + go:internal/backend/opencode",
+      "assertion": "Fresh OpenCode runs in an isolated HOME/XDG tree seeded only with run secrets, excluding the runner profile and private auth files.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-020.a",
+          "kind": "guardrail",
+          "assertion": "runner-profile auth and global config are not visible to the fresh child"
+        },
+        {
+          "id": "PR-020.b",
+          "kind": "guardrail",
+          "assertion": "only run secrets are seeded into isolated auth storage with restrictive permissions"
+        },
+        {
+          "id": "PR-020.c",
+          "kind": "cli_flag",
+          "assertion": "fresh-opencode flag selects the isolated prefix and environment path"
+        },
+        {
+          "id": "PR-020.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-021",
+      "title": "workflow wires PR_REVIEW_PROVIDER, PR_REVIEW_MODEL, PR_REVIEW_FRESH_OPENCODE, and resolve-provider",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2616,
+      "suite": "consumer:FA-17 workflow",
+      "assertion": "Workflow wires provider/model/fresh/skills/comment-id/model-options and secret environment names, selects harness from the registry, and logs the manifest without a PR-controlled artifact upload.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-021.a",
+          "kind": "action_wiring",
+          "assertion": "workflow env supplies PR_REVIEW_* settings, secret names, resolve-provider args, and log-only manifest output"
+        },
+        {
+          "id": "PR-021.b",
+          "kind": "guardrail",
+          "assertion": "request manifest is never uploaded as an artifact and only provider-agnostic log output is allowed"
+        },
+        {
+          "id": "PR-021.c",
+          "kind": "behavior",
+          "assertion": "resolved harness drives claude versus local OpenCode review steps"
+        }
+      ]
+    },
+    {
+      "id": "PR-022",
+      "title": "pr-reviewer-skills.json pins every external skill to a 40-char commit SHA and installs them per run",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2647,
+      "suite": "go:internal/provider/skills + go:internal/backend/opencode/skills",
+      "assertion": "Skills manifest pins every external skill to a repo, 40-char commit SHA, and relative path, and installs each from the pinned tarball per run.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-022.a",
+          "kind": "guardrail",
+          "assertion": "each skill entry has owner/repo, 40-hex commit, relative path, and entrypoint metadata"
+        },
+        {
+          "id": "PR-022.b",
+          "kind": "action_wiring",
+          "assertion": "per-run install fetches the pinned commit tarball and activates only its skill directory"
+        },
+        {
+          "id": "PR-022.c",
+          "kind": "guardrail",
+          "assertion": "unpinned or corrupt cache artifacts are replaced rather than trusted"
+        },
+        {
+          "id": "PR-022.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-023",
+      "title": "pr-review.sh isolates GH_CONFIG_DIR and GIT_CONFIG_GLOBAL per run without touching HOME",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2776,
+      "suite": "go:internal/runtime environment",
+      "assertion": "Each run gets isolated GH_CONFIG_DIR and GIT_CONFIG_GLOBAL outside HOME, cleaned up afterward without modifying HOME config.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-023.a",
+          "kind": "guardrail",
+          "assertion": "GH_CONFIG_DIR and GIT_CONFIG_GLOBAL point outside HOME, leaving personal gh/git config untouched"
+        },
+        {
+          "id": "PR-023.b",
+          "kind": "behavior",
+          "assertion": "per-run config directory and gitconfig are removed after exit"
+        },
+        {
+          "id": "PR-023.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasGitRepo || !hasJq || !hasTimeout"
+        }
+      ],
+      "skip": {
+        "condition": "!hasGitRepo || !hasJq || !hasTimeout",
+        "reason": "requires git, jq, and GNU timeout"
+      }
+    },
+    {
+      "id": "PR-024",
+      "title": "workflow scopes write permissions to the review job and runs reviewer scripts only from the trusted checkout",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2836,
+      "suite": "consumer:FA-17 workflow",
+      "assertion": "Workflow keeps top-level permissions read-only, grants only minimal needed write permissions in the review job, and executes reviewer scripts only from the isolated trusted checkout with cleanup.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-024.a",
+          "kind": "action_wiring",
+          "assertion": "top-level permissions are contents:read and review job declares only required write permissions"
+        },
+        {
+          "id": "PR-024.b",
+          "kind": "guardrail",
+          "assertion": "reviewer scripts resolve from the trusted checkout path, never from the PR checkout"
+        },
+        {
+          "id": "PR-024.c",
+          "kind": "action_wiring",
+          "assertion": "trusted cleanup step runs always and deletes TRUSTED_DIR"
+        },
+        {
+          "id": "PR-024.d",
+          "kind": "guardrail",
+          "assertion": "obsolete duplicate env keys and test allowlist entries are absent"
+        }
+      ]
+    },
+    {
+      "id": "PR-025",
+      "title": "workflow isolates the trusted checkout before replacing the workspace",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2858,
+      "suite": "go:internal/runtime workspace + consumer:FA-17 workflow",
+      "assertion": "Trusted checkout isolation moves the trusted tree to RUNNER_TEMP, removes the staged workspace copy, outputs the trusted dir, and cleans up on failure.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-025.a",
+          "kind": "action_wiring",
+          "assertion": "isolation step moves staged trusted checkout under RUNNER_TEMP and writes dir output"
+        },
+        {
+          "id": "PR-025.b",
+          "kind": "guardrail",
+          "assertion": "workspace replacement leaves no staged copy and a second failing isolation removes partial state"
+        }
+      ]
+    },
+    {
+      "id": "PR-026",
+      "title": "workflow fails closed on head resolution, downgrades fix checkout install failures, and stamps after truncation",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2893,
+      "suite": "go:internal/backend/claude + go:internal/workspace + consumer:FA-17 workflow",
+      "assertion": "Workflow fails closed on unresolved head, denies protected paths to Claude, downgrades fix checkout install failures, and stamps only after truncated submission is resolved.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-026.a",
+          "kind": "guardrail",
+          "assertion": "head resolution refuses to review the default branch and forbids privileged pull_request_target/workflow_run triggers"
+        },
+        {
+          "id": "PR-026.b",
+          "kind": "guardrail",
+          "assertion": "claude auto-fix deny rules cover workflow registry, prompts, reviewer scripts, and patches"
+        },
+        {
+          "id": "PR-026.c",
+          "kind": "behavior",
+          "assertion": "fix checkout downgrades on npm ci or patch-package failure without aborting the review"
+        },
+        {
+          "id": "PR-026.d",
+          "kind": "result_contract",
+          "assertion": "status stamping occurs only after final truncated-status handling"
+        }
+      ]
+    },
+    {
+      "id": "PR-027",
+      "title": "workflow restores trusted reviewer actions even when fix checkout fails or is cancelled",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2961,
+      "suite": "consumer:FA-17 workflow",
+      "assertion": "Workflow restores trusted reviewer actions whenever fix checkout ran, failed, or was cancelled.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-027.a",
+          "kind": "action_wiring",
+          "assertion": "restage step runs if always and fix_checkout outcome is not skipped"
+        },
+        {
+          "id": "PR-027.b",
+          "kind": "guardrail",
+          "assertion": "trusted action copies are restored for the expected action names"
+        }
+      ]
+    },
+    {
+      "id": "PR-028",
+      "title": "claude harness config drops git diff/log/show and the script has no unrestricted npm install fallback",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2970,
+      "suite": "go:internal/provider + go:internal/backend/claude",
+      "assertion": "Claude harness allowlist excludes git diff/log/show, and the script has no unrestricted npm install fallback (all installs are allow-script scoped).",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "PR-028.a",
+          "kind": "guardrail",
+          "assertion": "claude allowedTools excludes git diff, git log, and git show"
+        },
+        {
+          "id": "PR-028.b",
+          "kind": "guardrail",
+          "assertion": "every npm install is --allow-scripts scoped and there are exactly two install sites"
+        },
+        {
+          "id": "PR-028.c",
+          "kind": "behavior",
+          "assertion": "gh_api_retry helper remains defined in the script"
+        }
+      ]
+    },
+    {
+      "id": "PR-029",
+      "title": "gh-api-retry retries with replayed stdin and returns the last failure",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 2985,
+      "suite": "go:internal/integration/github/intake client",
+      "assertion": "gh-api-retry replays buffered stdin on every retry up to three attempts and returns the last failure when all attempts fail.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-029.a",
+          "kind": "behavior",
+          "assertion": "transient failures retry three times, each attempt receives the same buffered stdin body"
+        },
+        {
+          "id": "PR-029.b",
+          "kind": "guardrail",
+          "assertion": "persistent failures return nonzero after the last attempt"
+        },
+        {
+          "id": "PR-029.c",
+          "kind": "cli_flag",
+          "assertion": "gh-api-retry -- passes through gh arguments and reads stdin as the replayable payload"
+        }
+      ]
+    },
+    {
+      "id": "PR-030",
+      "title": "pr-review-claude prepare keeps the review prompt and args byte-identical",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 3034,
+      "suite": "go:internal/backend/claude prepare",
+      "assertion": "buildClaudePromptAndArgs keeps read-only and auto-fix prompts and quoted arguments byte-identical to the frozen contract.",
+      "platform": "any",
+      "prerequisites": [
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-030.a",
+          "kind": "result_contract",
+          "assertion": "read-only prompt and claude_args match the frozen contract byte-for-byte"
+        },
+        {
+          "id": "PR-030.b",
+          "kind": "cli_flag",
+          "assertion": "auto-fix adds the fix note and documented allowlist/deny args without adding --fix to claude_args"
+        },
+        {
+          "id": "PR-030.c",
+          "kind": "guardrail",
+          "assertion": "only auto-fix receives allowlist and dontAsk permission mode"
+        }
+      ]
+    },
+    {
+      "id": "PR-031",
+      "title": "pr-review-claude prepare writes GITHUB_OUTPUT and rejects invalid input",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 3093,
+      "suite": "go:internal/backend/claude prepare",
+      "assertion": "pr-review-claude prepare writes key=value lines to GITHUB_OUTPUT, supports --json, and rejects missing environment or invalid CLI input.",
+      "platform": "any",
+      "prerequisites": [
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-031.a",
+          "kind": "cli_flag",
+          "assertion": "prepare writes claude_prompt and claude_args to GITHUB_OUTPUT and supports --json"
+        },
+        {
+          "id": "PR-031.b",
+          "kind": "guardrail",
+          "assertion": "missing required env values and unknown subcommands or flags fail nonzero without writing success output"
+        }
+      ]
+    },
+    {
+      "id": "PR-032",
+      "title": "pr-review-claude runs from a path with URL-special characters",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 3136,
+      "suite": "go:internal/backend/claude prepare",
+      "assertion": "prepare succeeds when invoked from a path containing spaces, #, ?, or % and still writes the expected output.",
+      "platform": "any",
+      "prerequisites": [
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-032.a",
+          "kind": "platform",
+          "assertion": "URL-special characters and spaces in the script path do not break entrypoint detection"
+        },
+        {
+          "id": "PR-032.b",
+          "kind": "result_contract",
+          "assertion": "prepare --json emits the prompt for the synthetic repository PR"
+        }
+      ]
+    },
+    {
+      "id": "PR-033",
+      "title": "dismiss-superseded resets only the reviewer's stale changes-requested reviews",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 3161,
+      "suite": "go:internal/integration/github/publish",
+      "assertion": "dismiss-superseded dismisses only the reviewer's stale CHANGES_REQUESTED reviews, keeps approved and human reviews, and fails closed when listing or reviewer input is missing.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-033.a",
+          "kind": "behavior",
+          "assertion": "only the bot reviewer changes-requested review is dismissed via the dismissals endpoint"
+        },
+        {
+          "id": "PR-033.b",
+          "kind": "guardrail",
+          "assertion": "approved reviews and human changes-requested reviews are left untouched"
+        },
+        {
+          "id": "PR-033.c",
+          "kind": "cli_flag",
+          "assertion": "--json prints count, bare form prints number, and missing --reviewer or failed listing exits nonzero"
+        },
+        {
+          "id": "PR-033.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !hasJq"
+        }
+      ],
+      "skip": {
+        "condition": "!hasJq",
+        "reason": "requires jq"
+      }
+    },
+    {
+      "id": "PR-034",
+      "title": "gate job decides the review trigger and concurrency group for every event",
+      "legacy_path": "scripts/pr-review.test.mjs",
+      "legacy_line": 3246,
+      "suite": "go:internal/integration/github/intake + consumer:FA-17 workflow",
+      "assertion": "Gate job computes should_run and concurrency group for comment, pull_request, label, draft/closed, and workflow_dispatch triggers.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "PR-034.a",
+          "kind": "action_wiring",
+          "assertion": "gate job is the single trigger decision source consumed by review job and concurrency group"
+        },
+        {
+          "id": "PR-034.b",
+          "kind": "behavior",
+          "assertion": "authorized non-bot /review comments and allowed PR actions trigger, while bot/unprivileged/non-command/non-PR comments do not"
+        },
+        {
+          "id": "PR-034.c",
+          "kind": "behavior",
+          "assertion": "draft opened/synchronize are skipped, ready_for_review runs, closed does not, and matching AI labels run"
+        },
+        {
+          "id": "PR-034.d",
+          "kind": "cli_flag",
+          "assertion": "workflow_dispatch with PR input runs with concurrency group pr-review-<n>"
+        },
+        {
+          "id": "PR-034.e",
+          "kind": "result_contract",
+          "assertion": "nontrigger decisions use pr-review-noop-<run_id> and triggering events use pr-review-<pr>"
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-001",
+      "title": "review-range is incremental only for synchronize with an ancestor stamp",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 220,
+      "suite": "go:internal/input/git scope + go:internal/integration/github/intake",
+      "assertion": "review-range is incremental only for synchronize with a trusted bot ancestor stamp; no stamp, manual triggers, and forged human stamps fall back to full.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-001.a",
+          "kind": "behavior",
+          "assertion": "trusted bot stamp that is an ancestor yields incremental from the stamp",
+          "expectation_id": "EXP-SCOPE-001"
+        },
+        {
+          "id": "SCOPE-001.b",
+          "kind": "behavior",
+          "assertion": "no stamp yields full from merge-base",
+          "expectation_id": "EXP-SCOPE-002"
+        },
+        {
+          "id": "SCOPE-001.c",
+          "kind": "behavior",
+          "assertion": "manual trigger with a stamp still yields full",
+          "expectation_id": "EXP-SCOPE-003"
+        },
+        {
+          "id": "SCOPE-001.d",
+          "kind": "guardrail",
+          "assertion": "forged stamp from a human commenter is ignored",
+          "expectation_id": "EXP-SCOPE-004"
+        },
+        {
+          "id": "SCOPE-001.e",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-002",
+      "title": "review-range falls back to full on a force-push and skips a lockfile-only change",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 248,
+      "suite": "go:internal/input/git scope",
+      "assertion": "review-range falls back to full when the stamp is not an ancestor after force-push, and incremental skips when only excluded lockfile changes remain.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-002.a",
+          "kind": "guardrail",
+          "assertion": "non-ancestor stamp yields full with an ancestry reason",
+          "expectation_id": "EXP-SCOPE-005"
+        },
+        {
+          "id": "SCOPE-002.b",
+          "kind": "behavior",
+          "assertion": "excluded lockfile-only change yields incremental skip with excluded-files reason",
+          "expectation_id": "EXP-SCOPE-006"
+        },
+        {
+          "id": "SCOPE-002.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-003",
+      "title": "debounce only skips a review of the same commit whose review job actually ran",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 269,
+      "suite": "go:internal/integration/github/intake debounce",
+      "assertion": "debounce skips only a same-head review whose prior run actually executed a review within the window for this PR and workflow; unknown state never skips.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-003.a",
+          "kind": "behavior",
+          "assertion": "in-flight or recent completed real review of same head skips"
+        },
+        {
+          "id": "SCOPE-003.b",
+          "kind": "guardrail",
+          "assertion": "skipped, failed, different-commit, different-PR, different-workflow, and outside-window runs do not skip"
+        },
+        {
+          "id": "SCOPE-003.c",
+          "kind": "behavior",
+          "assertion": "failover completed review counts, while debounced or empty-scope runs do not"
+        },
+        {
+          "id": "SCOPE-003.d",
+          "kind": "cli_flag",
+          "assertion": "workflow supplies PR_REVIEW_HEAD_SHA via env and CLI ignores a head-sha flag"
+        },
+        {
+          "id": "SCOPE-003.e",
+          "kind": "guardrail",
+          "assertion": "run lookup failure returns skip false rather than dropping the review"
+        },
+        {
+          "id": "SCOPE-003.f",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-004",
+      "title": "next-provider never offers Claude, and honors exclusions",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 371,
+      "suite": "go:internal/provider + go:internal/engine route",
+      "assertion": "next-provider selects the first usable fallback, honors exclusions, and never offers Claude.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-004.a",
+          "kind": "behavior",
+          "assertion": "available commandcode key selects the first fallback"
+        },
+        {
+          "id": "SCOPE-004.b",
+          "kind": "guardrail",
+          "assertion": "excluding the only usable provider fails without offering anthropic/claude"
+        },
+        {
+          "id": "SCOPE-004.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-005",
+      "title": "run-with-failover hands a quota error to the next provider and keeps one status comment",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 396,
+      "suite": "go:internal/engine route + go:internal/integration/github/publish",
+      "assertion": "Quota failure hands off to the next provider, records attempt metadata, keeps one status comment, and submits the final review.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-005.a",
+          "kind": "behavior",
+          "assertion": "quota error from commandcode hands off to DeepSeek on OpenCode without invoking Claude"
+        },
+        {
+          "id": "SCOPE-005.b",
+          "kind": "guardrail",
+          "assertion": "only one status comment is created and attempt metadata in the comment-id file refreshes before handoff"
+        },
+        {
+          "id": "SCOPE-005.c",
+          "kind": "result_contract",
+          "assertion": "final review is submitted and status comment is stamped with the head"
+        },
+        {
+          "id": "SCOPE-005.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-006",
+      "title": "run-with-failover hands a per-attempt timeout to the next provider instead of failing",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 440,
+      "suite": "go:internal/engine route + go:internal/runtime",
+      "assertion": "A per-attempt timeout (exit 124) hands off to the next provider instead of failing, keeping one status comment and submitting a review.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-006.a",
+          "kind": "behavior",
+          "assertion": "timed-out commandcode attempt is retried on DeepSeek with a timeout handoff diagnostic"
+        },
+        {
+          "id": "SCOPE-006.b",
+          "kind": "result_contract",
+          "assertion": "no failure comment is posted and the final review uses the COMMENT event"
+        },
+        {
+          "id": "SCOPE-006.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-007",
+      "title": "run-with-failover refuses to start when the step budget cannot fit one attempt",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 472,
+      "suite": "go:internal/engine route + go:internal/runtime",
+      "assertion": "Failover refuses to start when the step budget cannot fit one attempt after reserve, with no model call or status comment.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-007.a",
+          "kind": "guardrail",
+          "assertion": "step budget below floor exits nonzero with budget diagnostic"
+        },
+        {
+          "id": "SCOPE-007.b",
+          "kind": "behavior",
+          "assertion": "no harness invocation and no half-open status comment on refusal"
+        },
+        {
+          "id": "SCOPE-007.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-008",
+      "title": "an attempt that cannot be followed by another does not offer a handoff, so the comment is finalized",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 491,
+      "suite": "go:internal/engine route + go:internal/integration/github/publish",
+      "assertion": "When the remaining budget cannot fit another attempt, no handoff is offered and the comment is finalized.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-008.a",
+          "kind": "guardrail",
+          "assertion": "handoff is withheld even when candidates remain but budget is too small"
+        },
+        {
+          "id": "SCOPE-008.b",
+          "kind": "result_contract",
+          "assertion": "finalized status comment is written instead of a handoff exit"
+        },
+        {
+          "id": "SCOPE-008.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-009",
+      "title": "a roomy step budget never widens an attempt past the harness timeoutSeconds",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 542,
+      "suite": "go:internal/engine route + go:internal/backend/opencode",
+      "assertion": "A roomy step budget never widens an attempt beyond the harness timeoutSeconds, and no timeout narrowing flag is emitted.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-009.a",
+          "kind": "guardrail",
+          "assertion": "effective attempt timeout is capped by registry timeoutSeconds"
+        },
+        {
+          "id": "SCOPE-009.b",
+          "kind": "action_wiring",
+          "assertion": "no --timeout narrowing diagnostic or flag is emitted when budget exceeds the cap"
+        },
+        {
+          "id": "SCOPE-009.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-010",
+      "title": "a tight step budget narrows the attempt below the harness cap",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 564,
+      "suite": "go:internal/engine route + go:internal/runtime",
+      "assertion": "A tight step budget narrows the attempt below the harness cap and emits a diagnostic including the step budget.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-010.a",
+          "kind": "behavior",
+          "assertion": "narrowed attempt timeout stays positive and within budget minus reserve"
+        },
+        {
+          "id": "SCOPE-010.b",
+          "kind": "cli_flag",
+          "assertion": "diagnostic reports the narrowing and the step budget value"
+        },
+        {
+          "id": "SCOPE-010.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-011",
+      "title": "review-range leaves a merged base branch out of an incremental review",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 619,
+      "suite": "go:internal/input/git scope",
+      "assertion": "An incremental review after a base merge excludes merged base commits using a deterministic synthetic base and skips a merge-only change.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-011.a",
+          "kind": "behavior",
+          "assertion": "filtered range contains only PR post-review changes and deterministically reproduces base",
+          "expectation_id": "EXP-SCOPE-007"
+        },
+        {
+          "id": "SCOPE-011.b",
+          "kind": "behavior",
+          "assertion": "a pure merge with no PR change skips with no reviewable files",
+          "expectation_id": "EXP-SCOPE-008"
+        },
+        {
+          "id": "SCOPE-011.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-012",
+      "title": "review-range falls back to a full review when the base merge conflicts with the stamp",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 648,
+      "suite": "go:internal/input/git scope",
+      "assertion": "A base merge that conflicts with the stamp falls back to a full review anchored at the merge-base main tip and reports the reason.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-012.a",
+          "kind": "guardrail",
+          "assertion": "conflicting merge yields full mode from main merge-base with fallback reason",
+          "expectation_id": "EXP-SCOPE-009"
+        },
+        {
+          "id": "SCOPE-012.b",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-013",
+      "title": "an incremental prompt after a base merge names the filtered range and excludes the merged commits",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 661,
+      "suite": "go:internal/input/git + go:internal/prompt + go:internal/backend/opencode",
+      "assertion": "The incremental prompt after a base merge names the filtered range, excludes merged base files, and its shell allowance omits the raw stamp range.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-013.a",
+          "kind": "behavior",
+          "assertion": "prompt includes incremental base-merge caveat and filtered diff range"
+        },
+        {
+          "id": "SCOPE-013.b",
+          "kind": "guardrail",
+          "assertion": "merged base file is absent and raw stamp..head range is not offered or allowed"
+        },
+        {
+          "id": "SCOPE-013.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-014",
+      "title": "a synchronize review is incremental: prompt names the new range and the prior review, and OpenCode gets a step cap",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 689,
+      "suite": "go:internal/input/git + go:internal/prompt + go:internal/backend/opencode",
+      "assertion": "A synchronize review is incremental: prompt names the new range and prior review, and OpenCode receives step cap, websearch config, and question denial.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-014.a",
+          "kind": "behavior",
+          "assertion": "prompt names new commit range and prior review content"
+        },
+        {
+          "id": "SCOPE-014.b",
+          "kind": "action_wiring",
+          "assertion": "OpenCode build agent gets steps=20 and non-interactive websearch provider"
+        },
+        {
+          "id": "SCOPE-014.c",
+          "kind": "guardrail",
+          "assertion": "build agent denies question tool calls for headless review"
+        },
+        {
+          "id": "SCOPE-014.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-015",
+      "title": "OpenRouter model options from PR_REVIEW_MODEL_OPTIONS are merged into the OpenCode model config",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 718,
+      "suite": "go:internal/provider config + go:internal/backend/opencode config",
+      "assertion": "PR_REVIEW_MODEL_OPTIONS merges provider options (order/allow_fallbacks/transforms) into the matching OpenCode model key, strips variant suffixes, and rejects invalid config before harness launch.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-015.a",
+          "kind": "behavior",
+          "assertion": "provider options merge into the configured model entry rather than being nested under body"
+        },
+        {
+          "id": "SCOPE-015.b",
+          "kind": "guardrail",
+          "assertion": "variant suffix is removed from the model key used in config"
+        },
+        {
+          "id": "SCOPE-015.c",
+          "kind": "cli_flag",
+          "assertion": "invalid JSON/model options fail before the harness runs"
+        },
+        {
+          "id": "SCOPE-015.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-016",
+      "title": "a synchronize with only excluded files since the last review makes no model call and posts nothing",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 832,
+      "suite": "go:internal/input/git + go:internal/engine",
+      "assertion": "A synchronize with only excluded files since the last review returns success with no model call and no comment POST or PATCH.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-016.a",
+          "kind": "behavior",
+          "assertion": "empty reviewable scope makes zero harness calls",
+          "expectation_id": "EXP-SCOPE-010"
+        },
+        {
+          "id": "SCOPE-016.b",
+          "kind": "guardrail",
+          "assertion": "no GitHub write calls are made; only stamp reads are allowed"
+        },
+        {
+          "id": "SCOPE-016.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-017",
+      "title": "a fresh OpenCode review never sees PR-authored OpenCode project config",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 846,
+      "suite": "go:internal/backend/opencode + go:internal/workspace",
+      "assertion": "A fresh OpenCode review never sees PR-authored opencode.json, plugins, or tools, and leaves no dirty project config.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "gnu-timeout",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-017.a",
+          "kind": "guardrail",
+          "assertion": "PR-authored OpenCode config/plugin/tool files are hidden or removed and no untracked files remain"
+        },
+        {
+          "id": "SCOPE-017.b",
+          "kind": "cli_flag",
+          "assertion": "fresh OpenCode path uses the isolated binary and workspace"
+        },
+        {
+          "id": "SCOPE-017.c",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when (!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)"
+        }
+      ],
+      "skip": {
+        "condition": "(!canRun && SKIP_REASON) || (!hasTimeout && NEEDS_TIMEOUT)",
+        "reason": "requires jq, git, and GNU timeout"
+      }
+    },
+    {
+      "id": "SCOPE-018",
+      "title": "debounce review-step names match the workflow steps",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 873,
+      "suite": "consumer:FA-17 workflow",
+      "assertion": "Debounce review-step regex matches exactly the three expected workflow review step names.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "SCOPE-018.a",
+          "kind": "action_wiring",
+          "assertion": "review step names in the workflow match REVIEW_STEP_RE"
+        },
+        {
+          "id": "SCOPE-018.b",
+          "kind": "result_contract",
+          "assertion": "exactly three workflow steps match the review-step pattern"
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-019",
+      "title": "Claude failover refuses to hand off after the fix checkout changed",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 889,
+      "suite": "go:internal/backend/claude + consumer:FA-17 workflow",
+      "assertion": "Claude failover refuses to hand off after the fix checkout changed, checking FIX_CHECKOUT, HEAD_OID equality, and clean git status.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "SCOPE-019.a",
+          "kind": "guardrail",
+          "assertion": "failover step verifies checkout outcome, HEAD_OID, and porcelain before handoff"
+        },
+        {
+          "id": "SCOPE-019.b",
+          "kind": "action_wiring",
+          "assertion": "failover step receives FIX_CHECKOUT from the fix checkout step outcome"
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-020",
+      "title": "workflow wires debounce, scope, turn caps, timeouts, failover, and stamping",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 897,
+      "suite": "consumer:FA-17 workflow + go:internal/input/git",
+      "assertion": "Workflow wires debounce and gate, head SHA env, timeout/run-name bounds, scoped base outputs, Claude max-turns, and failover arguments.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "SCOPE-020.a",
+          "kind": "action_wiring",
+          "assertion": "debounce job, gate dependency, head SHA env, range outputs, and failover args are wired"
+        },
+        {
+          "id": "SCOPE-020.b",
+          "kind": "result_contract",
+          "assertion": "workflow has timeout-minutes 75 and 25 for review steps, run-name, and --max-turns 12"
+        },
+        {
+          "id": "SCOPE-020.c",
+          "kind": "behavior",
+          "assertion": "Claude incremental diff uses scoped reviewBase rather than raw stamp range"
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-021",
+      "title": "failover classifies only the final Claude result, never transcript text",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 944,
+      "suite": "go:internal/backend/claude transcript",
+      "assertion": "Failover classifies only the final structured Claude result, ignoring 401 text quoted in tool results and rate-limit prose in successful output.",
+      "platform": "linux",
+      "prerequisites": [
+        "bash",
+        "jq",
+        "git",
+        "node"
+      ],
+      "subcases": [
+        {
+          "id": "SCOPE-021.a",
+          "kind": "guardrail",
+          "assertion": "tool-result 401 ending in error_max_turns is not treated as provider failover"
+        },
+        {
+          "id": "SCOPE-021.b",
+          "kind": "guardrail",
+          "assertion": "successful result mentioning rate limits is not a failure"
+        },
+        {
+          "id": "SCOPE-021.c",
+          "kind": "behavior",
+          "assertion": "final error result with quota message is eligible only when a candidate remains"
+        },
+        {
+          "id": "SCOPE-021.d",
+          "kind": "conditional_skip",
+          "assertion": "legacy T skips this case when !canRun && SKIP_REASON"
+        }
+      ],
+      "skip": {
+        "condition": "!canRun && SKIP_REASON",
+        "reason": "requires jq and git"
+      }
+    },
+    {
+      "id": "SCOPE-022",
+      "title": "the registry keeps Claude Opus out of automatic routing and caps each harness",
+      "legacy_path": "scripts/pr-review-scope.test.mjs",
+      "legacy_line": 971,
+      "suite": "go:internal/provider",
+      "assertion": "Registry keeps Claude out of automatic routing, omits generic ai-review label, caps OpenCode at 20 steps, and gives it the same 1200s timeout as Claude.",
+      "platform": "any",
+      "prerequisites": [],
+      "subcases": [
+        {
+          "id": "SCOPE-022.a",
+          "kind": "guardrail",
+          "assertion": "default provider is commandcode and fallback contains no anthropic/claude"
+        },
+        {
+          "id": "SCOPE-022.b",
+          "kind": "action_wiring",
+          "assertion": "reviewLabels exclude generic ai-review and keep manual anthropic escalation label"
+        },
+        {
+          "id": "SCOPE-022.c",
+          "kind": "behavior",
+          "assertion": "OpenCode maxSteps=20, all harness timeouts positive, opencode timeout 1200s, claude reviewArgs declares max-turns"
+        }
+      ]
+    }
+  ]
+}
