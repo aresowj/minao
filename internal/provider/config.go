@@ -33,9 +33,10 @@ type Settings struct {
 
 // Config is the fully loaded registry and settings.
 type Config struct {
-	Registry *Registry
-	Settings Settings
-	Sources  []string
+	Registry            *Registry
+	ProjectInstructions string `json:"-"`
+	Settings            Settings
+	Sources             []string
 }
 
 // LoadOptions controls configuration discovery and trust.
@@ -115,6 +116,17 @@ func Load(opts LoadOptions) (Config, error) {
 		return true, nil
 	}
 
+	projectRoot, err := trustedProjectRoot(opts)
+	if err != nil {
+		return Config{}, err
+	}
+	if projectRoot != "" {
+		config.ProjectInstructions, err = readProjectInstructions(projectRoot)
+		if err != nil {
+			return Config{}, fmt.Errorf("project instructions: %w", err)
+		}
+	}
+
 	personalDir := opts.ConfigDir
 	if personalDir == "" {
 		if base, err := os.UserConfigDir(); err == nil && strings.TrimSpace(base) != "" {
@@ -138,11 +150,8 @@ func Load(opts LoadOptions) (Config, error) {
 		}
 	}
 
-	projectConfigPath, err := trustedProjectConfigPath(opts)
-	if err != nil {
-		return Config{}, err
-	}
-	if projectConfigPath != "" {
+	if projectRoot != "" {
+		projectConfigPath := filepath.Join(projectRoot, ProjectConfigDir, brand.ConfigFileName)
 		if _, err := loadConfigFile(projectConfigPath, "project/config.json"); err != nil {
 			return Config{}, err
 		}
@@ -175,31 +184,37 @@ func LoadDefault() (Config, error) {
 	return Config{Registry: reg, Sources: []string{"defaults"}}, nil
 }
 
-func trustedProjectConfigPath(opts LoadOptions) (string, error) {
+func trustedProjectRoot(opts LoadOptions) (string, error) {
 	project := strings.TrimSpace(opts.ProjectRoot)
 	trusted := strings.TrimSpace(opts.TrustedRoot)
 	if opts.CI {
 		if trusted == "" {
 			return "", fmt.Errorf("CI configuration requires a separate trusted root")
 		}
-		if project != "" && sameRoot(project, trusted) {
+		if project != "" && withinProjectRoot(project, trusted) {
 			return "", fmt.Errorf("CI trusted root must be separate from the project root")
 		}
-		return filepath.Join(trusted, ProjectConfigDir, brand.ConfigFileName), nil
+		return trusted, nil
 	}
 	if opts.TrustProjectConfig && project != "" {
-		return filepath.Join(project, ProjectConfigDir, brand.ConfigFileName), nil
+		return project, nil
 	}
 	if trusted != "" {
-		return filepath.Join(trusted, ProjectConfigDir, brand.ConfigFileName), nil
+		return trusted, nil
 	}
 	return "", nil
 }
 
-func sameRoot(a, b string) bool {
-	ca := cleanAbsPath(a)
-	cb := cleanAbsPath(b)
-	if ca == cb {
+func withinProjectRoot(project, trusted string) bool {
+	ca := cleanAbsPath(project)
+	cb := cleanAbsPath(trusted)
+	if resolved, err := filepath.EvalSymlinks(ca); err == nil {
+		ca = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(cb); err == nil {
+		cb = resolved
+	}
+	if rel, err := filepath.Rel(ca, cb); err == nil && filepath.IsLocal(rel) {
 		return true
 	}
 	ia, erra := os.Stat(ca)

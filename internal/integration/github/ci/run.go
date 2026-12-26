@@ -731,7 +731,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		Repository:   repo,
 		Subject:      fmt.Sprintf("pull request #%d", pr.Number),
 		Title:        pr.Title,
-		Instructions: defaultReviewInstructions(pr.Number, pr.Title),
+		Instructions: defaultReviewInstructions(pr.Number),
 		Metadata: map[string]string{
 			"input_mode": "pr",
 			"pr_number":  strconv.Itoa(pr.Number),
@@ -775,6 +775,10 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
 			}
 			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.action", planErr)
+		}
+		// The action runs outside the normal engine prompt composer.
+		if cfg.ProjectInstructions != "" {
+			plan.Prompt += "\n\n## Trusted Project Instructions\n\n" + cfg.ProjectInstructions
 		}
 		prepareResult.ClaudePrompt = plan.Prompt
 		prepareResult.ClaudeArgs = plan.Args
@@ -1032,7 +1036,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		Publisher:   wrappedPub,
 		Diagnostics: r.opts.Stderr,
 		Observer:    observer,
-		Prompt:      engine.PromptOptions{},
+		Prompt:      engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions},
 	}
 	if actionMode {
 		if r.opts.ActionFor == nil {
@@ -1518,7 +1522,7 @@ type ciScopeSource struct {
 	workspace string
 }
 
-func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (review.ReviewContext, error) {
+func (s *ciScopeSource) Collect(ctx context.Context, req review.ReviewRequest) (review.ReviewContext, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return review.ReviewContext{}, wrapContext("ci.source", err)
@@ -1541,6 +1545,9 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 	}
 	if s.scope.Changes.Diff != "" {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: s.scope.Changes.Diff})
+	}
+	if strings.TrimSpace(req.Title) != "" {
+		collected.Text = append(collected.Text, review.LabeledText{Label: "pr:title", Text: req.Title})
 	}
 	if err := collected.Validate(); err != nil {
 		return review.ReviewContext{}, err
@@ -2207,12 +2214,8 @@ func validateRunPaths(stateDir string, state *PhaseState, trustedRoot, policyRoo
 	return nil
 }
 
-func defaultReviewInstructions(prNumber int, title string) string {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		return fmt.Sprintf("Review pull request #%d for correctness, security vulnerabilities, regressions, and maintainability. Focus on the changed lines and their direct impact, report only actionable findings with exact locations, and end with the required review verdict line.", prNumber)
-	}
-	return fmt.Sprintf("Review pull request #%d (%s) for correctness, security vulnerabilities, regressions, and maintainability. Focus on the changed lines and their direct impact, report only actionable findings with exact locations, and end with the required review verdict line.", prNumber, title)
+func defaultReviewInstructions(prNumber int) string {
+	return fmt.Sprintf("Review pull request #%d for correctness, security vulnerabilities, regressions, and maintainability. Focus on the changed lines and their direct impact, report only actionable findings with exact locations, and end with the required review verdict line.", prNumber)
 }
 
 func sha256Hex(value string) string {

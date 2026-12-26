@@ -112,7 +112,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		Publisher:   prepared.publisher,
 		Diagnostics: app.Stderr(),
 		Observer:    observer,
-		Prompt:      engine.PromptOptions{Focus: strings.TrimSpace(opts.Focus)},
+		Prompt:      engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions, Focus: strings.TrimSpace(opts.Focus)},
 	})
 	if err != nil {
 		app.fail(err)

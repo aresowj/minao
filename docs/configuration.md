@@ -29,9 +29,20 @@ Project trust is explicit:
   ignored (even if malformed or hostile).
 - `LoadOptions.TrustedRoot` is an explicitly trusted config root.
 - In CI (`LoadOptions.CI`), `TrustedRoot` is **required** and must resolve to a
-  different directory than `ProjectRoot`. Config is read only from
+  directory outside `ProjectRoot`. Config is read only from
   `<TrustedRoot>/.freshayes/config.json`; the PR checkout's config is ignored
   even when `TrustProjectConfig` is set.
+
+The same trust rules apply to optional `.freshayes/instructions.md`. For local
+reviews, set `FRESHAYES_TRUST_PROJECT_CONFIG=true` only in a checkout you
+trust, or use `FRESHAYES_TRUSTED_ROOT` to point at a separate policy directory.
+In GitHub CI, put the file under `--policy-root` on the trusted checkout.
+The standard review engine and Claude Action include it as trusted guidance
+alongside the review intent. PR titles remain untrusted review material.
+
+Use UTF-8 text without NUL bytes, up to 64 KiB. Neither `.freshayes` nor
+`instructions.md` may be a symlink. Keep secrets out of this file because
+its contents go to the selected reviewer.
 
 Registry overlays may only:
 
