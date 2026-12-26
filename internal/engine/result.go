@@ -1,0 +1,265 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/aresowj/freshayes/internal/output"
+	"github.com/aresowj/freshayes/internal/policy"
+	"github.com/aresowj/freshayes/internal/review"
+	rt "github.com/aresowj/freshayes/internal/runtime"
+)
+
+func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionResult, error) {
+	parsed, err := e.parser.Parse(result.Markdown, output.ParseOptions{Diagnostics: e.opts.Diagnostics})
+	if err != nil {
+		if review.ErrorClassOf(err) == review.ClassInternal {
+			return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "engine.parse", err)
+		}
+		return review.ExecutionResult{}, err
+	}
+	if parsed.Status == "" {
+		parsed.Status = review.StatusCompleted
+	}
+	if parsed.Status != review.StatusCompleted {
+		return parsed, review.WrapError(review.ClassIncomplete, "engine.parse", errors.New("parser returned an incomplete result"))
+	}
+	if parsed.Summary == "" {
+		parsed.Summary = result.Summary
+	}
+	if len(parsed.Findings) == 0 && len(result.Findings) > 0 {
+		parsed.Findings = append([]review.Finding(nil), result.Findings...)
+	}
+	parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
+	parsed.Markdown = result.Markdown
+	if parsed.Verdict == "" {
+		parsed.Verdict = review.VerdictComment
+	}
+	return parsed, nil
+}
+
+func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext) (review.ReviewResult, error) {
+	limitations := mergeUniqueStrings(parsed.Limitations, material.Limitations)
+	findings := append([]review.Finding(nil), parsed.Findings...)
+	verdict := parsed.Verdict
+	if verdict == "" {
+		verdict = review.VerdictComment
+	}
+	if verdict == review.VerdictPass && (len(findings) > 0 || len(limitations) > 0) {
+		verdict = review.VerdictComment
+		limitations = appendUniqueString(limitations, "approval withheld because findings or limitations were reported")
+	}
+	final := review.ReviewResult{
+		Status:      review.StatusCompleted,
+		Verdict:     verdict,
+		Summary:     parsed.Summary,
+		Findings:    findings,
+		Limitations: limitations,
+		Attempts:    append([]review.Attempt(nil), attempts...),
+		Markdown:    parsed.Markdown,
+	}.Normalize()
+	if err := final.Validate(); err != nil {
+		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate", err)
+	}
+	return final, nil
+}
+
+func (e *Engine) failoverEligible(result review.ExecutionResult, err error) bool {
+	if e.failover != nil {
+		return e.failover(result, err)
+	}
+	return defaultFailoverEligible(result, err)
+}
+
+func (e *Engine) checkUntouched(ctx context.Context, dir, expectedHeadOID string) (bool, string, error) {
+	if strings.TrimSpace(dir) == "" || e.worktree == nil {
+		return true, "", nil
+	}
+	state, err := e.worktree.CheckWorktree(ctx, dir, expectedHeadOID)
+	if err != nil {
+		return false, "workspace could not be verified: " + safeText(err.Error()), err
+	}
+	if !state.Clean {
+		reason := strings.TrimSpace(state.Reason)
+		if reason == "" {
+			reason = "review checkout was modified during the attempt"
+		}
+		return false, reason, nil
+	}
+	return true, "", nil
+}
+
+func (e *Engine) maybePublish(ctx context.Context, request review.ReviewRequest, result review.ReviewResult, opts RunOptions, observer review.Observer) error {
+	if !opts.AuthorizePublish || e.opts.Publisher == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	review.NotifyObserver(observer, review.Progress{Stage: "publish", Message: "publishing review result"})
+	if err := e.opts.Publisher.Publish(ctx, request, result); err != nil {
+		return review.WrapError(review.ClassPublish, "engine.publish", err)
+	}
+	return nil
+}
+
+func validateAutoFixTarget(material review.ReviewContext, route RoutePlan, opts RunOptions) error {
+	const op = "engine.fix"
+	if material.Git == nil {
+		return review.WrapError(review.ClassUnsupported, op, errors.New("auto-fix requires a validated Git target"))
+	}
+	if err := material.Git.Validate(); err != nil {
+		return review.WrapError(review.ClassInvalidRequest, op, err)
+	}
+	if strings.TrimSpace(material.Workspace) == "" {
+		return review.WrapError(review.ClassUnsupported, op, errors.New("auto-fix requires a review workspace"))
+	}
+	info, err := os.Stat(material.Workspace)
+	if err != nil || !info.IsDir() {
+		return review.WrapError(review.ClassUnsupported, op, errors.New("auto-fix workspace is not an accessible directory"))
+	}
+	grant := opts.FixGrant
+	if !policy.ValidCommitOID(grant.HeadOID) {
+		return review.WrapError(review.ClassUnsupported, op, errors.New("auto-fix requires a validated head commit"))
+	}
+	if grant.HeadOID != material.Git.HeadSHA {
+		return review.WrapError(review.ClassUnsupported, op, errors.New("auto-fix grant head does not match the review Git target"))
+	}
+	validated := policy.ValidateFixForBackend(grant, true, true, route.BackendID)
+	if !validated.AllowFix {
+		reason := validated.DenyReason
+		if strings.TrimSpace(reason) == "" {
+			reason = string(validated.Reason)
+		}
+		return review.WrapError(review.ClassUnsupported, op, fmt.Errorf("auto-fix is not authorized for this backend or target: %s", safeText(reason)))
+	}
+	return nil
+}
+
+func failedReviewResult(attempts []review.Attempt, material *review.ReviewContext) review.ReviewResult {
+	result := review.ReviewResult{
+		Status:   review.StatusFailed,
+		Attempts: append([]review.Attempt(nil), attempts...),
+	}
+	if material != nil && len(material.Limitations) > 0 {
+		result.Limitations = append([]string(nil), material.Limitations...)
+	}
+	return result.Normalize()
+}
+
+// ExitCodeFor maps an engine outcome error to the stable process exit code.
+func ExitCodeFor(err error) int {
+	if err == nil {
+		return ExitSuccess
+	}
+	if errors.Is(err, ErrHandoff) {
+		return ExitHandoff
+	}
+	switch review.ErrorClassOf(err) {
+	case review.ClassInvalidRequest, review.ClassUnsupported:
+		return ExitUsage
+	case review.ClassTimeout:
+		return ExitTimeout
+	case review.ClassCanceled:
+		return ExitCanceled
+	default:
+		return ExitFailure
+	}
+}
+
+func safeReason(err error, result review.ExecutionResult) string {
+	reason := strings.TrimSpace(result.Reason)
+	if reason == "" && err != nil {
+		reason = err.Error()
+	}
+	if reason == "" {
+		reason = "review attempt failed"
+	}
+	return safeText(reason)
+}
+
+func failureReason(err error, result review.ExecutionResult) string {
+	return safeReason(err, result)
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+var tokenRedactor = rt.NewRedactor()
+
+func safeText(value string) string {
+	if value == "" {
+		return ""
+	}
+	value = tokenRedactor.Redact(value)
+	var b strings.Builder
+	lastSpace := false
+	for _, r := range value {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t' || unicode.IsSpace(r):
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		case r < 0x20 || r == 0x7f:
+			continue
+		default:
+			b.WriteRune(r)
+			lastSpace = false
+		}
+		if b.Len() >= 512 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func safeLabel(value string) string {
+	cleaned := safeText(value)
+	if len(cleaned) > 200 {
+		cleaned = cleaned[:197] + "..."
+	}
+	return cleaned
+}
+
+func isTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, review.ErrTimeout) || review.ErrorClassOf(err) == review.ClassTimeout
+}
+
+func durationSeconds(value time.Duration) int {
+	if value <= 0 {
+		return 0
+	}
+	return int(value / time.Second)
+}
+
+func durationSecondsClamped(value time.Duration) int {
+	if value <= 0 {
+		return 0
+	}
+	return durationSeconds(value)
+}
+
+func durationMilliseconds(value time.Duration) int64 {
+	if value <= 0 {
+		return 0
+	}
+	ms := value.Milliseconds()
+	if ms <= 0 {
+		ms = 1
+	}
+	return ms
+}
