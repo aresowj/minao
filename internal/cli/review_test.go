@@ -146,7 +146,7 @@ func TestReviewFileStdinAttachAndFlagsAfterPositional(t *testing.T) {
 	if req.Context.Git != nil || req.Context.Workspace != "" {
 		t.Fatalf("material context leaked git/workspace: %+v", req.Context)
 	}
-	if len(req.Context.Text) != 1 || req.Context.Text[0].Label != inputPath || !strings.Contains(req.Context.Text[0].Text, "func Value") {
+	if len(req.Context.Text) != 1 || req.Context.Text[0].Label != filepath.ToSlash(inputPath) || !strings.Contains(req.Context.Text[0].Text, "func Value") {
 		t.Fatalf("material text = %+v", req.Context.Text)
 	}
 	if req.Model.Effort != "high" {
