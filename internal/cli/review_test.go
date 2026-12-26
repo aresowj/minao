@@ -1,0 +1,633 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/aresowj/freshayes/internal/review"
+)
+
+func requireGitCLI(t *testing.T) {
+	t.Helper()
+	path, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	if out, err := exec.Command(path, "--version").CombinedOutput(); err != nil {
+		t.Skipf("git --version failed: %v: %s", err, out)
+	}
+}
+
+func gitCLI(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	full := []string{"-c", "user.name=FreshAyes Test", "-c", "user.email=test@example.com"}
+	full = append(full, args...)
+	cmd := exec.Command("git", full...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func writeCLIFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type cliRepoFixture struct {
+	root    string
+	origin  string
+	dir     string
+	baseOID string
+	headOID string
+}
+
+func newCLIRepoFixture(t *testing.T) *cliRepoFixture {
+	t.Helper()
+	requireGitCLI(t)
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	if err := os.MkdirAll(origin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitCLI(t, origin, "init", "--bare", "-q")
+	dir := filepath.Join(root, "repo")
+	gitCLI(t, root, "clone", "-q", origin, dir)
+	writeCLIFile(t, filepath.Join(dir, "f.txt"), "base\n")
+	gitCLI(t, dir, "add", "f.txt")
+	gitCLI(t, dir, "commit", "-qm", "base")
+	gitCLI(t, dir, "branch", "-M", "main")
+	gitCLI(t, dir, "push", "-q", "-u", "origin", "main")
+	baseOID := gitCLI(t, dir, "rev-parse", "HEAD")
+	gitCLI(t, dir, "checkout", "-qb", "feat/pr")
+	writeCLIFile(t, filepath.Join(dir, "f.txt"), "head change\n")
+	gitCLI(t, dir, "commit", "-qam", "head change")
+	gitCLI(t, dir, "push", "-q", "-u", "origin", "feat/pr")
+	headOID := gitCLI(t, dir, "rev-parse", "HEAD")
+	return &cliRepoFixture{root: root, origin: origin, dir: dir, baseOID: baseOID, headOID: headOID}
+}
+
+func writeTestPNG(t *testing.T, path string) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	img.Set(1, 1, color.RGBA{G: 255, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func parseReviewJSON(t *testing.T, stdout string) review.ReviewResult {
+	t.Helper()
+	var result review.ReviewResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("stdout is not a ReviewResult JSON: %v\n%s", err, stdout)
+	}
+	return result
+}
+
+func TestReviewFileStdinAttachAndFlagsAfterPositional(t *testing.T) {
+	opts := isolatedOptions(t)
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	inputPath := filepath.Join(opts.WorkDir, "sample.go")
+	writeCLIFile(t, inputPath, "package sample\n\nfunc Value() int { return 1 }\n")
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", inputPath,
+		"--instructions", "Check this file",
+		"--focus", "security",
+		"--provider", "commandcode",
+		"--model", "commandcode/deepseek/deepseek-v4.1-flash",
+		"--effort", "high",
+		"--format", "json",
+	)
+	if code != ExitSuccess {
+		t.Fatalf("review file = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictComment {
+		t.Fatalf("result = %+v", result)
+	}
+	captured := backend.captured()
+	if len(captured) != 1 {
+		t.Fatalf("backend calls = %d, want 1", len(captured))
+	}
+	req := captured[0]
+	if !strings.Contains(req.Instructions, "Check this file") || !strings.Contains(req.Instructions, "Focus") {
+		t.Fatalf("instructions = %q", req.Instructions)
+	}
+	if req.Context.Git != nil || req.Context.Workspace != "" {
+		t.Fatalf("material context leaked git/workspace: %+v", req.Context)
+	}
+	if len(req.Context.Text) != 1 || req.Context.Text[0].Label != inputPath || !strings.Contains(req.Context.Text[0].Text, "func Value") {
+		t.Fatalf("material text = %+v", req.Context.Text)
+	}
+	if req.Model.Effort != "high" {
+		t.Fatalf("model effort = %q, want high", req.Model.Effort)
+	}
+	if !strings.Contains(stderr, "compose") {
+		t.Fatalf("expected progress diagnostics on stderr, got %q", stderr)
+	}
+
+	// stdin positional "-"
+	stdinOpts := opts
+	stdinOpts.Stdin = strings.NewReader("stdin review body\n")
+	code, stdout, stderr = runCLIWithOptions(t, stdinOpts,
+		"review", "-", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review stdin = %d stderr=%q", code, stderr)
+	}
+	captured = backend.captured()
+	if len(captured) != 2 {
+		t.Fatalf("backend calls = %d, want 2", len(captured))
+	}
+	last := captured[1]
+	if len(last.Context.Text) != 1 || last.Context.Text[0].Label != "stdin" || last.Context.Text[0].Text != "stdin review body\n" {
+		t.Fatalf("stdin context = %+v", last.Context.Text)
+	}
+
+	// Image attachment outside Git.
+	imagePath := filepath.Join(t.TempDir(), "pixel.png")
+	writeTestPNG(t, imagePath)
+	attachOpts := opts
+	attachOpts.Stdin = strings.NewReader("")
+	code, stdout, stderr = runCLIWithOptions(t, attachOpts,
+		"review", inputPath, "--attach", imagePath,
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review attach = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	captured = backend.captured()
+	last = captured[len(captured)-1]
+	if len(last.Context.Attachments) != 1 {
+		t.Fatalf("attachments = %+v", last.Context.Attachments)
+	}
+	if last.Context.Attachments[0].MediaType != "image/png" || last.Context.Attachments[0].Path != imagePath || last.Context.Attachments[0].SizeBytes == 0 {
+		t.Fatalf("attachment = %+v", last.Context.Attachments[0])
+	}
+
+	// Markdown output remains human-readable.
+	mdOpts := opts
+	mdOpts.Stdin = strings.NewReader("")
+	code, stdout, stderr = runCLIWithOptions(t, mdOpts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash")
+	if code != ExitSuccess || !strings.Contains(stdout, "# FreshAyes Review") || !strings.Contains(stdout, "## Limitations") {
+		t.Fatalf("markdown review = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+func TestReviewInvalidCombinationsRejectedBeforeIO(t *testing.T) {
+	opts := isolatedOptions(t)
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	inputPath := filepath.Join(opts.WorkDir, "file.txt")
+	writeCLIFile(t, inputPath, "content\n")
+
+	cases := [][]string{
+		{"review"},
+		{"review", inputPath, "--changes"},
+		{"review", "--publish"},
+		{"review", "--pr", "42", "--publish", "--reviewer", "@alice", "--dry-run"},
+		{"review", "--pr", "42", "--reviewer", "@alice"},
+		{"review", "--pr", "0"},
+		{"review", "--fix", inputPath},
+		{"review", inputPath, "--format", "xml"},
+		{"review", inputPath, "--unknown"},
+		{"review", "--pr", "42", "--publish", "--reviewer", "not-a-handle"},
+		{"review", "--base", "   "},
+		{"review", "--attach"},
+	}
+	for _, args := range cases {
+		code, stdout, stderr := runCLIWithOptions(t, opts, args...)
+		if code != ExitInvalid {
+			t.Errorf("%v exit = %d, want %d (stdout=%q stderr=%q)", args, code, ExitInvalid, stdout, stderr)
+		}
+		if stdout != "" {
+			t.Errorf("%v wrote invalid stdout %q", args, stdout)
+		}
+		if stderr == "" {
+			t.Errorf("%v wrote no diagnostic on stderr", args)
+		}
+	}
+	if backend.callCount() != 0 {
+		t.Fatalf("backend called %d times for invalid combinations", backend.callCount())
+	}
+}
+
+func TestReviewExitCodesDryRunAndDefaultReadOnly(t *testing.T) {
+	opts := isolatedOptions(t)
+	opts.Discovery = allAuthDiscovery(t)
+	inputPath := filepath.Join(opts.WorkDir, "file.txt")
+	writeCLIFile(t, inputPath, "content\n")
+	opts.Stdin = strings.NewReader("")
+
+	blocking := &testBackend{id: "opencode", execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+		return review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Verdict:  review.VerdictChangesRequested,
+			Markdown: "## Review\n\nBlocking issue.\n\nReview verdict: REQUEST_CHANGES\n",
+		}, nil
+	}}
+	opts.Backends = map[string]review.Backend{"commandcode": blocking}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitBlocking {
+		t.Fatalf("blocking review exit = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.Verdict != review.VerdictChangesRequested {
+		t.Fatalf("verdict = %q", result.Verdict)
+	}
+
+	failing := &testBackend{id: "opencode", execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+		return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "fake", fmt.Errorf("malformed response"))
+	}}
+	opts.Backends = map[string]review.Backend{"commandcode": failing}
+	code, _, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitExecution || stderr == "" {
+		t.Fatalf("execution failure = %d stderr=%q", code, stderr)
+	}
+
+	unavailable := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": unavailable}
+	code, _, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--backend", "claude", "--format", "json")
+	if code != ExitUnavailable || stderr == "" {
+		t.Fatalf("unavailable backend = %d stderr=%q", code, stderr)
+	}
+	if unavailable.callCount() != 0 {
+		t.Fatalf("unavailable backend was executed %d times", unavailable.callCount())
+	}
+
+	dry := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": dry}
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--dry-run", "--format", "json")
+	if code != ExitSuccess || dry.callCount() != 0 {
+		t.Fatalf("dry-run = %d calls=%d stderr=%q stdout=%q", code, dry.callCount(), stderr, stdout)
+	}
+	var preview struct {
+		Provider     string `json:"provider"`
+		Backend      string `json:"backend"`
+		Model        string `json:"model"`
+		PromptSHA256 string `json:"prompt_sha256"`
+		DryRun       bool   `json:"dry_run"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &preview); err != nil {
+		t.Fatalf("dry-run stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if !preview.DryRun || preview.Provider != "commandcode" || preview.Backend != "opencode" || preview.PromptSHA256 == "" {
+		t.Fatalf("preview = %+v", preview)
+	}
+	if strings.Contains(stdout, "func Value") || strings.Contains(stdout, "content") {
+		t.Fatalf("dry-run preview leaked material: %s", stdout)
+	}
+}
+
+func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	opts := isolatedOptions(t)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty change\n")
+	writeCLIFile(t, filepath.Join(repo.dir, "untracked.txt"), "new file\n")
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--changes", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --changes = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("changes result = %+v", result)
+	}
+	captured := backend.captured()
+	if len(captured) != 1 {
+		t.Fatalf("changes backend calls = %d", len(captured))
+	}
+	req := captured[0]
+	if req.Context.Git != nil || req.Context.Workspace != "" {
+		t.Fatalf("--changes leaked git/workspace: %+v", req.Context)
+	}
+	if !strings.Contains(joinText(req.Context.Text, "git:diff"), "+dirty change") {
+		t.Fatalf("--changes diff = %+v", req.Context.Text)
+	}
+	if !strings.Contains(joinText(req.Context.Text, "git:changed-files"), "untracked.txt") {
+		t.Fatalf("--changes files = %+v", req.Context.Text)
+	}
+
+	// Stage a change for --staged.
+	gitCLI(t, repo.dir, "add", "f.txt")
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", "--staged", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --staged = %d stderr=%q", code, stderr)
+	}
+	captured = backend.captured()
+	last := captured[len(captured)-1]
+	if last.Context.Git != nil || last.Context.Workspace != "" {
+		t.Fatalf("--staged leaked git/workspace: %+v", last.Context)
+	}
+	if !strings.Contains(joinText(last.Context.Text, "git:diff"), "+dirty change") {
+		t.Fatalf("--staged diff = %+v", last.Context.Text)
+	}
+
+	// Use a clean checkout for --base review.
+	gitCLI(t, repo.dir, "reset", "--hard", "-q")
+	gitCLI(t, repo.dir, "clean", "-fdq")
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", "--base", "main", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --base = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	captured = backend.captured()
+	last = captured[len(captured)-1]
+	if last.Context.Git == nil {
+		t.Fatalf("--base missing Git scope: %+v", last.Context)
+	}
+	if last.Context.Git.BaseSHA != repo.baseOID || last.Context.Git.HeadSHA != repo.headOID {
+		t.Fatalf("--base Git scope = %+v, want base=%s head=%s", last.Context.Git, repo.baseOID, repo.headOID)
+	}
+	if last.Context.Workspace == "" {
+		t.Fatal("--base did not provide an isolated workspace")
+	}
+	if _, err := os.Stat(last.Context.Workspace); !os.IsNotExist(err) {
+		t.Fatalf("--base temporary workspace was not cleaned up: %v", err)
+	}
+	if !strings.Contains(joinText(last.Context.Text, "git:diff"), "+head change") {
+		t.Fatalf("--base diff = %+v", last.Context.Text)
+	}
+}
+
+func joinText(blocks []review.LabeledText, label string) string {
+	for _, block := range blocks {
+		if block.Label == label {
+			return block.Text
+		}
+	}
+	return ""
+}
+
+type prTransportRecord struct {
+	Method string
+	Path   string
+	Body   string
+}
+
+func TestReviewPRTransportPublishAndNonPublishingDefault(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	var mu sync.Mutex
+	var records []prTransportRecord
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		records = append(records, prTransportRecord{Method: r.Method, Path: r.URL.Path, Body: string(body)})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/example/review/pulls/42":
+			pr := map[string]any{
+				"number":   42,
+				"title":    "Synthetic PR",
+				"user":     map[string]any{"login": "octocat"},
+				"html_url": "https://github.com/example/review/pull/42",
+				"draft":    false,
+				"head": map[string]any{
+					"sha": headOIDForTest(t, repo.dir), "ref": "feat/pr",
+					"repo": map[string]any{"full_name": "example/review"},
+				},
+				"base": map[string]any{
+					"sha": repo.baseOID, "ref": "main",
+					"repo": map[string]any{"full_name": "example/review"},
+				},
+				"isCrossRepository": false,
+			}
+			_ = json.NewEncoder(w).Encode(pr)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/reviews"):
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/comments"):
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/comments"):
+			_, _ = w.Write([]byte(`{"id":1001}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reviews"):
+			_, _ = w.Write([]byte(`{"id":2001,"user":{"login":"github-actions[bot]"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		}
+	}))
+	defer server.Close()
+
+	opts := isolatedOptions(t,
+		"FRESHAYES_GITHUB_API_URL="+server.URL,
+		"GITHUB_REPOSITORY=example/review",
+		"GITHUB_TOKEN=test-token-value",
+	)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	// Default: read-only, nonpublishing, single selected backend.
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --pr = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("PR result = %+v", result)
+	}
+	if backend.callCount() != 1 {
+		t.Fatalf("backend calls = %d, want 1", backend.callCount())
+	}
+	req := backend.captured()[0]
+	if req.Context.Git == nil || req.Context.Git.HeadSHA != repo.headOID || req.Context.Git.BaseSHA != repo.baseOID {
+		t.Fatalf("PR Git scope = %+v", req.Context.Git)
+	}
+	if req.Context.Workspace == "" {
+		t.Fatal("PR review did not use an isolated workspace")
+	}
+	if _, err := os.Stat(req.Context.Workspace); !os.IsNotExist(err) {
+		t.Fatalf("PR workspace leaked after review: %v", err)
+	}
+	mu.Lock()
+	before := append([]prTransportRecord(nil), records...)
+	mu.Unlock()
+	postsAfterDefault := 0
+	for _, record := range before {
+		if record.Method != http.MethodGet {
+			postsAfterDefault++
+		}
+	}
+	if postsAfterDefault != 0 {
+		t.Fatalf("default PR review published writes: %+v", before)
+	}
+	if strings.Contains(stdout+stderr, "test-token-value") {
+		t.Fatalf("GitHub token leaked in output: stdout=%q stderr=%q", stdout, stderr)
+	}
+
+	// Explicit publication submits a review and a status comment.
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--publish", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --pr --publish = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("PR publish result = %+v", result)
+	}
+	mu.Lock()
+	allRecords := append([]prTransportRecord(nil), records...)
+	mu.Unlock()
+	sawReviewPost := false
+	sawStatusPost := false
+	for _, record := range allRecords {
+		if record.Method == http.MethodPost && strings.HasSuffix(record.Path, "/pulls/42/reviews") {
+			sawReviewPost = true
+			if !strings.Contains(record.Body, "AI PR Review") && !strings.Contains(record.Body, "## Review") {
+				t.Fatalf("review POST body missing review markdown: %s", record.Body)
+			}
+		}
+		if record.Method == http.MethodPost && strings.HasSuffix(record.Path, "/issues/42/comments") {
+			sawStatusPost = true
+			if !strings.Contains(record.Body, "AI PR Review Completed") {
+				t.Fatalf("status POST body = %s", record.Body)
+			}
+		}
+	}
+	if !sawReviewPost || !sawStatusPost {
+		t.Fatalf("expected review and status POSTs, records = %+v", allRecords)
+	}
+}
+
+func headOIDForTest(t *testing.T, dir string) string {
+	t.Helper()
+	return gitCLI(t, dir, "rev-parse", "HEAD")
+}
+
+func TestReviewPRSkipOnExcludedOnlyChange(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	gitCLI(t, repo.dir, "checkout", "-q", "main")
+	gitCLI(t, repo.dir, "checkout", "-qb", "feat/lock")
+	writeCLIFile(t, filepath.Join(repo.dir, "package-lock.json"), "{\"lockfileVersion\":3}\n")
+	gitCLI(t, repo.dir, "add", "package-lock.json")
+	gitCLI(t, repo.dir, "commit", "-qm", "lockfile only")
+	gitCLI(t, repo.dir, "push", "-q", "-u", "origin", "feat/lock")
+	head := gitCLI(t, repo.dir, "rev-parse", "HEAD")
+
+	var mu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/example/review/pulls/43" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 43, "title": "Lockfile only", "user": map[string]any{"login": "octocat"},
+				"head":              map[string]any{"sha": head, "ref": "feat/lock", "repo": map[string]any{"full_name": "example/review"}},
+				"base":              map[string]any{"sha": repo.baseOID, "ref": "main", "repo": map[string]any{"full_name": "example/review"}},
+				"isCrossRepository": false,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	}))
+	defer server.Close()
+
+	opts := isolatedOptions(t, "FRESHAYES_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "43", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("skipped PR exit = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.Status != review.StatusSkipped || strings.TrimSpace(result.Summary) == "" {
+		t.Fatalf("skipped result = %+v", result)
+	}
+	if backend.callCount() != 0 {
+		t.Fatalf("skipped review executed backend %d times", backend.callCount())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 1 || requests[0] != "GET /repos/example/review/pulls/43" {
+		t.Fatalf("skipped PR made unexpected requests: %v", requests)
+	}
+}
+
+func TestReviewPRGuardedFixUsesSnapshotAndCleansUp(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/example/review/pulls/42" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Synthetic PR", "user": map[string]any{"login": "octocat"},
+				"head":              map[string]any{"sha": repo.headOID, "ref": "feat/pr", "repo": map[string]any{"full_name": "example/review"}},
+				"base":              map[string]any{"sha": repo.baseOID, "ref": "main", "repo": map[string]any{"full_name": "example/review"}},
+				"isCrossRepository": false,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	}))
+	defer server.Close()
+
+	opts := isolatedOptions(t, "FRESHAYES_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--fix", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("guarded fix exit = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("guarded fix result = %+v", result)
+	}
+	if backend.callCount() != 1 {
+		t.Fatalf("guarded fix backend calls = %d", backend.callCount())
+	}
+	request := backend.captured()[0]
+	if request.Context.Workspace == "" {
+		t.Fatal("guarded fix did not receive workspace")
+	}
+	if _, err := os.Stat(request.Context.Workspace); !os.IsNotExist(err) {
+		t.Fatalf("guarded fix workspace was not cleaned up: %v", err)
+	}
+}
