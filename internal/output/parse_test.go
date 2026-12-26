@@ -301,6 +301,17 @@ func TestParseResponseStructuredFindingsRejectMissingLocations(t *testing.T) {
 	if location.Path != "README.md" || location.StartLine != 0 || location.EndLine != 0 {
 		t.Fatalf("location was altered: %+v", location)
 	}
+
+	uppercase := "## Review\n\n```minao-review\n" +
+		`{"verdict":"COMMENT","findings":[{"severity":" HIGH ","location":{"path":"a.go"},"description":"Case-normalized severity."}]}` +
+		"\n```\n\nReview verdict: COMMENT\n"
+	result, err = ParseResponse(uppercase, ParseOptions{})
+	if err != nil {
+		t.Fatalf("uppercase severity rejected: %v", err)
+	}
+	if len(result.Findings) != 1 || result.Findings[0].Severity != review.SeverityHigh {
+		t.Fatalf("findings = %+v", result.Findings)
+	}
 }
 
 func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
