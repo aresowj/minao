@@ -575,9 +575,11 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		}, nil
 	}
 
-	cfg, err := r.loadConfig(ctx, policyRoot, workspaceDir, provider.Settings{
-		ModelOptions: r.envModelOptions(),
-	})
+	explicitSettings, err := r.envSettings(provider.Settings{})
+	if err != nil {
+		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
+	}
+	cfg, err := r.loadConfig(ctx, policyRoot, workspaceDir, explicitSettings)
 	if err != nil {
 		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
 	}
@@ -887,23 +889,48 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		return RunResult{Phase: phase}, wrapClass(err, review.ClassInvalidRequest, "ci."+phase)
 	}
 	// Delayed SHA changes must fail closed before any model work or publication.
+	// A successful Claude auto-fix action is the one expected writer; allow the
+	// PR head to advance only to a pushed commit descended from the prepared
+	// head and checked out as the workspace HEAD.
 	live, err := intake.FetchPullRequest(ctx, client, state.Repository, state.PRNumber)
 	if err != nil {
 		return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci."+phase+".head", err)
 	}
+	actionSucceeded := false
+	if actionMode {
+		outcome := strings.ToLower(strings.TrimSpace(req.ActionOutcome))
+		actionSucceeded = outcome == "" || outcome == "success"
+	}
+	expectedHeadSHA := state.HeadSHA
 	if live.HeadSHA != state.HeadSHA {
-		reason := fmt.Sprintf("PR head moved from %s to %s; review was not run", state.HeadSHA, live.HeadSHA)
-		r.markFailure(ctx, stateDir, &state, publish.StatusFailed, reason, 3)
-		return RunResult{Phase: phase, Status: "failed", Reason: reason},
-			review.WrapError(review.ClassUnavailable, "ci."+phase+".head", fmt.Errorf("%w: %s", ErrHeadMoved, reason))
+		var verifyErr error
+		if actionMode && state.AutoFix && state.FixGrant.AllowFix && actionSucceeded {
+			verifyErr = r.verifyPushedFixHead(ctx, state.Workspace, state.HeadSHA, live.HeadSHA)
+		} else {
+			verifyErr = errors.New("head advanced without an eligible successful auto-fix action")
+		}
+		if verifyErr != nil {
+			reason := fmt.Sprintf("PR head moved from %s to %s; review was not run", state.HeadSHA, live.HeadSHA)
+			r.markFailure(ctx, stateDir, &state, publish.StatusFailed, reason, 3)
+			headErr := fmt.Errorf("%w: %s", ErrHeadMoved, reason)
+			if actionMode && state.AutoFix && actionSucceeded {
+				headErr = fmt.Errorf("%w (auto-fix head check: %v)", headErr, verifyErr)
+			}
+			return RunResult{Phase: phase, Status: "failed", Reason: reason},
+				review.WrapError(review.ClassUnavailable, "ci."+phase+".head", headErr)
+		}
+		expectedHeadSHA = live.HeadSHA
 	}
 
-	cfg, err := r.loadConfig(ctx, state.PolicyRoot, state.Workspace, provider.Settings{
-		Provider:     state.Provider,
-		Model:        state.Model,
-		Effort:       state.Effort,
-		ModelOptions: r.envModelOptions(),
+	explicitSettings, err := r.envSettings(provider.Settings{
+		Provider: state.Provider,
+		Model:    state.Model,
+		Effort:   state.Effort,
 	})
+	if err != nil {
+		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".config", err)
+	}
+	cfg, err := r.loadConfig(ctx, state.PolicyRoot, state.Workspace, explicitSettings)
 	if err != nil {
 		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".config", err)
 	}
@@ -932,7 +959,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	// Validate any action-mode fix checkout target before running.
 	if actionMode && state.AutoFix {
 		head, headErr := r.gitOutput(ctx, state.Workspace, nil, "rev-parse", "HEAD")
-		if headErr != nil || !strings.EqualFold(head, state.HeadSHA) {
+		if headErr != nil || !strings.EqualFold(head, expectedHeadSHA) {
 			return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci.resume.fix",
 				errors.New("auto-fix workspace is not at the vetted PR head"))
 		}
@@ -984,7 +1011,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		Client:          client,
 		Repository:      state.Repository,
 		PRNumber:        state.PRNumber,
-		ExpectedHeadSHA: state.HeadSHA,
+		ExpectedHeadSHA: expectedHeadSHA,
 		Metadata:        meta,
 		StatusHandle:    handle,
 		Reviewers:       append([]string(nil), state.Reviewers...),
@@ -1016,7 +1043,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			return RunResult{Phase: phase}, bridgeErr
 		}
 		engineOpts.Action = bridge
-		engineOpts.Worktree = actionWorktreeChecker{primary: snapshot.Dir(), extra: state.Workspace}
+		engineOpts.Worktree = actionWorktreeChecker{primary: snapshot.Dir(), extra: state.Workspace, extraHeadOID: expectedHeadSHA}
 	}
 	eng, err := engine.New(engineOpts)
 	if err != nil {
@@ -1522,16 +1549,17 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 }
 
 type actionWorktreeChecker struct {
-	primary string
-	extra   string
+	primary      string
+	extra        string
+	extraHeadOID string
 }
 
 func (c actionWorktreeChecker) CheckWorktree(ctx context.Context, dir, expectedHeadOID string) (engine.WorktreeState, error) {
-	check := func(root string) (engine.WorktreeState, error) {
+	check := func(root, expected string) (engine.WorktreeState, error) {
 		if strings.TrimSpace(root) == "" {
 			return engine.WorktreeState{Clean: true}, nil
 		}
-		changes, err := workspace.DetectChanges(ctx, root, expectedHeadOID)
+		changes, err := workspace.DetectChanges(ctx, root, expected)
 		if err != nil {
 			return engine.WorktreeState{}, err
 		}
@@ -1553,11 +1581,15 @@ func (c actionWorktreeChecker) CheckWorktree(ctx context.Context, dir, expectedH
 		}
 		return state, nil
 	}
-	state, err := check(c.primary)
+	state, err := check(c.primary, expectedHeadOID)
 	if err != nil || !state.Clean {
 		return state, err
 	}
-	extraState, err := check(c.extra)
+	extraExpected := expectedHeadOID
+	if strings.TrimSpace(c.extraHeadOID) != "" {
+		extraExpected = c.extraHeadOID
+	}
+	extraState, err := check(c.extra, extraExpected)
 	if err != nil {
 		return engine.WorktreeState{}, err
 	}
@@ -2049,16 +2081,42 @@ func (r *Runner) intEnv(name string, fallback int) int {
 	return value
 }
 
-func (r *Runner) envModelOptions() provider.ModelOptions {
-	raw := firstNonEmpty(r.env("FRESHAYES_MODEL_OPTIONS"), r.env("PR_REVIEW_MODEL_OPTIONS"))
-	if strings.TrimSpace(raw) == "" {
-		return nil
+func (r *Runner) envSettings(base provider.Settings) (provider.Settings, error) {
+	if len(base.ModelOptions) == 0 {
+		raw := firstNonEmpty(r.env("FRESHAYES_MODEL_OPTIONS"), r.env("PR_REVIEW_MODEL_OPTIONS"))
+		if strings.TrimSpace(raw) != "" {
+			options, err := provider.ParseModelOptions(raw)
+			if err != nil {
+				return provider.Settings{}, err
+			}
+			base.ModelOptions = options
+		}
 	}
-	options, err := provider.ParseModelOptions(raw)
+	if strings.TrimSpace(base.Provider) == "" && strings.TrimSpace(base.Model) == "" {
+		base.Provider = strings.TrimSpace(firstNonEmpty(r.env("FRESHAYES_PROVIDER"), r.env("PR_REVIEW_PROVIDER")))
+		base.Model = strings.TrimSpace(firstNonEmpty(r.env("FRESHAYES_MODEL"), r.env("PR_REVIEW_MODEL")))
+	}
+	if strings.TrimSpace(base.Effort) == "" {
+		base.Effort = strings.TrimSpace(r.env("FRESHAYES_EFFORT"))
+	}
+	return base, nil
+}
+
+func (r *Runner) verifyPushedFixHead(ctx context.Context, workspaceDir, baseSHA, newSHA string) error {
+	if err := validateCommitSHA(newSHA); err != nil {
+		return fmt.Errorf("invalid pushed PR head: %v", err)
+	}
+	head, err := r.gitOutput(ctx, workspaceDir, nil, "rev-parse", "HEAD")
 	if err != nil {
-		return nil
+		return fmt.Errorf("read workspace HEAD: %v", err)
 	}
-	return options
+	if !strings.EqualFold(head, newSHA) {
+		return fmt.Errorf("workspace HEAD %s does not match PR head %s", head, newSHA)
+	}
+	if _, err := r.gitOutput(ctx, workspaceDir, nil, "merge-base", "--is-ancestor", baseSHA, newSHA); err != nil {
+		return fmt.Errorf("PR head %s is not descended from prepared head %s", newSHA, baseSHA)
+	}
+	return nil
 }
 
 func (r *Runner) nowString() string {

@@ -487,4 +487,32 @@ func TestReferenceWorkflowPreservesWContractAndTrustedComposite(t *testing.T) {
 	if strings.Contains(yml, "--reviewer") {
 		t.Error("workflow must not expose a direct --reviewer flag; human requests come from dispatch inputs only")
 	}
+	wifEnv := []string{
+		"ANTHROPIC_FEDERATION_RULE_ID:",
+		"ANTHROPIC_ORGANIZATION_ID:",
+		"ANTHROPIC_SERVICE_ACCOUNT_ID:",
+		"ANTHROPIC_WORKSPACE_ID:",
+	}
+	for _, step := range []struct {
+		marker string
+		label  string
+	}{
+		{"id: claude_resume", "claude_resume"},
+		{"name: Run isolated PR review (includes preflight connectivity check)", "local execute"},
+	} {
+		start := strings.Index(yml, step.marker)
+		if start < 0 {
+			t.Fatalf("reference workflow missing %s step", step.label)
+		}
+		end := strings.Index(yml[start:], "\n      - name:")
+		if end < 0 {
+			end = len(yml) - start
+		}
+		block := yml[start : start+end]
+		for _, env := range wifEnv {
+			if !strings.Contains(block, env) {
+				t.Errorf("%s step missing WIF env %q", step.label, env)
+			}
+		}
+	}
 }

@@ -1017,6 +1017,231 @@ func TestActionAutoFixNeutralizesConfigAndRestoresHooks(t *testing.T) {
 	}
 }
 
+func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{
+		"provider": "anthropic",
+		"auto_fix": "true",
+	})
+	prepared, err := h.prepare("workflow_dispatch", eventPath)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if prepared.AuthMode != AuthModeOAuth || !prepared.AutoFix {
+		t.Fatalf("prepared = %+v", prepared)
+	}
+	// Simulate the Claude action committing and pushing its guarded fix.
+	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "auto fix\n")
+	ciGit(t, repo.dir, "add", "fix.txt")
+	ciGit(t, repo.dir, "commit", "-qm", "auto fix")
+	fixedHead := ciGit(t, repo.dir, "rev-parse", "HEAD")
+	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
+	h.hub.setHead(fixedHead)
+
+	execFile := filepath.Join(t.TempDir(), "execution.json")
+	writeCIFile(t, execFile, "success")
+	req := h.runRequest()
+	req.ExecutionFile = execFile
+	req.ActionOutcome = "success"
+	result, err := h.runner.Resume(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Resume after pushed auto-fix: %v", err)
+	}
+	if result.Status != string(review.StatusCompleted) || !result.Published {
+		t.Fatalf("resume result = %+v", result)
+	}
+	posts := h.hub.reviewPosts()
+	if len(posts) != 1 || !strings.Contains(posts[0].Body, "REQUEST_CHANGES") {
+		t.Fatalf("review posts = %+v", posts)
+	}
+	patches := h.hub.commentPatches()
+	if len(patches) == 0 || !strings.Contains(patches[len(patches)-1].Body, "ai-review-sha: "+fixedHead) {
+		t.Fatalf("status patches = %+v, want stamp for pushed fix %s", patches, fixedHead)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "success",
+	}); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+}
+
+func TestActionResumeHeadAdvanceRequiresSuccessfulAutoFix(t *testing.T) {
+	t.Run("non-fix action run rejects moved head", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+		prepared, err := h.prepare("workflow_dispatch", eventPath)
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if prepared.AutoFix {
+			t.Fatalf("prepared auto-fix unexpectedly: %+v", prepared)
+		}
+		writeCIFile(t, filepath.Join(h.repo.dir, "moved.txt"), "moved\n")
+		ciGit(t, h.repo.dir, "add", "moved.txt")
+		ciGit(t, h.repo.dir, "commit", "-qm", "moved")
+		movedHead := ciGit(t, h.repo.dir, "rev-parse", "HEAD")
+		h.hub.setHead(movedHead)
+		execFile := filepath.Join(t.TempDir(), "execution.json")
+		writeCIFile(t, execFile, "success")
+		req := h.runRequest()
+		req.ExecutionFile = execFile
+		req.ActionOutcome = "success"
+		if _, err := h.runner.Resume(context.Background(), req); !errors.Is(err, ErrHeadMoved) {
+			t.Fatalf("Resume moved head error = %v, want ErrHeadMoved", err)
+		}
+		if len(h.hub.reviewPosts()) != 0 {
+			t.Fatalf("review submitted after unexpected head move: %+v", h.hub.reviewPosts())
+		}
+	})
+
+	t.Run("failed action cannot advance head", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		eventPath := h.dispatchEvent(map[string]any{
+			"provider": "anthropic",
+			"auto_fix": "true",
+		})
+		prepared, err := h.prepare("workflow_dispatch", eventPath)
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if !prepared.AutoFix {
+			t.Fatalf("prepared = %+v, want auto-fix", prepared)
+		}
+		writeCIFile(t, filepath.Join(h.repo.dir, "fix.txt"), "auto fix\n")
+		ciGit(t, h.repo.dir, "add", "fix.txt")
+		ciGit(t, h.repo.dir, "commit", "-qm", "auto fix")
+		fixedHead := ciGit(t, h.repo.dir, "rev-parse", "HEAD")
+		ciGit(t, h.repo.dir, "push", "-q", "origin", "feat/pr")
+		h.hub.setHead(fixedHead)
+		execFile := filepath.Join(t.TempDir(), "execution.json")
+		writeCIFile(t, execFile, "quota")
+		req := h.runRequest()
+		req.ExecutionFile = execFile
+		req.ActionOutcome = "failure"
+		if _, err := h.runner.Resume(context.Background(), req); !errors.Is(err, ErrHeadMoved) {
+			t.Fatalf("Resume failed action moved head error = %v, want ErrHeadMoved", err)
+		}
+		if len(h.hub.reviewPosts()) != 0 {
+			t.Fatalf("review submitted after failed action head move: %+v", h.hub.reviewPosts())
+		}
+	})
+
+	t.Run("auto-fix head must descend from prepared head", func(t *testing.T) {
+		repo := newCIRepo(t, false)
+		h := newCIHarnessWithRepo(t, repo)
+		eventPath := h.dispatchEvent(map[string]any{
+			"provider": "anthropic",
+			"auto_fix": "true",
+		})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		ciGit(t, repo.dir, "checkout", "--detach", repo.baseOID)
+		writeCIFile(t, filepath.Join(repo.dir, "unrelated.txt"), "unrelated\n")
+		ciGit(t, repo.dir, "add", "unrelated.txt")
+		ciGit(t, repo.dir, "commit", "-qm", "unrelated branch from base")
+		unrelatedHead := ciGit(t, repo.dir, "rev-parse", "HEAD")
+		h.hub.setHead(unrelatedHead)
+		execFile := filepath.Join(t.TempDir(), "execution.json")
+		writeCIFile(t, execFile, "success")
+		req := h.runRequest()
+		req.ExecutionFile = execFile
+		req.ActionOutcome = "success"
+		if _, err := h.runner.Resume(context.Background(), req); !errors.Is(err, ErrHeadMoved) {
+			t.Fatalf("Resume non-descendant head error = %v, want ErrHeadMoved", err)
+		}
+		if len(h.hub.reviewPosts()) != 0 {
+			t.Fatalf("review submitted for non-descendant head: %+v", h.hub.reviewPosts())
+		}
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: repo.dir,
+			JobStatus: "failure",
+		}); err != nil {
+			t.Fatalf("Finalize: %v", err)
+		}
+	})
+}
+
+func TestPrepareLoadsEnvProviderModelEffortAndOptions(t *testing.T) {
+	h := newCIHarness(t, false)
+	h.runner.opts.Environ = append(h.runner.opts.Environ,
+		"PR_REVIEW_PROVIDER=deepseek",
+		"PR_REVIEW_MODEL=deepseek/deepseek-chat",
+		"FRESHAYES_EFFORT=high",
+		`PR_REVIEW_MODEL_OPTIONS={"deepseek/deepseek-chat":{"deepseek":{"body":{"temperature":0.2}}}}`,
+	)
+	eventPath := h.dispatchEvent(map[string]any{})
+	prepared, err := h.prepare("workflow_dispatch", eventPath)
+	if err != nil {
+		t.Fatalf("Prepare with env provider settings: %v", err)
+	}
+	if prepared.Provider != "deepseek" || prepared.Model != "deepseek/deepseek-chat" || prepared.Effort != "high" {
+		t.Fatalf("prepared env settings = %+v", prepared)
+	}
+	state, err := LoadState(StateFilePath(h.stateDir))
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if state.EffortOverride != "high" {
+		t.Fatalf("state effort override = %q, want high", state.EffortOverride)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: h.repo.dir,
+		JobStatus: "success",
+	}); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+}
+
+func TestMalformedModelOptionsFailsClosed(t *testing.T) {
+	t.Run("prepare", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		h.runner.opts.Environ = append(h.runner.opts.Environ, "PR_REVIEW_MODEL_OPTIONS=not-json")
+		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
+		_, err := h.prepare("workflow_dispatch", eventPath)
+		if err == nil {
+			t.Fatal("Prepare accepted malformed PR_REVIEW_MODEL_OPTIONS")
+		}
+		if review.ErrorClassOf(err) != review.ClassInvalidRequest {
+			t.Fatalf("Prepare malformed options error class = %v, want invalid request: %v", review.ErrorClassOf(err), err)
+		}
+		if len(h.hub.commentPosts()) != 0 {
+			t.Fatalf("malformed options created a status comment: %+v", h.hub.commentPosts())
+		}
+	})
+
+	t.Run("execute", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		h.runner.opts.Environ = append(h.runner.opts.Environ, "PR_REVIEW_MODEL_OPTIONS=not-json")
+		_, err := h.runner.Execute(context.Background(), h.runRequest())
+		if err == nil {
+			t.Fatal("Execute accepted malformed PR_REVIEW_MODEL_OPTIONS")
+		}
+		if review.ErrorClassOf(err) != review.ClassInvalidRequest {
+			t.Fatalf("Execute malformed options error class = %v, want invalid request: %v", review.ErrorClassOf(err), err)
+		}
+		if h.backend.callCount() != 0 {
+			t.Fatalf("backend executed with malformed options")
+		}
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: h.repo.dir,
+			JobStatus: "failure",
+		}); err != nil {
+			t.Fatalf("Finalize: %v", err)
+		}
+	})
+}
+
 func TestDelayedSHAChangeDuringPublishIsRejected(t *testing.T) {
 	h := newCIHarness(t, false)
 	eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
