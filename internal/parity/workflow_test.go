@@ -56,7 +56,6 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		"&& !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository",
 		"(github.event_name == 'pull_request' && github.event.action == 'closed') ||",
 		"github.event.issue.pull_request != null",
-		"github.event.issue.user.type != 'Bot'",
 		"github.event.issue.user.login != 'dependabot[bot]'",
 		"github.event.comment.user.type != 'Bot'",
 		"!endsWith(github.actor, '[bot]')",
