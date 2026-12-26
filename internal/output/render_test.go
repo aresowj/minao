@@ -170,6 +170,8 @@ func TestRenderMarkdownEmptyResultSections(t *testing.T) {
 func TestRenderRedactsPrivateDetails(t *testing.T) {
 	secret := "sk-abcdefgh1234567890"
 	bearer := "Bearer tok_abcdef123456"
+	basicCredential := "dXNlcjpwYXNzd29yZA=="
+	tokenCredential := "tok_secretCredential987"
 	password := "password=hunter2222"
 	privateKey := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
 	privateName := "internal-secret-project"
@@ -181,9 +183,12 @@ func TestRenderRedactsPrivateDetails(t *testing.T) {
 	result.Summary = "Found " + secret + " and " + privateName + "."
 	result.Findings[0].Description = "Token " + bearer + " leaked."
 	result.Findings[0].Recommendation = "Remove " + password + " and key:\n" + privateKey
-	result.Limitations = []string{"Could not inspect " + password}
-	result.Attempts[0].Reason = "used " + secret
-	result.Markdown = "# Review\n\n" + bearer + "\n" + privateKey + "\nReview verdict: REQUEST_CHANGES\n"
+	result.Limitations = []string{"Could not inspect " + password + " or Authorization: Basic " + basicCredential}
+	result.Attempts[0].Reason = "used " + secret + " and Authorization: Token " + tokenCredential
+	result.Markdown = "# Review\n\n" + bearer + "\n" + privateKey +
+		"\nProxy-Authorization: Basic " + basicCredential +
+		"\nAuthorization: Token " + tokenCredential +
+		"\nReview verdict: REQUEST_CHANGES\n"
 
 	opts := RenderOptions{Redactor: custom}
 	jsonOut, err := RenderJSON(result, opts)
@@ -195,7 +200,7 @@ func TestRenderRedactsPrivateDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, rendered := range []string{string(jsonOut), mdOut} {
-		for _, leaked := range []string{secret, "tok_abcdef123456", "hunter2222", "MIIEowIBAAKCAQEA", privateName} {
+		for _, leaked := range []string{secret, "tok_abcdef123456", basicCredential, tokenCredential, "hunter2222", "MIIEowIBAAKCAQEA", privateName} {
 			if strings.Contains(rendered, leaked) {
 				t.Errorf("rendered output leaked %q:\n%s", leaked, rendered)
 			}

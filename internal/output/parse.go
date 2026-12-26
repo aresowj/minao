@@ -296,6 +296,7 @@ func extractStructuredBlock(text string) (string, bool, error) {
 	otherChar := byte(0)
 	otherLen := 0
 	inTarget := false
+	targetChar := byte(0)
 	targetLen := 0
 	targetStart := 0
 	var targetLines []string
@@ -303,7 +304,7 @@ func extractStructuredBlock(text string) (string, bool, error) {
 	for idx, raw := range lines {
 		line := strings.TrimSuffix(raw, "\r")
 		if inTarget {
-			if isFenceClose(line, '`', targetLen) {
+			if isFenceClose(line, targetChar, targetLen) {
 				blocks = append(blocks, strings.Join(targetLines, "\n"))
 				inTarget = false
 				targetLines = nil
@@ -324,6 +325,7 @@ func extractStructuredBlock(text string) (string, bool, error) {
 		}
 		if strings.EqualFold(strings.TrimSpace(info), "freshayes-review") {
 			inTarget = true
+			targetChar = fenceChar
 			targetLen = fenceLen
 			targetStart = idx + 1
 			targetLines = nil

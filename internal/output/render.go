@@ -215,6 +215,7 @@ func redactText(value string, custom Redactor) string {
 	value = privateKeyPattern.ReplaceAllString(value, "[REDACTED PRIVATE KEY]")
 	value = bearerPattern.ReplaceAllString(value, "${1}[REDACTED]")
 	value = tokenPattern.ReplaceAllString(value, "[REDACTED]")
+	value = authHeaderPattern.ReplaceAllString(value, "${1}[REDACTED]")
 	value = keyValuePattern.ReplaceAllString(value, "${1}[REDACTED]")
 	return value
 }
@@ -222,6 +223,7 @@ func redactText(value string, custom Redactor) string {
 var (
 	privateKeyPattern = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 	bearerPattern     = regexp.MustCompile(`(?i)(Bearer[ \t]+)[A-Za-z0-9._~+/=-]{4,}`)
+	authHeaderPattern = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization[ \t]*[:=][ \t]*["']?)(?:[A-Za-z][A-Za-z0-9._-]*[ \t]+)?\S+`)
 	tokenPattern      = regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|AIza[A-Za-z0-9_-]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}`)
 	keyValuePattern   = regexp.MustCompile(`(?i)\b((?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|token|password|passwd|secret|authorization)[ \t]*[:=][ \t]*["']?)([A-Za-z0-9._~+/=-]{4,})`)
 )

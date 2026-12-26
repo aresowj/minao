@@ -325,6 +325,32 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 		t.Errorf("verdict = %q", result.Verdict)
 	}
 
+	t.Run("tilde fence", func(t *testing.T) {
+		input := "Review verdict: COMMENT\n~~~freshayes-review\n" +
+			`{"summary":"Tilde summary","findings":[{"severity":"low","location":{"path":"doc.md"},"description":"Tilde finding."}]}` +
+			"\n~~~\n"
+		got, err := ParseResponse(input, ParseOptions{})
+		if err != nil {
+			t.Fatalf("ParseResponse returned error: %v", err)
+		}
+		if got.Summary != "Tilde summary" || len(got.Findings) != 1 {
+			t.Fatalf("unexpected result: %+v", got)
+		}
+		if got.Markdown != input {
+			t.Error("original Markdown must be retained")
+		}
+	})
+
+	t.Run("backtick fence does not close tilde block", func(t *testing.T) {
+		input := "Review verdict: COMMENT\n~~~freshayes-review\n" +
+			`{"summary":"Must stay inside"}` +
+			"\n```\n~~~\n"
+		_, err := ParseResponse(input, ParseOptions{})
+		if !errors.Is(err, ErrMalformedResponse) {
+			t.Fatalf("error = %v, want ErrMalformedResponse (backtick fence prematurely closed tilde block)", err)
+		}
+	})
+
 	malformed := []string{
 		"Review verdict: COMMENT\n```freshayes-review\n{bad json}\n```\n",
 		"Review verdict: COMMENT\n```freshayes-review\n{\"findings\":[{\"severity\":\"high\",\"description\":\"no path\"}]}\n```\n",
