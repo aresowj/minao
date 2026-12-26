@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ import (
 
 type fakeCapture struct {
 	Kind           string            `json:"kind"`
+	Stdin          string            `json:"stdin"`
 	Args           []string          `json:"args"`
 	Exe            string            `json:"exe"`
 	Cwd            string            `json:"cwd"`
@@ -165,6 +167,12 @@ func runFakeOpenCode() int {
 		return 0
 	}
 	capture := captureInvocation("run")
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	capture.Stdin = string(input)
 	capture.SessionID = argAfter(args, "--session")
 	appendCapture(capture)
 
@@ -548,7 +556,10 @@ func TestExecuteSuccessStagesIsolatedEnvironmentAttachmentsAndConfig(t *testing.
 	if len(filePaths) != 2 || filePaths[0] != imageA || filePaths[1] != imageB {
 		t.Fatalf("--file transport = %v, want [%s %s]", filePaths, imageA, imageB)
 	}
-	prompt := run.Args[len(run.Args)-1]
+	prompt := run.Stdin
+	if strings.Contains(strings.Join(run.Args, " "), request.Instructions) {
+		t.Fatal("review instructions exposed in command arguments")
+	}
 	for _, expected := range []string{"Review carefully and report findings.", "+ added line", "one source skipped", "a.png", "b.jpg", gitBase, "FRESHAYES_UNTRUSTED_MATERIAL"} {
 		if !strings.Contains(prompt, expected) {
 			t.Errorf("prompt missing %q: %s", expected, prompt)
@@ -669,6 +680,38 @@ func TestExecuteRejectsUnsupportedAndInvalidAttachments(t *testing.T) {
 	}
 	if captures := readCaptures(t, capturePath); len(captures) != 0 {
 		t.Fatalf("harness ran despite invalid attachments: %#v", captures)
+	}
+}
+
+func TestExecuteLargePromptViaStdin(t *testing.T) {
+	capturePath := filepath.Join(t.TempDir(), "captures.jsonl")
+	binary := stageTestExecutable(t, filepath.Join(t.TempDir(), "bin"), "opencode")
+	backend, err := New(Config{
+		Binary:      binary,
+		Source:      testSource(),
+		Credentials: helperCredentials(capturePath, "FAKE_BEHAVIOR", "ok"),
+		TempParent:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	request := testRequest("")
+	request.Context.Text[0].Text = strings.Repeat("+ added line\n", 16000)
+	want, err := composePrompt(request, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backend.Execute(context.Background(), request, nil); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	captures := readCaptures(t, capturePath)
+	runs := capturesByKind(captures, "run")
+	if len(runs) != 1 || runs[0].Stdin != want {
+		t.Fatal("expected the complete prompt on stdin in a single run")
+	}
+	sessions := capturesByKind(captures, "session")
+	if len(sessions) != 1 || sessions[0].SessionID != argAfter(runs[0].Args, "--session") {
+		t.Fatal("expected cleanup of the review session")
 	}
 }
 

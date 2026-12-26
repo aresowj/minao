@@ -499,16 +499,19 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 	sessionID := NewSessionID(SessionPrefix)
 	defer b.deleteSession(env, binary, workDir, sessionID)
 
-	args := buildReviewArgs(b.cfg.ReviewTitle, cliModel(request.Model), sessionID, attachments, prompt)
+	args := buildReviewArgs(b.cfg.ReviewTitle, cliModel(request.Model), sessionID, attachments)
 	childEnv := setEnvValue(env.Env(), "OPENCODE_CONFIG_CONTENT", configContent)
 	timeout := b.timeoutFor(request.TimeoutSeconds)
 	review.NotifyObserver(observer, review.Progress{Stage: "opencode.run", Message: "running OpenCode review", Backend: b.id, Model: request.Model.String()})
 
 	result, runErr := b.runner.Run(ctx, runtime.Command{
-		Path:           binary,
-		Args:           args,
-		Dir:            workDir,
-		Env:            childEnv,
+		Path: binary,
+		Args: args,
+		Dir:  workDir,
+		Env:  childEnv,
+		// OpenCode reads piped input to EOF. Keep review content out of
+		// process listings and avoid platform command-line length limits.
+		Stdin:          strings.NewReader(prompt),
 		Timeout:        timeout,
 		MaxStdoutBytes: runtime.DefaultMaxOutputBytes,
 		MaxStderrBytes: runtime.DefaultMaxOutputBytes,
@@ -635,7 +638,7 @@ func resolveAttachments(request review.ExecutionRequest, maxBytes int64, maxCoun
 	return out, nil
 }
 
-func buildReviewArgs(title, model, sessionID string, attachments []resolvedAttachment, prompt string) []string {
+func buildReviewArgs(title, model, sessionID string, attachments []resolvedAttachment) []string {
 	args := []string{
 		"run",
 		"--standalone",
@@ -648,7 +651,7 @@ func buildReviewArgs(title, model, sessionID string, attachments []resolvedAttac
 	for _, attachment := range attachments {
 		args = append(args, "--file", attachment.path)
 	}
-	return append(args, prompt)
+	return args
 }
 
 func composePrompt(request review.ExecutionRequest, attachments []resolvedAttachment, extraLimitations []string) (string, error) {
