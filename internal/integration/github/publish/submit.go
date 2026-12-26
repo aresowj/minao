@@ -61,6 +61,9 @@ type SubmitRequest struct {
 	Body       string      `json:"body"`
 	Event      ReviewEvent `json:"event"`
 	MaxBytes   int         `json:"max_bytes,omitempty"`
+	// Redactor masks caller-known private details before posting. Built-in
+	// credential masking always runs.
+	Redactor Redactor `json:"-"`
 }
 
 // SubmitOutcome describes what GitHub accepted for a submission.
@@ -164,7 +167,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		return outcome, publishError("verify PR head", fmt.Errorf("%w: expected %s, PR now has %s", ErrHeadMoved, req.HeadSHA, pr.HeadSHA))
 	}
 
-	body, truncated := truncateBody(req.Body, maxBytes, TruncatedReviewNotice)
+	body, truncated := truncateBody(redactText(req.Body, req.Redactor), maxBytes, TruncatedReviewNotice)
 	outcome.Truncated = truncated
 	path := fmt.Sprintf("%s/pulls/%d/reviews", prefix, req.PRNumber)
 
@@ -200,7 +203,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 			outcome.ReviewID, outcome.Author = parseReviewResponse(fallbackResp.Body)
 			return outcome, nil
 		}
-		if event != EventComment && isAmbiguousError(err) {
+		if isAmbiguousError(err) {
 			err = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, err)
 		}
 		return outcome, publishError("submit review", err)
@@ -308,6 +311,10 @@ type PublisherOptions struct {
 	Reviewers []string
 	Trigger   string
 	Actor     string
+	// Redactor masks caller-known private details before posting review bodies
+	// and status comments and in recorded Failure.Message values. Built-in
+	// credential masking always runs.
+	Redactor Redactor
 }
 
 // PublishOutcome separates the AI review result from optional human reviewer
@@ -340,6 +347,7 @@ type Publisher struct {
 	trigger         string
 	actor           string
 	requester       *ReviewerRequester
+	redactor        Redactor
 }
 
 // NewPublisher validates core publication options.
@@ -370,6 +378,7 @@ func NewPublisher(opts PublisherOptions) (*Publisher, error) {
 		Handle:     opts.StatusHandle,
 		Metadata:   opts.Metadata,
 		MaxBytes:   opts.MaxStatusBytes,
+		Redactor:   opts.Redactor,
 	})
 	if err != nil {
 		return nil, err
@@ -379,6 +388,7 @@ func NewPublisher(opts PublisherOptions) (*Publisher, error) {
 		Repository: opts.Repository,
 		PRNumber:   opts.PRNumber,
 		Actor:      opts.Actor,
+		Redactor:   opts.Redactor,
 	})
 	if err != nil {
 		return nil, err
@@ -395,6 +405,7 @@ func NewPublisher(opts PublisherOptions) (*Publisher, error) {
 		trigger:         opts.Trigger,
 		actor:           opts.Actor,
 		requester:       requester,
+		redactor:        opts.Redactor,
 	}, nil
 }
 
@@ -532,6 +543,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		Body:       markdown,
 		Event:      event,
 		MaxBytes:   p.maxReviewBytes,
+		Redactor:   p.redactor,
 	})
 	if submitted.RequestedEvent == "" {
 		submitted.RequestedEvent = event
@@ -562,7 +574,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		outcome.StatusUpdated = statusErr == nil
 		var failures []Failure
 		if statusErr != nil {
-			failures = append(failures, newFailure("status", "finalize submit failure", statusErr))
+			failures = append(failures, newFailureWithRedactor(p.redactor, "status", "finalize submit failure", statusErr))
 		}
 		return outcome, newPartialError(StageReview, err, failures...)
 	}
@@ -586,9 +598,9 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		DismissalFailed: outcome.DismissalFailed,
 	}, p.expectedHeadSHA)
 	if statusErr != nil {
-		failures := []Failure{newFailure("status", "finalize completed status", statusErr)}
+		failures := []Failure{newFailureWithRedactor(p.redactor, "status", "finalize completed status", statusErr)}
 		if dismissalErr != nil {
-			failures = append(failures, newFailure("reviews", "dismiss superseded", dismissalErr))
+			failures = append(failures, newFailureWithRedactor(p.redactor, "reviews", "dismiss superseded", dismissalErr))
 		}
 		return outcome, newPartialError(StageStatus, statusErr, failures...)
 	}
@@ -598,7 +610,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 	var primary error
 	if dismissalErr != nil {
 		primary = dismissalErr
-		failures = append(failures, newFailure("reviews", "dismiss superseded", dismissalErr))
+		failures = append(failures, newFailureWithRedactor(p.redactor, "reviews", "dismiss superseded", dismissalErr))
 	}
 	if len(p.reviewers) > 0 {
 		human, herr := p.requester.Request(ctx, ReviewerRequest{
@@ -614,7 +626,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		if herr != nil {
 			failures = append(failures, human.Failures...)
 			if len(human.Failures) == 0 {
-				failures = append(failures, newFailure("human_reviewers", "request human reviewers", herr))
+				failures = append(failures, newFailureWithRedactor(p.redactor, "human_reviewers", "request human reviewers", herr))
 			}
 			if primary == nil {
 				primary = herr

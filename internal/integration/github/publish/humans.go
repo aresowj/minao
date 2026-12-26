@@ -135,6 +135,8 @@ type ReviewerRequesterOptions struct {
 	Repository string
 	PRNumber   int
 	Actor      string
+	// Redactor masks caller-known private details in recorded failures.
+	Redactor Redactor
 }
 
 // ReviewerRequester validates and requests explicit human reviewers. It never
@@ -144,6 +146,7 @@ type ReviewerRequester struct {
 	repository string
 	prNumber   int
 	actor      string
+	redactor   Redactor
 }
 
 // NewReviewerRequester constructs a reviewer requester.
@@ -156,6 +159,7 @@ func NewReviewerRequester(opts ReviewerRequesterOptions) (*ReviewerRequester, er
 		repository: strings.TrimSpace(opts.Repository),
 		prNumber:   opts.PRNumber,
 		actor:      strings.TrimSpace(opts.Actor),
+		redactor:   opts.Redactor,
 	}, nil
 }
 
@@ -268,7 +272,7 @@ func (r *ReviewerRequester) Request(ctx context.Context, req ReviewerRequest) (R
 			if (author != "" && strings.EqualFold(login, author)) ||
 				(actor != "" && strings.EqualFold(login, actor)) {
 				outcome.Failures = append(outcome.Failures,
-					newFailure(spec.Raw, "validate reviewer", fmt.Errorf("%w: %s", ErrSelfReview, spec.Raw)))
+					newFailureWithRedactor(r.redactor, spec.Raw, "validate reviewer", fmt.Errorf("%w: %s", ErrSelfReview, spec.Raw)))
 				continue
 			}
 			if existingReviewers[key] {
@@ -322,11 +326,11 @@ func (r *ReviewerRequester) Request(ctx context.Context, req ReviewerRequest) (R
 			wrapped := fmt.Errorf("%w: %w", ErrRequestReviewers, publishError("request human reviewers", err))
 			for _, login := range outcome.PlannedReviewers {
 				outcome.Failures = append(outcome.Failures,
-					newFailure(rawByUser[strings.ToLower(login)], "request review", wrapped))
+					newFailureWithRedactor(r.redactor, rawByUser[strings.ToLower(login)], "request review", wrapped))
 			}
 			for _, team := range outcome.PlannedTeams {
 				outcome.Failures = append(outcome.Failures,
-					newFailure(rawByTeam[strings.ToLower(team)], "request team review", wrapped))
+					newFailureWithRedactor(r.redactor, rawByTeam[strings.ToLower(team)], "request team review", wrapped))
 			}
 		} else {
 			outcome.Published = true

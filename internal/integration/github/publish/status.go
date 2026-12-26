@@ -63,9 +63,13 @@ type Failure struct {
 }
 
 func newFailure(target, op string, err error) Failure {
+	return newFailureWithRedactor(nil, target, op, err)
+}
+
+func newFailureWithRedactor(redactor Redactor, target, op string, err error) Failure {
 	msg := ""
 	if err != nil {
-		msg = err.Error()
+		msg = redactText(err.Error(), redactor)
 		if len(msg) > 512 {
 			msg = msg[:512]
 		}
@@ -389,7 +393,7 @@ func RenderStatus(report StatusReport) (string, error) {
 	default:
 		return "", invalidError("RenderStatus", "unknown status kind %q", report.Kind)
 	}
-	return b.String(), nil
+	return redactText(b.String(), nil), nil
 }
 
 // StatusWriterOptions configures one durable status-comment handle.
@@ -400,6 +404,9 @@ type StatusWriterOptions struct {
 	Handle     StatusHandle
 	Metadata   RunMetadata
 	MaxBytes   int
+	// Redactor masks caller-known private details in status comment bodies
+	// before writing them to GitHub. Built-in credential masking always runs.
+	Redactor Redactor
 }
 
 // StatusWriter posts one status comment once and patches that same comment on
@@ -414,6 +421,7 @@ type StatusWriter struct {
 	metadata      RunMetadata
 	maxBytes      int
 	createBlocked bool
+	redactor      Redactor
 }
 
 // NewStatusWriter validates options and reuses Handle when present.
@@ -458,6 +466,7 @@ func NewStatusWriter(opts StatusWriterOptions) (*StatusWriter, error) {
 		handle:     handle,
 		metadata:   merged,
 		maxBytes:   maxBytes,
+		redactor:   opts.Redactor,
 	}, nil
 }
 
@@ -489,6 +498,7 @@ func (w *StatusWriter) Update(ctx context.Context, body string) error {
 	if w == nil || w.client == nil {
 		return invalidError("StatusWriter.Update", "writer is not initialized")
 	}
+	body = redactText(body, w.redactor)
 	truncated, _ := truncateBody(body, w.maxBytes, TruncatedStatusNotice)
 	return w.send(ctx, truncated)
 }
@@ -507,6 +517,7 @@ func (w *StatusWriter) Finalize(ctx context.Context, report StatusReport, stampS
 	if err != nil {
 		return err
 	}
+	body = redactText(body, w.redactor)
 	truncated, _ := truncateBody(body, w.maxBytes, TruncatedStatusNotice)
 	if stampSHA != "" {
 		truncated = intake.AppendReviewStamp(truncated, stampSHA)
