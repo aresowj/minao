@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // ReviewEvent is the GitHub pull-request review event.

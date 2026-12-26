@@ -1,6 +1,6 @@
 # Private cross-platform release pipeline
 
-FreshAyes v0.1.0 is released privately from `aresowj/freshayes`. The pipeline
+Minao v0.1.0 is released privately from `aresowj/minao`. The pipeline
 builds Linux, macOS, and Windows archives for `amd64` and `arm64`, verifies them
 on native runners, and publishes a GitHub release only after authorization and
 verification. It never creates Git tags, publishes packages, or triggers
@@ -8,18 +8,18 @@ verification. It never creates Git tags, publishes packages, or triggers
 
 ## Artifacts
 
-GoReleaser v2 (`.goreleaser.yaml`) builds `cmd/freshayes` with `CGO_ENABLED=0`
+GoReleaser v2 (`.goreleaser.yaml`) builds `cmd/minao` with `CGO_ENABLED=0`
 and `-trimpath`. Every archive is named
-`freshayes_<version>_<os>_<arch>` with the version without its leading `v`:
+`minao_<version>_<os>_<arch>` with the version without its leading `v`:
 
 | Target | Archive |
 | --- | --- |
-| Linux amd64/arm64 | `freshayes_<version>_linux_amd64.tar.gz`, `freshayes_<version>_linux_arm64.tar.gz` |
-| macOS amd64/arm64 | `freshayes_<version>_darwin_amd64.tar.gz`, `freshayes_<version>_darwin_arm64.tar.gz` |
-| Windows amd64/arm64 | `freshayes_<version>_windows_amd64.zip`, `freshayes_<version>_windows_arm64.zip` |
+| Linux amd64/arm64 | `minao_<version>_linux_amd64.tar.gz`, `minao_<version>_linux_arm64.tar.gz` |
+| macOS amd64/arm64 | `minao_<version>_darwin_amd64.tar.gz`, `minao_<version>_darwin_arm64.tar.gz` |
+| Windows amd64/arm64 | `minao_<version>_windows_amd64.zip`, `minao_<version>_windows_arm64.zip` |
 
 Each archive contains exactly four regular members at the archive root:
-`freshayes` (`freshayes.exe` on Windows, executable), `README.md`,
+`minao` (`minao.exe` on Windows, executable), `README.md`,
 `actions/claude/action.yml` (the trusted Claude composite action), and
 `examples/github/on-demand-pr-review.yml` (the reference consumer workflow
 template). Unix archives are `tar.gz`; Windows archives are `zip`.
@@ -35,7 +35,7 @@ native CLI `--version`/`--help` smoke test.
 
 Before pushing a release tag, the release operator must configure and confirm:
 
-- Repository `aresowj/freshayes` is **private**, with `main` as its default
+- Repository `aresowj/minao` is **private**, with `main` as its default
   branch, and branch protection on `main` remains enabled.
 - Tag protection/ruleset for `v*` tags limits tag creation to release operators.
   The workflow never creates tags; the operator creates and pushes the
@@ -50,7 +50,7 @@ Before pushing a release tag, the release operator must configure and confirm:
   `windows-2025`, and `windows-11-arm`.
 - No repository secrets are required by the workflow; it uses the ephemeral
   `GITHUB_TOKEN` with job-scoped permissions. Do **not** put
-  `FRESHAYES_RELEASE_TOKEN` in the release workflow.
+  `MINAO_RELEASE_TOKEN` in the release workflow.
 
 ## Publishing an authorized tag
 
@@ -61,20 +61,20 @@ Before pushing a release tag, the release operator must configure and confirm:
    git switch main
    git pull --ff-only origin main
    go test -count=1 ./internal/releasecheck
-   gh run list --repo aresowj/freshayes --workflow ci.yml --branch main --limit 5
+   gh run list --repo aresowj/minao --workflow ci.yml --branch main --limit 5
    ```
 
 2. Create and push an annotated `v*` tag only after the release operator's
    acceptance checks pass. For the first private release:
 
    ```bash
-   git tag -a v0.1.0 -m "FreshAyes v0.1.0"
+   git tag -a v0.1.0 -m "Minao v0.1.0"
    git push origin v0.1.0
    ```
 
    For a later version, also update `internal/cli/options.go` (`Version`) to
    match the tag before tagging. The release smoke check requires
-   `freshayes --version` to print `freshayes <version>`.
+   `minao --version` to print `minao <version>`.
 
 3. The workflow runs automatically on the tag push:
 
@@ -111,9 +111,9 @@ go test -count=1 ./internal/releasecheck &&
 ## Fetching and independently pinning release checksums
 
 Downstream projects (`sikfan-app` cutover and `agents` skill work) access the
-private release with a **read-only** `FRESHAYES_RELEASE_TOKEN`: a fine-grained
+private release with a **read-only** `MINAO_RELEASE_TOKEN`: a fine-grained
 personal access token or GitHub App installation token scoped only to
-`aresowj/freshayes` with `contents: read` (and no write, packages, or admin
+`aresowj/minao` with `contents: read` (and no write, packages, or admin
 permissions). Store it in the downstream secret store or environment, never in
 a repository, prompt, log, or release archive. The release workflow does not
 consume this token.
@@ -121,12 +121,12 @@ consume this token.
 Fetch the release assets by exact tag and verify them independently:
 
 ```bash
-export GH_TOKEN="$FRESHAYES_RELEASE_TOKEN"
-mkdir -p freshayes-release
+export GH_TOKEN="$MINAO_RELEASE_TOKEN"
+mkdir -p minao-release
 gh release download v0.1.0 \
-  --repo aresowj/freshayes \
-  --dir freshayes-release \
-  --pattern 'freshayes_0.1.0_*' \
+  --repo aresowj/minao \
+  --dir minao-release \
+  --pattern 'minao_0.1.0_*' \
   --pattern 'checksums.txt' \
   --pattern 'metadata.json'
 ```
@@ -134,12 +134,12 @@ gh release download v0.1.0 \
 For the platform you are on (for example Linux):
 
 ```bash
-cd freshayes-release
+cd minao-release
 sha256sum -c checksums.txt
 # macOS: shasum -a 256 -c checksums.txt
 # Windows: Get-FileHash -Algorithm SHA256 ... and compare with checksums.txt
-tar -xzf freshayes_0.1.0_linux_amd64.tar.gz
-./freshayes --version   # must print: freshayes 0.1.0
+tar -xzf minao_0.1.0_linux_amd64.tar.gz
+./minao --version   # must print: minao 0.1.0
 ```
 
 Independently pin the expected digests: do not rely only on a `checksums.txt`
@@ -147,15 +147,15 @@ downloaded alongside the archives. Record the SHA-256 values from the
 authorized operator handoff (or another trusted out-of-band source) in the
 downstream repository/configuration and compare them with both `checksums.txt`
 and the downloaded files. Also check `metadata.json` has
-`project_name: freshayes`, `tag: v0.1.0`, `version: 0.1.0`, and `commit` equal
+`project_name: minao`, `tag: v0.1.0`, `version: 0.1.0`, and `commit` equal
 to the authorized tag commit:
 
 ```bash
-git ls-remote --tags https://github.com/aresowj/freshayes.git refs/tags/v0.1.0
+git ls-remote --tags https://github.com/aresowj/minao.git refs/tags/v0.1.0
 python3 - <<'PY'
 import json
 meta = json.load(open("metadata.json"))
-assert meta["project_name"] == "freshayes"
+assert meta["project_name"] == "minao"
 assert meta["tag"] == "v0.1.0"
 assert meta["version"] == "0.1.0"
 print(meta["commit"], meta["date"])
@@ -175,10 +175,10 @@ the consumer repository's Actions settings before enabling the workflow.
 
 | Setting | Value |
 | --- | --- |
-| Secret `FRESHAYES_RELEASE_TOKEN` | Read-only access to the private release as described above |
-| Variable `FRESHAYES_VERSION` | Published version without the tag's leading `v`, e.g. `0.1.0` |
-| Variable `FRESHAYES_SHA256_AMD64` | Independently verified 64-digit hex digest of the Linux amd64 archive for X64 runners |
-| Variable `FRESHAYES_SHA256_ARM64` | Corresponding Linux arm64 digest for ARM64 runners |
+| Secret `MINAO_RELEASE_TOKEN` | Read-only access to the private release as described above |
+| Variable `MINAO_VERSION` | Published version without the tag's leading `v`, e.g. `0.1.0` |
+| Variable `MINAO_SHA256_AMD64` | Independently verified 64-digit hex digest of the Linux amd64 archive for X64 runners |
+| Variable `MINAO_SHA256_ARM64` | Corresponding Linux arm64 digest for ARM64 runners |
 
 Only runner architectures in use need a digest. Each job downloads its archive,
 checks the configured pin before extraction, and checks the binary version.
@@ -198,9 +198,9 @@ Only an authorized release operator should roll back a private release.
    its tag:
 
    ```bash
-   gh release edit v0.1.0 --repo aresowj/freshayes --draft
+   gh release edit v0.1.0 --repo aresowj/minao --draft
    # or, if tag immutability permits and the tag must be withdrawn:
-   gh release delete v0.1.0 --repo aresowj/freshayes --yes --cleanup-tag
+   gh release delete v0.1.0 --repo aresowj/minao --yes --cleanup-tag
    ```
 
    If tag immutability or tag ruleset settings forbid deletion, do not force
@@ -214,7 +214,7 @@ Only an authorized release operator should roll back a private release.
 
 ## v0.1.0 handoff verification before downstream launch
 
-Before launching `aresowj/sikfan-app/freshayes-cutover`, and only after the
+Before launching `aresowj/sikfan-app/minao-cutover`, and only after the
 private `v0.1.0` release exists, the release operator must verify all of the
 following and record the evidence in the handoff notes:
 
@@ -228,11 +228,11 @@ following and record the evidence in the handoff notes:
   archive member set/hashes match `internal/releasecheck`.
 - The native CLI smoke passed on all six supported runner targets (the `verify`
   job), and a local archive extraction on the operator host prints
-  `freshayes 0.1.0`.
-- Downstream prerequisites are ready: `FRESHAYES_RELEASE_TOKEN` has only
-  `contents: read` on the private FreshAyes repository; the pinned checksums
+  `minao 0.1.0`.
+- Downstream prerequisites are ready: `MINAO_RELEASE_TOKEN` has only
+  `contents: read` on the private Minao repository; the pinned checksums
   and tag commit are recorded; and no public release or package is expected.
 
-Only then may the release operator manually trigger `sikfan-app/freshayes-cutover`
-and, after that completes, the `agents/freshayes-skill` work. Neither downstream
+Only then may the release operator manually trigger `sikfan-app/minao-cutover`
+and, after that completes, the `agents/minao-skill` work. Neither downstream
 project is launched automatically by this workflow.

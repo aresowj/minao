@@ -1,4 +1,4 @@
-// Package review defines the shared contracts between freshayes review
+// Package review defines the shared contracts between minao review
 // components. Concrete input sources, backends, publishers, and orchestration
 // live outside this package and depend only on these types and ports.
 package review

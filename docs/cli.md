@@ -1,6 +1,6 @@
-# FreshAyes CLI
+# Minao CLI
 
-`cmd/freshayes` is the standalone v0.1.0 command-line entry point. It composes
+`cmd/minao` is the standalone v0.1.0 command-line entry point. It composes
 the input sources, backends, location/publisher adapters, and review engine
 behind one review pipeline. Defaults are read-only, non-publishing, and one
 selected backend. No daemon, database, dynamic plugin loader, MCP server, or
@@ -9,17 +9,17 @@ public release surface is included.
 ## Commands
 
 ```text
-freshayes review <file|dir|-> [flags]
-freshayes review --changes [flags]
-freshayes review --staged [flags]
-freshayes review --base <rev> [flags]
-freshayes review --pr <number> [flags]
-freshayes doctor [--discovery-only] [flags]
-freshayes providers [--json] [flags]
-freshayes config show [--json] [flags]
-freshayes --version
-freshayes --help
-freshayes help <command>
+minao review <file|dir|-> [flags]
+minao review --changes [flags]
+minao review --staged [flags]
+minao review --base <rev> [flags]
+minao review --pr <number> [flags]
+minao doctor [--discovery-only] [flags]
+minao providers [--json] [flags]
+minao config show [--json] [flags]
+minao --version
+minao --help
+minao help <command>
 ```
 
 Flags may appear before or after positional inputs; `--` ends flag parsing and
@@ -76,7 +76,7 @@ cleanup on success, failure, timeout, or cancellation.
 
 ### doctor
 
-`freshayes doctor` checks every configured provider by default or one provider
+`minao doctor` checks every configured provider by default or one provider
 with `--provider`. Local checks validate binaries, model/effort settings,
 capabilities, and credentials without logging secret values. `--discovery-only`
 skips live connectivity probes. `--json` / `--format json` emits the stable
@@ -85,21 +85,21 @@ skips live connectivity probes. `--json` / `--format json` emits the stable
 
 ### providers
 
-`freshayes providers` lists the effective provider registry: names, harnesses,
+`minao providers` lists the effective provider registry: names, harnesses,
 models, efforts, defaults, manual-only/open-weight flags, capabilities, fallback
 order, and aliases. `--json` emits machine-readable output; markdown is a table.
 Untrusted project configuration is not loaded.
 
 ### config show
 
-`freshayes config show` prints the merged effective configuration with
+`minao config show` prints the merged effective configuration with
 credential-shaped and secret-named values redacted. JSON is the default;
 `--format markdown` prints a short summary. Sources and registry metadata are
 shown without credential values.
 
 ### version and help
 
-`--version` (or `version`) prints `freshayes 0.1.0`. `--help`, `-h`, `help`, and
+`--version` (or `version`) prints `minao 0.1.0`. `--help`, `-h`, `help`, and
 `help <command>` print usage and exit successfully.
 
 ## Exit codes
@@ -119,25 +119,25 @@ redacted and bounded.
 ## Environment and configuration inputs
 
 Trusted configuration precedence follows `internal/provider`: explicit CLI
-settings, environment overrides, trusted project `.freshayes/config.json` (only
-when trust is enabled), personal `os.UserConfigDir()/freshayes/{config,providers}.json`,
-then embedded defaults. `FRESHAYES_CONFIG_DIR` overrides the personal config
+settings, environment overrides, trusted project `.minao/config.json` (only
+when trust is enabled), personal `os.UserConfigDir()/minao/{config,providers}.json`,
+then embedded defaults. `MINAO_CONFIG_DIR` overrides the personal config
 directory. Project config is ignored by default; trust it explicitly with
-`FRESHAYES_TRUST_PROJECT_CONFIG=true` or `FRESHAYES_TRUSTED_ROOT=<dir>`.
-`FRESHAYES_CI=true` requires a separate trusted root.
+`MINAO_TRUST_PROJECT_CONFIG=true` or `MINAO_TRUSTED_ROOT=<dir>`.
+`MINAO_CI=true` requires a separate trusted root.
 
 Environment inputs (all trusted operator environment, never review-target
 content):
 
-- Selection: `FRESHAYES_PROVIDER`, `FRESHAYES_MODEL`, `FRESHAYES_EFFORT`,
-  `FRESHAYES_MODEL_OPTIONS`. Legacy bridge fallbacks `PR_REVIEW_PROVIDER`,
+- Selection: `MINAO_PROVIDER`, `MINAO_MODEL`, `MINAO_EFFORT`,
+  `MINAO_MODEL_OPTIONS`. Legacy bridge fallbacks `PR_REVIEW_PROVIDER`,
   `PR_REVIEW_MODEL`, and `PR_REVIEW_MODEL_OPTIONS` are accepted when the
-  FreshAyes names are unset. Provider/model form a pair layer; an explicit CLI
+  Minao names are unset. Provider/model form a pair layer; an explicit CLI
   provider or model is not mixed with a lower-precedence model or provider.
-- Backends: `FRESHAYES_FRESH_OPENCODE` (legacy `PR_REVIEW_FRESH_OPENCODE`),
-  `FRESHAYES_ALLOW_PROFILE_AUTH`, `FRESHAYES_INSTALL_SKILLS`, and binary
-  overrides `FRESHAYES_CLAUDE_BINARY`, `FRESHAYES_OPENCODE_BINARY`,
-  `FRESHAYES_CODEX_BINARY`. Fresh OpenCode installs use the pinned versions in
+- Backends: `MINAO_FRESH_OPENCODE` (legacy `PR_REVIEW_FRESH_OPENCODE`),
+  `MINAO_ALLOW_PROFILE_AUTH`, `MINAO_INSTALL_SKILLS`, and binary
+  overrides `MINAO_CLAUDE_BINARY`, `MINAO_OPENCODE_BINARY`,
+  `MINAO_CODEX_BINARY`. Fresh OpenCode installs use the pinned versions in
   the trusted registry and isolated per-run prefixes.
 - Credentials: only environment variable **names** declared by the selected
   trusted provider entry (for example `OPENCODE_API_KEY`,
@@ -145,9 +145,9 @@ content):
   `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`) are consulted. Values are
   forwarded only to that backend's isolated environment and registered for
   redaction; they are never logged or written into configuration output.
-- GitHub PR transport and publication: `FRESHAYES_GITHUB_API_URL` or
+- GitHub PR transport and publication: `MINAO_GITHUB_API_URL` or
   `GITHUB_API_URL` (loopback plain HTTP allowed for tests; remote must be
-  HTTPS), `FRESHAYES_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`,
+  HTTPS), `MINAO_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`,
   `GITHUB_REPOSITORY`, and `GITHUB_ACTOR`. Tokens are never logged.
 
 Opt-in `codex` and `http` harnesses are usable through trusted provider

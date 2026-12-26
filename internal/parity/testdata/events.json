@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "synthetic_repository": "example/freshayes",
+  "synthetic_repository": "example/minao",
   "fake_gh_responses": [
     {
       "id": "gh-pr-view-same-repo",
@@ -10,7 +10,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/pulls/42"
+        "endpoint": "repos/example/minao/pulls/42"
       },
       "exit_code": 0,
       "body": {
@@ -24,7 +24,7 @@
         "baseRefOid": "1111111111111111111111111111111111111111",
         "headRefOid": "3333333333333333333333333333333333333333",
         "isCrossRepository": false,
-        "url": "https://github.com/example/freshayes/pull/42"
+        "url": "https://github.com/example/minao/pull/42"
       }
     },
     {
@@ -35,7 +35,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/pulls/42"
+        "endpoint": "repos/example/minao/pulls/42"
       },
       "exit_code": 0,
       "body": {
@@ -49,7 +49,7 @@
         "baseRefOid": "1111111111111111111111111111111111111111",
         "headRefOid": "3333333333333333333333333333333333333333",
         "isCrossRepository": true,
-        "url": "https://github.com/example/freshayes/pull/42",
+        "url": "https://github.com/example/minao/pull/42",
         "headRepositoryOwner": {
           "login": "fork-owner"
         }
@@ -64,7 +64,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/issues/42/comments"
+        "endpoint": "repos/example/minao/issues/42/comments"
       },
       "exit_code": 0,
       "body": [
@@ -99,7 +99,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/pulls/42/reviews"
+        "endpoint": "repos/example/minao/pulls/42/reviews"
       },
       "exit_code": 0,
       "body": [
@@ -120,7 +120,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/pulls/42/reviews"
+        "endpoint": "repos/example/minao/pulls/42/reviews"
       },
       "exit_code": 0,
       "body": [
@@ -154,7 +154,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/actions/workflows/on-demand-pr-review.yml/runs"
+        "endpoint": "repos/example/minao/actions/workflows/on-demand-pr-review.yml/runs"
       },
       "exit_code": 0,
       "body": {
@@ -168,7 +168,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/actions/runs/777/jobs"
+        "endpoint": "repos/example/minao/actions/runs/777/jobs"
       },
       "exit_code": 0,
       "body": {
@@ -199,7 +199,7 @@
       ],
       "request": {
         "method": "POST",
-        "endpoint": "repos/example/freshayes/pulls/42/reviews"
+        "endpoint": "repos/example/minao/pulls/42/reviews"
       },
       "exit_code": 0,
       "body": {
@@ -218,7 +218,7 @@
       ],
       "request": {
         "method": "POST",
-        "endpoint": "repos/example/freshayes/issues/42/comments"
+        "endpoint": "repos/example/minao/issues/42/comments"
       },
       "exit_code": 0,
       "body": {
@@ -235,7 +235,7 @@
       ],
       "request": {
         "method": "PATCH",
-        "endpoint": "repos/example/freshayes/issues/comments/9001"
+        "endpoint": "repos/example/minao/issues/comments/9001"
       },
       "exit_code": 0,
       "body": {
@@ -252,7 +252,7 @@
       ],
       "request": {
         "method": "PUT",
-        "endpoint": "repos/example/freshayes/pulls/42/reviews/11/dismissals"
+        "endpoint": "repos/example/minao/pulls/42/reviews/11/dismissals"
       },
       "exit_code": 0,
       "body": {
@@ -269,7 +269,7 @@
       ],
       "request": {
         "method": "GET",
-        "endpoint": "repos/example/freshayes/pulls/42"
+        "endpoint": "repos/example/minao/pulls/42"
       },
       "exit_code": 1,
       "stderr": "gh: HTTP 500 (synthetic)"
@@ -281,7 +281,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -296,7 +296,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -311,7 +311,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -326,7 +326,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -341,7 +341,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -356,7 +356,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -371,7 +371,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -387,7 +387,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -403,7 +403,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--file",
@@ -419,7 +419,7 @@
       "case_ids": [
         "PR-002"
       ],
-      "program": "freshayes-review-event",
+      "program": "minao-review-event",
       "argv": [
         "review-event",
         "--unknown"
@@ -486,7 +486,7 @@
         "view",
         "42",
         "--repo",
-        "example/freshayes"
+        "example/minao"
       ],
       "exit_code": 1,
       "stderr": "gh: HTTP 500 (synthetic)"
@@ -895,7 +895,7 @@
         "PR-030"
       ],
       "body": {
-        "schema": "freshayes.review-request/v1",
+        "schema": "minao.review-request/v1",
         "provider": "opencode",
         "model": "opencode/muse-ember-1.1-free",
         "subject": "pull/42",
@@ -916,7 +916,7 @@
         "PR-030"
       ],
       "body": {
-        "schema": "freshayes.review-request/v1",
+        "schema": "minao.review-request/v1",
         "provider": "opencode",
         "model": "opencode/muse-ember-1.1-free",
         "subject": "pull/42",
@@ -945,7 +945,7 @@
         "view",
         "42",
         "--repo",
-        "example/freshayes",
+        "example/minao",
         "--json",
         "headRefName,baseRefName,headRefOid,isCrossRepository"
       ],
@@ -962,7 +962,7 @@
       "program": "gh",
       "argv": [
         "api",
-        "repos/example/freshayes/issues/42/comments",
+        "repos/example/minao/issues/42/comments",
         "--paginate"
       ],
       "exit_code": 0,
@@ -978,7 +978,7 @@
       "program": "gh",
       "argv": [
         "api",
-        "repos/example/freshayes/pulls/42/reviews",
+        "repos/example/minao/pulls/42/reviews",
         "--paginate"
       ],
       "exit_code": 0,
@@ -995,7 +995,7 @@
         "api",
         "--method",
         "POST",
-        "repos/example/freshayes/pulls/42/reviews",
+        "repos/example/minao/pulls/42/reviews",
         "--input",
         "-"
       ],
@@ -1013,7 +1013,7 @@
         "api",
         "--method",
         "POST",
-        "repos/example/freshayes/issues/42/comments",
+        "repos/example/minao/issues/42/comments",
         "--input",
         "-"
       ],
@@ -1031,7 +1031,7 @@
         "api",
         "--method",
         "PATCH",
-        "repos/example/freshayes/issues/comments/9001",
+        "repos/example/minao/issues/comments/9001",
         "--input",
         "-"
       ],
@@ -1049,7 +1049,7 @@
         "api",
         "--method",
         "PUT",
-        "repos/example/freshayes/pulls/42/reviews/11/dismissals",
+        "repos/example/minao/pulls/42/reviews/11/dismissals",
         "--input",
         "-"
       ],
@@ -1067,7 +1067,7 @@
         "api",
         "--method",
         "POST",
-        "repos/example/freshayes/issues/42/comments",
+        "repos/example/minao/issues/42/comments",
         "--input",
         "-"
       ],

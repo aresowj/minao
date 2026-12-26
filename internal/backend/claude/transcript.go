@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // ErrNoResult reports that a Claude transcript did not contain a final result

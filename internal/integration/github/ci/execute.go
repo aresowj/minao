@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/engine"
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/workspace"
+	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/workspace"
 )
 
 // Execute runs the local (non-action) review chain, publishes through one
@@ -232,7 +232,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if stepBudget == 0 && actionMode {
 		stepBudget = DefaultStepBudget
 	} else if stepBudget == 0 {
-		if raw := strings.TrimSpace(r.env("FRESHAYES_STEP_DEADLINE_SECONDS")); raw != "" {
+		if raw := strings.TrimSpace(r.env("MINAO_STEP_DEADLINE_SECONDS")); raw != "" {
 			if seconds, convErr := strconv.Atoi(raw); convErr == nil && seconds > 0 {
 				stepBudget = time.Duration(seconds) * time.Second
 			}
@@ -241,7 +241,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	runOpts := engine.RunOptions{
 		ExplicitProvider: state.Provider,
 		ExplicitModel:    state.Model,
-		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("FRESHAYES_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
+		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
 		StepBudget:       stepBudget,
 		TimeoutOverride:  req.TimeoutOverride,
 		AuthorizePublish: true,

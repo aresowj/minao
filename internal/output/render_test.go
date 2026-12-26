@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func sampleResult() review.ReviewResult {
@@ -122,7 +122,7 @@ func TestRenderMarkdownSectionsRetentionAndNoDuplicateVerdict(t *testing.T) {
 	if out != again {
 		t.Fatal("Markdown output must be deterministic")
 	}
-	if !strings.HasPrefix(out, "# FreshAyes Review\n") {
+	if !strings.HasPrefix(out, "# Minao Review\n") {
 		t.Fatalf("unexpected Markdown header: %q", firstLine(out))
 	}
 	for _, want := range []string{

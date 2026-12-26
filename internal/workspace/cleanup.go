@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/runtime"
 )
 
 const (
@@ -188,7 +188,7 @@ func IsolateHooks(ctx context.Context, opts HookIsolationOptions) (*HookIsolatio
 	hooksDir := opts.HooksDir
 	ownsDir := false
 	if hooksDir == "" {
-		dir, err := os.MkdirTemp(opts.TempParent, "freshayes-hooks-")
+		dir, err := os.MkdirTemp(opts.TempParent, "minao-hooks-")
 		if err != nil {
 			return nil, review.WrapError(review.ClassInternal, op, fmt.Errorf("create empty hooks dir: %w", err))
 		}
@@ -427,7 +427,7 @@ func IsolateTrustedTree(workspaceDir, tempParent string) (*TrustedTree, error) {
 	if !info.IsDir() {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("staged trusted checkout is not a directory"))
 	}
-	root, err := os.MkdirTemp(tempParent, "freshayes-trusted-")
+	root, err := os.MkdirTemp(tempParent, "minao-trusted-")
 	if err != nil {
 		return nil, review.WrapError(review.ClassInternal, op, fmt.Errorf("create trusted tree root: %w", err))
 	}

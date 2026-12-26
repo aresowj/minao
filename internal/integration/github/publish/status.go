@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const (
@@ -593,7 +593,7 @@ func SaveStatusHandle(path string, handle StatusHandle) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".freshayes-status-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".minao-status-*.tmp")
 	if err != nil {
 		return err
 	}

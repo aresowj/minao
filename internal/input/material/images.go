@@ -17,7 +17,7 @@ import (
 	// Register WebP decoding with image.Decode and image.DecodeConfig.
 	_ "golang.org/x/image/webp"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func imageMediaType(format string) (string, bool) {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func TestParseReviewer(t *testing.T) {
@@ -74,11 +74,11 @@ func TestReviewerRequesterRequestsDeduplicatedExplicitReviewers(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("requests = %d, want exactly GET PR + POST request (no waiting/protection calls): %+v", len(requests), requests)
 	}
-	if requests[0].Method != http.MethodGet || requests[0].Path != "/repos/example/freshayes/pulls/42" {
+	if requests[0].Method != http.MethodGet || requests[0].Path != "/repos/example/minao/pulls/42" {
 		t.Fatalf("first request = %+v", requests[0])
 	}
 	post := requests[1]
-	if post.Method != http.MethodPost || post.Path != "/repos/example/freshayes/pulls/42/requested_reviewers" {
+	if post.Method != http.MethodPost || post.Path != "/repos/example/minao/pulls/42/requested_reviewers" {
 		t.Fatalf("second request = %+v", post)
 	}
 	if post.Auth != "Bearer test-token" {

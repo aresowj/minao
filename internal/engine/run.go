@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // Run executes one review pipeline end to end.

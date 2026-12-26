@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func requireGitCLI(t *testing.T) {
@@ -34,7 +34,7 @@ func requireGitCLI(t *testing.T) {
 
 func gitCLI(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	full := []string{"-c", "user.name=FreshAyes Test", "-c", "user.email=test@example.com"}
+	full := []string{"-c", "user.name=Minao Test", "-c", "user.email=test@example.com"}
 	full = append(full, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = dir
@@ -198,7 +198,7 @@ func TestReviewFileStdinAttachAndFlagsAfterPositional(t *testing.T) {
 	mdOpts.Stdin = strings.NewReader("")
 	code, stdout, stderr = runCLIWithOptions(t, mdOpts,
 		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash")
-	if code != ExitSuccess || !strings.Contains(stdout, "# FreshAyes Review") || !strings.Contains(stdout, "## Limitations") {
+	if code != ExitSuccess || !strings.Contains(stdout, "# Minao Review") || !strings.Contains(stdout, "## Limitations") {
 		t.Fatalf("markdown review = %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
@@ -450,7 +450,7 @@ func TestReviewPRTransportPublishAndNonPublishingDefault(t *testing.T) {
 	defer server.Close()
 
 	opts := isolatedOptions(t,
-		"FRESHAYES_GITHUB_API_URL="+server.URL,
+		"MINAO_GITHUB_API_URL="+server.URL,
 		"GITHUB_REPOSITORY=example/review",
 		"GITHUB_TOKEN=test-token-value",
 	)
@@ -566,7 +566,7 @@ func TestReviewPRSkipOnExcludedOnlyChange(t *testing.T) {
 	}))
 	defer server.Close()
 
-	opts := isolatedOptions(t, "FRESHAYES_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
+	opts := isolatedOptions(t, "MINAO_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
 	opts.WorkDir = repo.dir
 	opts.Discovery = allAuthDiscovery(t)
 	backend := &testBackend{id: "opencode"}
@@ -608,7 +608,7 @@ func TestReviewPRGuardedFixUsesSnapshotAndCleansUp(t *testing.T) {
 	}))
 	defer server.Close()
 
-	opts := isolatedOptions(t, "FRESHAYES_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
+	opts := isolatedOptions(t, "MINAO_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
 	opts.WorkDir = repo.dir
 	opts.Discovery = allAuthDiscovery(t)
 	backend := &testBackend{id: "opencode"}
@@ -647,7 +647,7 @@ func TestReviewHTTPBackendUsesEffectiveModel(t *testing.T) {
 		{
 			name:       "env-selected model",
 			configJSON: `{}`,
-			env:        []string{"FRESHAYES_MODEL=local-http/override-model"},
+			env:        []string{"MINAO_MODEL=local-http/override-model"},
 		},
 	}
 	for _, tc := range cases {
@@ -674,7 +674,7 @@ func TestReviewHTTPBackendUsesEffectiveModel(t *testing.T) {
 			writeCLIFile(t, filepath.Join(configDir, "providers.json"), `{"version":2,"providers":{"local-http":{"harness":"http","model":"local-http/default-model","baseURL":"`+server.URL+`/v1","authEnvVars":["LOCAL_HTTP_KEY"],"candidateEnvVars":["LOCAL_HTTP_KEY"]}}}`)
 			writeCLIFile(t, filepath.Join(configDir, "config.json"), tc.configJSON)
 
-			env := append([]string{"FRESHAYES_CONFIG_DIR=" + configDir}, tc.env...)
+			env := append([]string{"MINAO_CONFIG_DIR=" + configDir}, tc.env...)
 			opts := isolatedOptions(t, env...)
 			opts.Discovery = newTestDiscovery(t, "LOCAL_HTTP_KEY")
 			inputPath := filepath.Join(opts.WorkDir, "sample.go")
@@ -710,7 +710,7 @@ func TestReviewFixRejectsNonFixCapableExplicitBackendBeforeSetup(t *testing.T) {
 
 	for _, backendID := range []string{"codex", "http"} {
 		t.Run(backendID, func(t *testing.T) {
-			opts := isolatedOptions(t, "FRESHAYES_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
+			opts := isolatedOptions(t, "MINAO_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
 			opts.Discovery = allAuthDiscovery(t)
 			code, stdout, stderr := runCLIWithOptions(t, opts,
 				"review", "--pr", "42", "--fix", "--backend", backendID,

@@ -15,13 +15,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // TestClaudeFakeProcess is re-executed as a fake `claude` binary by adapter
 // tests. It records argv/stdin/cwd/env and emits synthetic transcripts.
 func TestClaudeFakeProcess(t *testing.T) {
-	if os.Getenv("FRESHAYES_CLAUDE_FAKE") != "1" {
+	if os.Getenv("MINAO_CLAUDE_FAKE") != "1" {
 		return
 	}
 	rawArgs := os.Args[1:]
@@ -41,15 +41,15 @@ func TestClaudeFakeProcess(t *testing.T) {
 			env[key] = value
 		}
 	}
-	capturePath := os.Getenv("FRESHAYES_CLAUDE_CAPTURE")
+	capturePath := os.Getenv("MINAO_CLAUDE_CAPTURE")
 	if capturePath != "" {
 		payload := map[string]any{"args": args, "stdin": string(stdin), "cwd": cwd, "env": env}
 		data, _ := json.Marshal(payload)
 		_ = os.WriteFile(capturePath, data, 0o600)
 	}
 
-	mode := os.Getenv("FRESHAYES_CLAUDE_MODE")
-	resultText := os.Getenv("FRESHAYES_CLAUDE_RESULT")
+	mode := os.Getenv("MINAO_CLAUDE_MODE")
+	resultText := os.Getenv("MINAO_CLAUDE_RESULT")
 	if resultText == "" {
 		resultText = "## Summary\nSynthetic review.\nReview verdict: COMMENT"
 	}
@@ -720,8 +720,8 @@ func TestExecuteProfileAuthStagesUnderChildHome(t *testing.T) {
 		SourceEnv:        []string{},
 		AllowProfileAuth: true,
 		ExtraEnv: map[string]string{
-			"FRESHAYES_CLAUDE_FAKE": "1",
-			"FRESHAYES_CLAUDE_MODE": "profile-auth",
+			"MINAO_CLAUDE_FAKE": "1",
+			"MINAO_CLAUDE_MODE": "profile-auth",
 		},
 	})
 	if err != nil {
@@ -772,10 +772,10 @@ func TestExecuteFakeCLISuccessIsolationAndFlags(t *testing.T) {
 			"ANTHROPIC_API_KEY": "sk-ant-synthetic-secret-12345",
 		},
 		ExtraEnv: map[string]string{
-			"FRESHAYES_CLAUDE_FAKE":    "1",
-			"FRESHAYES_CLAUDE_CAPTURE": capturePath,
-			"FRESHAYES_CLAUDE_MODE":    "success",
-			"FRESHAYES_CLAUDE_RESULT":  "## Summary\nLooks good.\nReview verdict: REQUEST_CHANGES",
+			"MINAO_CLAUDE_FAKE":    "1",
+			"MINAO_CLAUDE_CAPTURE": capturePath,
+			"MINAO_CLAUDE_MODE":    "success",
+			"MINAO_CLAUDE_RESULT":  "## Summary\nLooks good.\nReview verdict: REQUEST_CHANGES",
 		},
 	})
 	if err != nil {
@@ -861,10 +861,10 @@ func TestExecuteFakeCLIImageTransport(t *testing.T) {
 		TempParent: parent,
 		SourceEnv:  []string{"PATH=" + os.Getenv("PATH")},
 		ExtraEnv: map[string]string{
-			"FRESHAYES_CLAUDE_FAKE":    "1",
-			"FRESHAYES_CLAUDE_CAPTURE": capturePath,
-			"FRESHAYES_CLAUDE_MODE":    "stream",
-			"FRESHAYES_CLAUDE_RESULT":  "Reviewed attachment.\nReview verdict: COMMENT",
+			"MINAO_CLAUDE_FAKE":    "1",
+			"MINAO_CLAUDE_CAPTURE": capturePath,
+			"MINAO_CLAUDE_MODE":    "stream",
+			"MINAO_CLAUDE_RESULT":  "Reviewed attachment.\nReview verdict: COMMENT",
 		},
 	})
 	if err != nil {
@@ -900,9 +900,9 @@ func TestExecuteRedactionAndFailureClassification(t *testing.T) {
 			SourceEnv:   []string{"PATH=" + os.Getenv("PATH")},
 			Credentials: map[string]string{"ANTHROPIC_API_KEY": "sk-ant-secret-leak-98765"},
 			ExtraEnv: map[string]string{
-				"FRESHAYES_CLAUDE_FAKE":    "1",
-				"FRESHAYES_CLAUDE_CAPTURE": capturePath,
-				"FRESHAYES_CLAUDE_MODE":    "leak",
+				"MINAO_CLAUDE_FAKE":    "1",
+				"MINAO_CLAUDE_CAPTURE": capturePath,
+				"MINAO_CLAUDE_MODE":    "leak",
 			},
 		}
 		adapter, err := New(options)
@@ -925,9 +925,9 @@ func TestExecuteRedactionAndFailureClassification(t *testing.T) {
 		// the final structured result may classify provider failures.
 		capturePath2 := filepath.Join(t.TempDir(), "capture2.json")
 		options.ExtraEnv = map[string]string{
-			"FRESHAYES_CLAUDE_FAKE":    "1",
-			"FRESHAYES_CLAUDE_CAPTURE": capturePath2,
-			"FRESHAYES_CLAUDE_MODE":    "fail-plain",
+			"MINAO_CLAUDE_FAKE":    "1",
+			"MINAO_CLAUDE_CAPTURE": capturePath2,
+			"MINAO_CLAUDE_MODE":    "fail-plain",
 		}
 		adapter, err = New(options)
 		if err != nil {
@@ -955,9 +955,9 @@ func TestExecuteRedactionAndFailureClassification(t *testing.T) {
 			TempParent: t.TempDir(),
 			SourceEnv:  []string{"PATH=" + os.Getenv("PATH")},
 			ExtraEnv: map[string]string{
-				"FRESHAYES_CLAUDE_FAKE":    "1",
-				"FRESHAYES_CLAUDE_CAPTURE": filepath.Join(t.TempDir(), "capture.json"),
-				"FRESHAYES_CLAUDE_MODE":    mode,
+				"MINAO_CLAUDE_FAKE":    "1",
+				"MINAO_CLAUDE_CAPTURE": filepath.Join(t.TempDir(), "capture.json"),
+				"MINAO_CLAUDE_MODE":    mode,
 			},
 		})
 		if err != nil {
@@ -1019,9 +1019,9 @@ func TestExecuteHonorsCancellationAndCleansUp(t *testing.T) {
 		TempParent: parent,
 		SourceEnv:  []string{"PATH=" + os.Getenv("PATH")},
 		ExtraEnv: map[string]string{
-			"FRESHAYES_CLAUDE_FAKE":    "1",
-			"FRESHAYES_CLAUDE_CAPTURE": filepath.Join(t.TempDir(), "capture.json"),
-			"FRESHAYES_CLAUDE_MODE":    "sleep",
+			"MINAO_CLAUDE_FAKE":    "1",
+			"MINAO_CLAUDE_CAPTURE": filepath.Join(t.TempDir(), "capture.json"),
+			"MINAO_CLAUDE_MODE":    "sleep",
 		},
 	})
 	if err != nil {

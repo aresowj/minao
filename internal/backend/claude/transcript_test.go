@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func TestParseTranscriptShapesAndFinalResult(t *testing.T) {

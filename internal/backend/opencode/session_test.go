@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/runtime"
 )
 
 func TestNewSessionID(t *testing.T) {
@@ -39,7 +39,7 @@ func TestNewSessionID(t *testing.T) {
 
 func sessionTestEnv(capturePath string, extra ...string) []string {
 	env := append(runtime.BaseEnvironment(os.Environ()),
-		"FRESHAYES_FAKE_HELPER=auto",
+		"MINAO_FAKE_HELPER=auto",
 		"FAKE_CAPTURE="+capturePath,
 	)
 	return append(env, extra...)

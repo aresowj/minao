@@ -67,8 +67,8 @@ func runDebounceFixture(t *testing.T, fixture debounceFixture, mutate func(*Acti
 	t.Helper()
 	var jobsCalls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		runsPath := "/repos/example/freshayes/actions/workflows/on-demand-pr-review.yml/runs"
-		jobsPrefix := "/repos/example/freshayes/actions/runs/"
+		runsPath := "/repos/example/minao/actions/workflows/on-demand-pr-review.yml/runs"
+		jobsPrefix := "/repos/example/minao/actions/runs/"
 		switch {
 		case r.URL.Path == runsPath:
 			if fixture.failRuns {
@@ -94,7 +94,7 @@ func runDebounceFixture(t *testing.T, fixture debounceFixture, mutate func(*Acti
 	defer server.Close()
 	client := newTestClient(t, server, 1)
 	query := ActiveRunQuery{
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 		SelfRunID:  "777",
 		HeadSHA:    testSHA,
@@ -404,7 +404,7 @@ func TestFindActiveReviewRunPaginatesAndSortsNone(t *testing.T) {
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.URL.Path == "/repos/example/freshayes/actions/workflows/on-demand-pr-review.yml/runs":
+		case r.URL.Path == "/repos/example/minao/actions/workflows/on-demand-pr-review.yml/runs":
 			page := r.URL.Query().Get("page")
 			runPages = append(runPages, len(runPages)+1)
 			if r.URL.Query().Get("per_page") != "100" {
@@ -412,7 +412,7 @@ func TestFindActiveReviewRunPaginatesAndSortsNone(t *testing.T) {
 			}
 			switch page {
 			case "", "1":
-				w.Header().Set("Link", `<`+server.URL+`/repos/example/freshayes/actions/workflows/on-demand-pr-review.yml/runs?per_page=100&page=2>; rel="next"`)
+				w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/actions/workflows/on-demand-pr-review.yml/runs?per_page=100&page=2>; rel="next"`)
 				_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": []workflowRun{
 					runFixture(200, "completed", isoMinutesAgo(5), "2222222222222222222222222222222222222222", DefaultWorkflowPath, 42),
 				}})
@@ -421,13 +421,13 @@ func TestFindActiveReviewRunPaginatesAndSortsNone(t *testing.T) {
 					runFixture(201, "completed", isoMinutesAgo(5), testSHA, DefaultWorkflowPath, 42),
 				}})
 			}
-		case r.URL.Path == "/repos/example/freshayes/actions/runs/201/jobs":
+		case r.URL.Path == "/repos/example/minao/actions/runs/201/jobs":
 			if r.URL.Query().Get("per_page") != "100" {
 				t.Errorf("jobs per_page = %q", r.URL.Query().Get("per_page"))
 			}
 			switch r.URL.Query().Get("page") {
 			case "", "1":
-				w.Header().Set("Link", `<`+server.URL+`/repos/example/freshayes/actions/runs/201/jobs?per_page=100&page=2>; rel="next"`)
+				w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/actions/runs/201/jobs?per_page=100&page=2>; rel="next"`)
 				_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []workflowJob{{Name: "unrelated", Status: "completed", Conclusion: "success"}}})
 			case "2":
 				_ = json.NewEncoder(w).Encode(map[string]any{"jobs": []workflowJob{
@@ -441,7 +441,7 @@ func TestFindActiveReviewRunPaginatesAndSortsNone(t *testing.T) {
 	defer server.Close()
 	client := newTestClient(t, server, 1)
 	id, found, err := FindActiveReviewRun(context.Background(), client, ActiveRunQuery{
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 		SelfRunID:  "777",
 		HeadSHA:    testSHA,

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const stateTestHead = "2222222222222222222222222222222222222222"
@@ -22,7 +22,7 @@ func sampleState(t *testing.T, stateDir string) PhaseState {
 	return PhaseState{
 		Version:        StateVersion,
 		Phase:          PhasePrepared,
-		Repository:     "example/freshayes",
+		Repository:     "example/minao",
 		PRNumber:       42,
 		Trigger:        "manual",
 		EventName:      "workflow_dispatch",
@@ -31,7 +31,7 @@ func sampleState(t *testing.T, stateDir string) PhaseState {
 		BaseSHA:        stateTestBase,
 		HeadRef:        "feat/pr",
 		BaseRef:        "main",
-		HeadRepository: "example/freshayes",
+		HeadRepository: "example/minao",
 		TrustedHead:    true,
 		CheckoutRef:    stateTestHead,
 		Provider:       "deepseek",
@@ -46,8 +46,8 @@ func sampleState(t *testing.T, stateDir string) PhaseState {
 			HeadSHA: stateTestHead,
 		},
 		Request: review.ReviewRequest{
-			ID:           "freshayes-pr-42-222222222222",
-			Repository:   "example/freshayes",
+			ID:           "minao-pr-42-222222222222",
+			Repository:   "example/minao",
 			Subject:      "pull request #42",
 			Title:        "Synthetic PR",
 			Instructions: "Review pull request #42.",

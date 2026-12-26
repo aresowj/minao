@@ -13,11 +13,11 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/review"
 )
 
-const testRepo = "example/freshayes"
+const testRepo = "example/minao"
 
 type fakeReview struct {
 	ID    int64
@@ -323,7 +323,7 @@ func newTestPublisher(t *testing.T, g *fakeGitHub, opts PublisherOptions) *Publi
 		opts.ExpectedHeadSHA = testHeadSHA
 	}
 	if opts.Metadata.Provider == "" {
-		opts.Metadata = RunMetadata{Provider: "deepseek", Harness: "opencode", Model: "flash", Effort: "high", WorkflowRunURL: "https://github.com/example/freshayes/actions/runs/7"}
+		opts.Metadata = RunMetadata{Provider: "deepseek", Harness: "opencode", Model: "flash", Effort: "high", WorkflowRunURL: "https://github.com/example/minao/actions/runs/7"}
 	}
 	p, err := NewPublisher(opts)
 	if err != nil {
@@ -444,7 +444,7 @@ func TestSubmitReviewSubmitsExactPayloadAndTruncates(t *testing.T) {
 	if strings.Contains(payload.Body, "ai-review-sha") {
 		t.Fatal("review payload must never contain the status stamp")
 	}
-	if posts[0].Path != "/repos/example/freshayes/pulls/42/reviews" {
+	if posts[0].Path != "/repos/example/minao/pulls/42/reviews" {
 		t.Fatalf("review path = %q", posts[0].Path)
 	}
 	// A small body is not truncated and keeps HTML characters unescaped on the wire.
@@ -602,8 +602,8 @@ func TestDismissSupersededRestrictsToBotAndPaginates(t *testing.T) {
 	if len(puts) != 2 {
 		t.Fatalf("dismissal PUTs = %d, want 2", len(puts))
 	}
-	if puts[0].Path != "/repos/example/freshayes/pulls/42/reviews/111/dismissals" ||
-		puts[1].Path != "/repos/example/freshayes/pulls/42/reviews/444/dismissals" {
+	if puts[0].Path != "/repos/example/minao/pulls/42/reviews/111/dismissals" ||
+		puts[1].Path != "/repos/example/minao/pulls/42/reviews/444/dismissals" {
 		t.Fatalf("dismissal paths = %s, %s", puts[0].Path, puts[1].Path)
 	}
 	var payload struct {
@@ -725,7 +725,7 @@ func TestPublisherLifecycleStatusSubmissionAndStamping(t *testing.T) {
 	for _, want := range []string{
 		"✅ **AI PR Review Completed**",
 		"- **Review verdict:** REQUEST_CHANGES",
-		"https://github.com/example/freshayes/actions/runs/7",
+		"https://github.com/example/minao/actions/runs/7",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("status body missing %q:\n%s", want, body)
@@ -766,7 +766,7 @@ func TestPublisherFallbackCommentDismissesStaleAndStamps(t *testing.T) {
 		t.Fatal("COMMENT submission must look up stale reviews")
 	}
 	puts := filterRequests(requests, http.MethodPut, "/dismissals")
-	if len(puts) != 1 || puts[0].Path != "/repos/example/freshayes/pulls/42/reviews/111/dismissals" {
+	if len(puts) != 1 || puts[0].Path != "/repos/example/minao/pulls/42/reviews/111/dismissals" {
 		t.Fatalf("dismissal PUTs = %+v", puts)
 	}
 	status := filterRequests(requests, http.MethodPost, "/issues/42/comments")

@@ -1,4 +1,4 @@
-module github.com/aresowj/freshayes
+module github.com/aresowj/minao
 
 go 1.27.0
 

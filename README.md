@@ -1,8 +1,8 @@
-# freshayes
+# Minao
 
 Independent reviews from AI and humans.
 
-FreshAyes is a private, standalone review CLI and GitHub Actions integration.
+Minao is a private, standalone review CLI and GitHub Actions integration.
 The v0.1.0 release is produced by a private cross-platform pipeline for Linux,
 macOS, and Windows (`amd64` and `arm64`). Defaults are read-only and
 non-publishing; no daemon, database, dynamic code plugins, MCP server, public
@@ -10,14 +10,14 @@ package, or public release surface is included.
 
 ## Usage
 
-The CLI entry point is `cmd/freshayes`:
+The CLI entry point is `cmd/minao`:
 
 ```bash
-go run ./cmd/freshayes review --help
-go run ./cmd/freshayes --help
-go run ./cmd/freshayes providers
-go run ./cmd/freshayes config show
-go run ./cmd/freshayes doctor --discovery-only
+go run ./cmd/minao review --help
+go run ./cmd/minao --help
+go run ./cmd/minao providers
+go run ./cmd/minao config show
+go run ./cmd/minao doctor --discovery-only
 ```
 
 See [docs/cli.md](docs/cli.md) for input modes, flags, exit codes, and output
@@ -31,7 +31,7 @@ For GitHub automation, the reference workflow lives at
 and the trusted Claude composite action at
 [actions/claude/action.yml](actions/claude/action.yml).
 [Configure the private release token, version and SHA-256 pins](docs/release.md#configuring-a-consumer-workflow)
-before enabling the workflow. The consumer needs no FreshAyes source checkout.
+before enabling the workflow. The consumer needs no Minao source checkout.
 
 ## Releases
 
@@ -39,7 +39,7 @@ Private releases are built with GoReleaser v2, verified per platform, and
 published only from authorized `v*` tags on tested `main` in the private
 repository. See [docs/release.md](docs/release.md) for the release procedure,
 artifact names and members, checksums, the read-only
-`FRESHAYES_RELEASE_TOKEN` used to fetch private assets, rollback, and the
+`MINAO_RELEASE_TOKEN` used to fetch private assets, rollback, and the
 v0.1.0 handoff checks. See [docs/rename.md](docs/rename.md) for renaming the
 brand, module, or release identity.
 

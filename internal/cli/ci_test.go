@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/review"
 )
 
 type ciCLIRecord struct {
@@ -212,7 +212,7 @@ func TestCICLIPrepareExecuteFinalizeLocalAndBlockingExitZero(t *testing.T) {
 		},
 	}
 	opts := isolatedOptions(t,
-		"FRESHAYES_GITHUB_API_URL="+server.server.URL,
+		"MINAO_GITHUB_API_URL="+server.server.URL,
 		"GITHUB_REPOSITORY=example/review",
 		"GH_TOKEN=ci-cli-token-canary-value",
 		"DEEPSEEK_API_KEY=ci-cli-key-canary-value",
@@ -320,7 +320,7 @@ func TestCICLIResumeOAuthActionPublishesApproval(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	server := newCICLIServer(t, repo.headOID, repo.baseOID)
 	opts := isolatedOptions(t,
-		"FRESHAYES_GITHUB_API_URL="+server.server.URL,
+		"MINAO_GITHUB_API_URL="+server.server.URL,
 		"GITHUB_REPOSITORY=example/review",
 		"GH_TOKEN=ci-cli-oauth-canary",
 		"CLAUDE_CODE_OAUTH_TOKEN=ci-cli-oauth-token-canary",
@@ -438,9 +438,9 @@ func TestReferenceWorkflowPreservesWContractAndTrustedComposite(t *testing.T) {
 		"Run Claude PR review via Claude Code",
 		"Fail over to the next provider after a Claude quota, rate-limit, or auth error",
 		"Run isolated PR review (includes preflight connectivity check)",
-		"uses: ./.github/actions/freshayes-claude",
+		"uses: ./.github/actions/minao-claude",
 		"actions/claude",
-		"${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX",
+		"${RUNNER_TEMP}/minao-trusted.XXXXXXXX",
 		"ci gate --resolve-head --github-output",
 		"ci debounce --github-output",
 		"ci prepare",
@@ -450,7 +450,7 @@ func TestReferenceWorkflowPreservesWContractAndTrustedComposite(t *testing.T) {
 		"if: always()",
 		"reviewers:",
 		"operator only",
-		"FRESHAYES_STATE_DIR",
+		"MINAO_STATE_DIR",
 		"reviewers",
 	} {
 		if !strings.Contains(yml, want) {

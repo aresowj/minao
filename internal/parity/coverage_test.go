@@ -25,7 +25,7 @@ var coverageByCase = map[string]caseCoverage{
 	"PR-002": {
 		goTests:       []string{"TestReviewEventCompatibilityFixtures", "TestParseVerdictLegacyCases", "TestCLISyntheticProcessGateFixtures"},
 		sConsumerOnly: "S scripts/pr-review.sh:122 review_event_from_file() and :295 review-event subcommand (legacy shell CLI; Go exposes output.ParseVerdict/ParseResponse instead)",
-		difference:    "FreshAyes has no review-event CLI subcommand; parser and error contracts are executable Go APIs and invalid CLI requests exit 2.",
+		difference:    "Minao has no review-event CLI subcommand; parser and error contracts are executable Go APIs and invalid CLI requests exit 2.",
 	},
 	"PR-003": {
 		goTests:       []string{"TestReferenceWorkflowCompatibility", "TestLocalPhaseRoundtripUsesOneStatusHandleAndSecretFreeState", "TestCICLIPrepareExecuteFinalizeLocalAndBlockingExitZero"},
@@ -58,7 +58,7 @@ var coverageByCase = map[string]caseCoverage{
 	"PR-027": {
 		goTests:       []string{"TestReferenceWorkflowCompatibility", "TestHookIsolationRestoresPriorValue", "TestLocalPhaseRoundtripUsesOneStatusHandleAndSecretFreeState"},
 		sConsumerOnly: "S scripts/pr-review.test.mjs:2961 restage step `if: always() && steps.fix_checkout.outcome != 'skipped'` restores pr-review-fix-checkout/run-claude-review/runner-cleanup",
-		difference:    "FreshAyes isolates fixes in Go snapshots and restores hooks in ci finalize; the trusted composite is staged from the isolated bundle.",
+		difference:    "Minao isolates fixes in Go snapshots and restores hooks in ci finalize; the trusted composite is staged from the isolated bundle.",
 	},
 	"PR-028": {
 		goTests:       []string{"TestEmbeddedRegistryDefaults", "TestBuildClaudePromptAndArgsAutoFixContract", "TestClaudePermissionRules", "TestExpectedCallsExecuteWithStubbedExecutables"},
@@ -225,7 +225,7 @@ func TestParityDocsRecordEvidenceAndIntentionalDifferences(t *testing.T) {
 		"gh workflow run on-demand-pr-review.yml --ref feat/synthetic -f pr_number=42",
 		"evaluateReviewState",
 		"buildWorkflowDispatchArgs",
-		"example/freshayes",
+		"example/minao",
 	} {
 		if !strings.Contains(docs, want) {
 			t.Errorf("docs/parity.md missing %q", want)

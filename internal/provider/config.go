@@ -12,11 +12,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/brand"
+	"github.com/aresowj/minao/internal/brand"
 )
 
 const (
-	// ConfigVersion is the schema version for FreshAyes config.json files.
+	// ConfigVersion is the schema version for Minao config.json files.
 	ConfigVersion = 1
 	// maxConfigFileBytes bounds trusted configuration input.
 	maxConfigFileBytes = 1 << 20
@@ -42,7 +42,7 @@ type Config struct {
 // LoadOptions controls configuration discovery and trust.
 type LoadOptions struct {
 	// ProjectRoot is the checkout or directory under review. Its
-	// .freshayes/config.json is ignored unless explicitly trusted locally.
+	// .minao/config.json is ignored unless explicitly trusted locally.
 	ProjectRoot string
 	// TrustedRoot is a separate trusted checkout/config root, required in CI.
 	TrustedRoot string
@@ -50,7 +50,7 @@ type LoadOptions struct {
 	TrustProjectConfig bool
 	// CI requires a separate TrustedRoot and never reads ProjectRoot config.
 	CI bool
-	// ConfigDir overrides os.UserConfigDir()/freshayes for personal files.
+	// ConfigDir overrides os.UserConfigDir()/minao for personal files.
 	ConfigDir string
 	// Explicit holds CLI-level overrides with the highest precedence.
 	Explicit Settings
@@ -75,7 +75,7 @@ type providerOverlay struct {
 }
 
 // Load merges configuration in descending precedence: explicit CLI settings,
-// trusted project .freshayes/config.json, personal config.json and
+// trusted project .minao/config.json, personal config.json and
 // providers.json, then embedded defaults. Untrusted project configuration is
 // ignored; CI requires TrustedRoot to be separate from ProjectRoot.
 func Load(opts LoadOptions) (Config, error) {

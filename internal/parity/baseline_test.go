@@ -182,7 +182,7 @@ func TestFixtureCategoriesAndExpectations(t *testing.T) {
 		len(e.PriorReviewStamps) == 0 || len(e.Manifests) == 0 || len(e.ExpectedCalls) == 0 || len(e.ScopeInputs) == 0 {
 		t.Fatal("all required fixture categories must be populated")
 	}
-	if e.SyntheticRepository != "example/freshayes" {
+	if e.SyntheticRepository != "example/minao" {
 		t.Fatalf("synthetic repository = %q", e.SyntheticRepository)
 	}
 	for _, call := range e.ExpectedCalls {
@@ -365,18 +365,18 @@ func TestValidatorRejectsRealNetworkCallsAndPrivateData(t *testing.T) {
 	})
 	t.Run("disallowed url in fixture", func(t *testing.T) {
 		mut := cloneBaseline(t, b)
-		mut.Events.FakeGHResponses[0].Body.(map[string]any)["callback"] = "https://api.github.com/repos/example/freshayes"
+		mut.Events.FakeGHResponses[0].Body.(map[string]any)["callback"] = "https://api.github.com/repos/example/minao"
 		requireInvalid(t, mut, "disallowed network URL")
 	})
 	t.Run("url endpoint", func(t *testing.T) {
 		mut := cloneBaseline(t, b)
-		mut.Events.FakeGHResponses[0].Request.Endpoint = "https://api.github.com/repos/example/freshayes/pulls/42"
+		mut.Events.FakeGHResponses[0].Request.Endpoint = "https://api.github.com/repos/example/minao/pulls/42"
 		requireInvalid(t, mut, "must not be a URL")
 	})
 	t.Run("other repo endpoint", func(t *testing.T) {
 		mut := cloneBaseline(t, b)
-		mut.Events.FakeGHResponses[0].Request.Endpoint = "repos/other/freshayes/pulls/42"
-		requireInvalid(t, mut, "must target repos/example/freshayes/")
+		mut.Events.FakeGHResponses[0].Request.Endpoint = "repos/other/minao/pulls/42"
+		requireInvalid(t, mut, "must target repos/example/minao/")
 	})
 	t.Run("network command in expected call", func(t *testing.T) {
 		mut := cloneBaseline(t, b)
@@ -420,7 +420,7 @@ func TestValidatorRejectsRealNetworkCallsAndPrivateData(t *testing.T) {
 // oracles mirror the legacy contracts without copying legacy scripts, and the
 // stub mode acts as a deterministic stubbed executable.
 func TestParityProcessHelper(t *testing.T) {
-	mode := os.Getenv("FRESHAYES_PARITY_HELPER")
+	mode := os.Getenv("MINAO_PARITY_HELPER")
 	if mode == "" {
 		return
 	}
@@ -451,10 +451,10 @@ func TestParityProcessHelper(t *testing.T) {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		os.Exit(0)
 	case "stub":
-		program := os.Getenv("FRESHAYES_STUB_PROGRAM")
-		argsJSON := os.Getenv("FRESHAYES_STUB_ARGS_JSON")
+		program := os.Getenv("MINAO_STUB_PROGRAM")
+		argsJSON := os.Getenv("MINAO_STUB_ARGS_JSON")
 		fmt.Printf("STUB %s %s\n", program, argsJSON)
-		code, _ := strconv.Atoi(os.Getenv("FRESHAYES_STUB_EXIT_CODE"))
+		code, _ := strconv.Atoi(os.Getenv("MINAO_STUB_EXIT_CODE"))
 		os.Exit(code)
 	default:
 		os.Exit(92)
@@ -551,7 +551,7 @@ func isExcludedScopeFile(name string) bool {
 
 func isolatedEnv(mode, home string) []string {
 	env := []string{
-		"FRESHAYES_PARITY_HELPER=" + mode,
+		"MINAO_PARITY_HELPER=" + mode,
 		"HOME=" + home,
 		"USERPROFILE=" + home,
 		"TEMP=" + home,
@@ -740,9 +740,9 @@ func TestExpectedCallsExecuteWithStubbedExecutables(t *testing.T) {
 				t.Fatalf("marshal call args: %v", err)
 			}
 			stdout, stderr, code := runIsolatedHelper(t, "stub", nil,
-				"FRESHAYES_STUB_PROGRAM="+call.Program,
-				"FRESHAYES_STUB_ARGS_JSON="+string(argsJSON),
-				"FRESHAYES_STUB_EXIT_CODE="+strconv.Itoa(call.ExitCode),
+				"MINAO_STUB_PROGRAM="+call.Program,
+				"MINAO_STUB_ARGS_JSON="+string(argsJSON),
+				"MINAO_STUB_EXIT_CODE="+strconv.Itoa(call.ExitCode),
 			)
 			if code != call.ExitCode {
 				t.Fatalf("call %s exit = %d, want %d (stdout %q stderr %q)", call.ID, code, call.ExitCode, stdout, stderr)

@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/runtime"
 )
 
 const (

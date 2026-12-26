@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aresowj/freshayes/internal/brand"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const (

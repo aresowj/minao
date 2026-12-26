@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func rawSkillTarball(t *testing.T, write func(*tar.Writer)) []byte {
@@ -308,7 +308,7 @@ func TestInstallPinnedSkillsEntrypointAndTrackedRemoval(t *testing.T) {
 	capturePath := filepath.Join(t.TempDir(), "git-captures.jsonl")
 	gitBinary := stageTestExecutable(t, filepath.Join(t.TempDir(), "bin"), "git")
 	env := append(os.Environ(),
-		"FRESHAYES_FAKE_HELPER=auto",
+		"MINAO_FAKE_HELPER=auto",
 		"FAKE_CAPTURE="+capturePath,
 		"FAKE_GIT_TRACKED=.opencode/skills/evil/SKILL.md\n",
 	)
@@ -415,7 +415,7 @@ func TestScrubProjectConfigWithFakeGitHidesTrackedRemovals(t *testing.T) {
 	capturePath := filepath.Join(t.TempDir(), "git-captures.jsonl")
 	gitBinary := stageTestExecutable(t, filepath.Join(t.TempDir(), "bin"), "git")
 	env := append(os.Environ(),
-		"FRESHAYES_FAKE_HELPER=auto",
+		"MINAO_FAKE_HELPER=auto",
 		"FAKE_CAPTURE="+capturePath,
 		"FAKE_GIT_TRACKED=opencode.json\n.opencode/plugin/evil.js\n",
 	)

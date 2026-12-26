@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // Gate evaluates the trigger decision from event data. It performs no network
@@ -231,7 +231,7 @@ func parseDispatchReviewers(eventName string, payload []byte) ([]string, error) 
 
 func (r *Runner) eventIdentity() (string, int) {
 	repo := strings.TrimSpace(r.env("GITHUB_REPOSITORY"))
-	prNumber, _ := strconv.Atoi(strings.TrimSpace(r.env("FRESHAYES_CI_PR_NUMBER")))
+	prNumber, _ := strconv.Atoi(strings.TrimSpace(r.env("MINAO_CI_PR_NUMBER")))
 	eventName := r.env("GITHUB_EVENT_NAME")
 	if eventName != "" {
 		if event, err := r.parseEvent(eventName, "", nil); err == nil {

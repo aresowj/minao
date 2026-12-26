@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // PreparedAction is opaque prepared state owned by an Action-backed backend.

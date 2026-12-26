@@ -1,5 +1,5 @@
 // Package ci implements the reference GitHub Actions bridge phases for
-// FreshAyes: gate, debounce, prepare, execute/resume, and finalize. Phases
+// Minao: gate, debounce, prepare, execute/resume, and finalize. Phases
 // exchange a versioned, checksummed, credential-free state file and one durable
 // status-comment handle stored in a private temporary directory.
 package ci
@@ -16,12 +16,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/engine"
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	rt "github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	rt "github.com/aresowj/minao/internal/runtime"
 )
 
 const (

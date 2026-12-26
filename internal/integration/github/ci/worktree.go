@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/engine"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/review"
-	rt "github.com/aresowj/freshayes/internal/runtime"
-	"github.com/aresowj/freshayes/internal/workspace"
+	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/review"
+	rt "github.com/aresowj/minao/internal/runtime"
+	"github.com/aresowj/minao/internal/workspace"
 )
 
 type actionWorktreeChecker struct {

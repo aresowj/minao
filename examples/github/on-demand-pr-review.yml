@@ -68,45 +68,45 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "dir=$(mktemp -d "${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+          echo "dir=$(mktemp -d "${RUNNER_TEMP}/minao-trusted.XXXXXXXX")" >> "$GITHUB_OUTPUT"
 
       - &install
-        name: Install verified FreshAyes bundle
+        name: Install verified Minao bundle
         shell: bash
         working-directory: ${{ steps.trusted.outputs.dir }}
         env:
-          GH_TOKEN: ${{ secrets.FRESHAYES_RELEASE_TOKEN }}
-          RELEASE_VERSION: ${{ vars.FRESHAYES_VERSION }}
-          SHA256_AMD64: ${{ vars.FRESHAYES_SHA256_AMD64 }}
-          SHA256_ARM64: ${{ vars.FRESHAYES_SHA256_ARM64 }}
+          GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN }}
+          RELEASE_VERSION: ${{ vars.MINAO_VERSION }}
+          SHA256_AMD64: ${{ vars.MINAO_SHA256_AMD64 }}
+          SHA256_ARM64: ${{ vars.MINAO_SHA256_ARM64 }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?Missing FRESHAYES_RELEASE_TOKEN}"
-          [[ "$RELEASE_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?([+][a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid FRESHAYES_VERSION" >&2; exit 1; }
+          : "${GH_TOKEN:?Missing MINAO_RELEASE_TOKEN}"
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?([+][a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid MINAO_VERSION" >&2; exit 1; }
           case "$RUNNER_ARCH" in
             X64) arch=amd64; expected="$SHA256_AMD64" ;;
             ARM64) arch=arm64; expected="$SHA256_ARM64" ;;
             *) echo "Unsupported Linux runner architecture" >&2; exit 1 ;;
           esac
           [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Missing or invalid SHA-256 pin" >&2; exit 1; }
-          archive="freshayes_${RELEASE_VERSION}_linux_${arch}.tar.gz"
-          gh release download "v${RELEASE_VERSION}" --repo aresowj/freshayes --pattern "$archive"
+          archive="minao_${RELEASE_VERSION}_linux_${arch}.tar.gz"
+          gh release download "v${RELEASE_VERSION}" --repo aresowj/minao --pattern "$archive"
           unset GH_TOKEN
           printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
-          tar -xzf "$archive" --no-same-owner freshayes actions/claude/action.yml
-          version="$(./freshayes --version)"
-          [[ "$version" == "freshayes $RELEASE_VERSION" ]] || { echo "Release version mismatch" >&2; exit 1; }
+          tar -xzf "$archive" --no-same-owner minao actions/claude/action.yml
+          version="$(./minao --version)"
+          [[ "$version" == "minao $RELEASE_VERSION" ]] || { echo "Release version mismatch" >&2; exit 1; }
 
       - name: Decide whether a review for this PR is already running
         id: decide
         shell: bash
         env:
-          FRESHAYES_BIN: ${{ steps.trusted.outputs.dir }}/freshayes
+          MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          "$FRESHAYES_BIN" ci debounce --github-output
+          "$MINAO_BIN" ci debounce --github-output
 
       - name: Clean up trusted reviewer
         if: always()
@@ -139,10 +139,10 @@ jobs:
         id: decide
         shell: bash
         env:
-          FRESHAYES_BIN: ${{ steps.trusted.outputs.dir }}/freshayes
+          MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
         run: |
           set -euo pipefail
-          "$FRESHAYES_BIN" ci gate --github-output
+          "$MINAO_BIN" ci gate --github-output
 
       - name: Clean up trusted reviewer
         if: always()
@@ -182,7 +182,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
-          path: .freshayes-trusted
+          path: .minao-trusted
           persist-credentials: false
 
       - name: Isolate consumer policy
@@ -191,7 +191,7 @@ jobs:
           TRUSTED_ROOT: ${{ steps.trusted.outputs.dir }}
         run: |
           set -euo pipefail
-          mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${TRUSTED_ROOT}/checkout"
+          mv -- "${GITHUB_WORKSPACE}/.minao-trusted" "${TRUSTED_ROOT}/checkout"
 
       - name: Resolve the PR head to review
         # Fails closed on API errors or unusable SHAs, and only checks out an
@@ -200,11 +200,11 @@ jobs:
         id: pr_head
         shell: bash
         env:
-          FRESHAYES_BIN: ${{ steps.trusted.outputs.dir }}/freshayes
+          MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          "$FRESHAYES_BIN" ci gate --resolve-head --github-output
+          "$MINAO_BIN" ci gate --resolve-head --github-output
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -217,9 +217,9 @@ jobs:
         id: prepare
         shell: bash
         env:
-          FRESHAYES_BIN: ${{ steps.trusted.outputs.dir }}/freshayes
+          MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
-          FRESHAYES_STATE_DIR: ${{ runner.temp }}/freshayes-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -234,15 +234,15 @@ jobs:
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          FRESHAYES_FRESH_OPENCODE: "true"
-          FRESHAYES_INSTALL_SKILLS: "true"
+          MINAO_FRESH_OPENCODE: "true"
+          MINAO_INSTALL_SKILLS: "true"
           PR_REVIEW_FRESH_OPENCODE: "true"
           PR_REVIEW_INSTALL_SKILLS: "true"
         run: |
           set -euo pipefail
-          "$FRESHAYES_BIN" ci prepare \
-            --state-dir "$FRESHAYES_STATE_DIR" \
-            --trusted-root "${FRESHAYES_BIN%/*}" \
+          "$MINAO_BIN" ci prepare \
+            --state-dir "$MINAO_STATE_DIR" \
+            --trusted-root "${MINAO_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \
             --workspace "$GITHUB_WORKSPACE" \
             --github-output
@@ -257,18 +257,18 @@ jobs:
         run: |
           set -euo pipefail
           src="${TRUSTED_DIR}/actions/claude"
-          dst=".github/actions/freshayes-claude"
+          dst=".github/actions/minao-claude"
           if [[ ! -f "$src/action.yml" ]]; then
             echo "ERROR: trusted Claude composite action is missing from the isolated bundle." >&2
             exit 1
           fi
           mkdir -p .git/info
-          grep -qxF '.github/actions/freshayes-claude/' .git/info/exclude 2>/dev/null \
-            || printf '\n.github/actions/freshayes-claude/\n' >> .git/info/exclude
+          grep -qxF '.github/actions/minao-claude/' .git/info/exclude 2>/dev/null \
+            || printf '\n.github/actions/minao-claude/\n' >> .git/info/exclude
           rm -rf -- "$dst"
           mkdir -p "$dst"
           cp -R "$src/." "$dst/"
-          git ls-files -z -- .github/actions/freshayes-claude \
+          git ls-files -z -- .github/actions/minao-claude \
             | xargs -0 -r git update-index --assume-unchanged --
 
       - name: Run Claude PR review via Claude Code
@@ -276,7 +276,7 @@ jobs:
         if: steps.prepare.outputs.auth_mode == 'oauth' || steps.prepare.outputs.auth_mode == 'wif'
         continue-on-error: true
         timeout-minutes: 25
-        uses: ./.github/actions/freshayes-claude
+        uses: ./.github/actions/minao-claude
         with:
           auth-mode: ${{ steps.prepare.outputs.auth_mode }}
           claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -297,9 +297,9 @@ jobs:
         timeout-minutes: 45
         shell: bash
         env:
-          FRESHAYES_BIN: ${{ steps.trusted.outputs.dir }}/freshayes
+          MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
-          FRESHAYES_STATE_DIR: ${{ runner.temp }}/freshayes-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXECUTION_FILE: ${{ steps.claude_review.outputs.execution_file }}
           CLAUDE_OUTCOME: ${{ steps.claude_review.outcome }}
@@ -316,9 +316,9 @@ jobs:
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          FRESHAYES_FRESH_OPENCODE: "true"
-          FRESHAYES_INSTALL_SKILLS: "true"
-          FRESHAYES_STEP_DEADLINE_SECONDS: "2400"
+          MINAO_FRESH_OPENCODE: "true"
+          MINAO_INSTALL_SKILLS: "true"
+          MINAO_STEP_DEADLINE_SECONDS: "2400"
         run: |
           set -euo pipefail
           case "${CLAUDE_OUTCOME:-failure}" in
@@ -326,14 +326,14 @@ jobs:
             failure) action_outcome="failure" ;;
             *) action_outcome="failure" ;;
           esac
-          "$FRESHAYES_BIN" ci resume \
-            --state-dir "$FRESHAYES_STATE_DIR" \
-            --trusted-root "${FRESHAYES_BIN%/*}" \
+          "$MINAO_BIN" ci resume \
+            --state-dir "$MINAO_STATE_DIR" \
+            --trusted-root "${MINAO_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \
             --workspace "$GITHUB_WORKSPACE" \
             --execution-file "${EXECUTION_FILE:-}" \
             --action-outcome "$action_outcome" \
-            --step-budget "${FRESHAYES_STEP_DEADLINE_SECONDS}" \
+            --step-budget "${MINAO_STEP_DEADLINE_SECONDS}" \
             --github-output
 
       - name: Run isolated PR review (includes preflight connectivity check)
@@ -341,9 +341,9 @@ jobs:
         timeout-minutes: 65
         shell: bash
         env:
-          FRESHAYES_BIN: ${{ steps.trusted.outputs.dir }}/freshayes
+          MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
-          FRESHAYES_STATE_DIR: ${{ runner.temp }}/freshayes-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -358,27 +358,27 @@ jobs:
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          FRESHAYES_FRESH_OPENCODE: "true"
-          FRESHAYES_INSTALL_SKILLS: "true"
+          MINAO_FRESH_OPENCODE: "true"
+          MINAO_INSTALL_SKILLS: "true"
           PR_REVIEW_FRESH_OPENCODE: "true"
           PR_REVIEW_INSTALL_SKILLS: "true"
-          FRESHAYES_STEP_DEADLINE_SECONDS: "3600"
+          MINAO_STEP_DEADLINE_SECONDS: "3600"
         run: |
           set -euo pipefail
-          "$FRESHAYES_BIN" ci execute \
-            --state-dir "$FRESHAYES_STATE_DIR" \
-            --trusted-root "${FRESHAYES_BIN%/*}" \
+          "$MINAO_BIN" ci execute \
+            --state-dir "$MINAO_STATE_DIR" \
+            --trusted-root "${MINAO_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \
             --workspace "$GITHUB_WORKSPACE" \
-            --step-budget "${FRESHAYES_STEP_DEADLINE_SECONDS}" \
+            --step-budget "${MINAO_STEP_DEADLINE_SECONDS}" \
             --github-output
 
       - name: Finalize PR review status comment
         if: always()
         shell: bash
         env:
-          FRESHAYES_BIN: ${{ steps.trusted.outputs.dir }}/freshayes
-          FRESHAYES_STATE_DIR: ${{ runner.temp }}/freshayes-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
+          MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JOB_STATUS: ${{ job.status }}
           FAILURE_FROM: ${{ steps.claude_resume.outcome }}
@@ -388,8 +388,8 @@ jobs:
           if [[ "$status" == "success" && "${FAILURE_FROM:-}" == "failure" ]]; then
             status="failure"
           fi
-          "$FRESHAYES_BIN" ci finalize \
-            --state-dir "$FRESHAYES_STATE_DIR" \
+          "$MINAO_BIN" ci finalize \
+            --state-dir "$MINAO_STATE_DIR" \
             --workspace "$GITHUB_WORKSPACE" \
             --job-status "$status" \
             --github-output
@@ -401,17 +401,17 @@ jobs:
         if: always()
         shell: bash
         env:
-          FRESHAYES_STATE_DIR: ${{ runner.temp }}/freshayes-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
           if [[ -f "${GITHUB_WORKSPACE}/.git/config" ]] && command -v git >/dev/null 2>&1; then
             current="$(git -C "$GITHUB_WORKSPACE" config --local --get core.hooksPath 2>/dev/null || true)"
             case "$current" in
-              *freshayes-pr-*) git -C "$GITHUB_WORKSPACE" config --local --unset core.hooksPath >/dev/null 2>&1 || true ;;
+              *minao-pr-*) git -C "$GITHUB_WORKSPACE" config --local --unset core.hooksPath >/dev/null 2>&1 || true ;;
             esac
           fi
-          case "${FRESHAYES_STATE_DIR:-}" in
-            "${RUNNER_TEMP:-/nonexistent}"/*) rm -rf -- "$FRESHAYES_STATE_DIR" ;;
+          case "${MINAO_STATE_DIR:-}" in
+            "${RUNNER_TEMP:-/nonexistent}"/*) rm -rf -- "$MINAO_STATE_DIR" ;;
           esac
 
       - name: Clean up trusted reviewer

@@ -10,15 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/backend/claude"
-	"github.com/aresowj/freshayes/internal/engine"
-	ci "github.com/aresowj/freshayes/internal/integration/github/ci"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/backend/claude"
+	"github.com/aresowj/minao/internal/engine"
+	ci "github.com/aresowj/minao/internal/integration/github/ci"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // RegisterCICommands registers the GitHub Actions CI bridge command family.
-// cmd/freshayes calls this after RegisterCommands; it is a separate function so
+// cmd/minao calls this after RegisterCommands; it is a separate function so
 // callers that want only the local commands are unaffected.
 func RegisterCICommands(r *Registry) error {
 	if r == nil {
@@ -34,12 +34,12 @@ func RegisterCICommands(r *Registry) error {
 
 func ciUsage() string {
 	return `Usage:
-  freshayes ci gate [flags]
-  freshayes ci debounce [flags]
-  freshayes ci prepare [flags]
-  freshayes ci execute [flags]
-  freshayes ci resume [flags]
-  freshayes ci finalize [flags]
+  minao ci gate [flags]
+  minao ci debounce [flags]
+  minao ci prepare [flags]
+  minao ci execute [flags]
+  minao ci resume [flags]
+  minao ci finalize [flags]
 
 GitHub Actions bridge phases for the reference on-demand PR review workflow.
 Events are read from GITHUB_EVENT_PATH as data; phase state and one durable
@@ -301,7 +301,7 @@ func (a *App) ciValue(parsed ciArgs, name string, envNames ...string) string {
 }
 
 func (a *App) ciStateDir(parsed ciArgs) string {
-	return a.ciValue(parsed, "state-dir", "FRESHAYES_CI_STATE_DIR", "FRESHAYES_STATE_DIR")
+	return a.ciValue(parsed, "state-dir", "MINAO_CI_STATE_DIR", "MINAO_STATE_DIR")
 }
 
 func (a *App) ciWorkspace(parsed ciArgs) string {
@@ -468,8 +468,8 @@ func runCIPrepare(ctx context.Context, app *App, args []string) int {
 	}
 	eventName, eventPath, repo, runID := app.ciContextValues(parsed)
 	stateDir := app.ciStateDir(parsed)
-	trustedRoot := app.ciValue(parsed, "trusted-root", "FRESHAYES_TRUSTED_BUNDLE")
-	policyRoot := app.ciValue(parsed, "policy-root", "FRESHAYES_TRUSTED_ROOT")
+	trustedRoot := app.ciValue(parsed, "trusted-root", "MINAO_TRUSTED_BUNDLE")
+	policyRoot := app.ciValue(parsed, "policy-root", "MINAO_TRUSTED_ROOT")
 	workspace := app.ciWorkspace(parsed)
 	if strings.TrimSpace(workspace) == "" {
 		workspace = app.WorkDir()
@@ -489,7 +489,7 @@ func runCIPrepare(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return exitForError(err)
 	}
-	fmt.Fprintf(app.Stderr(), "freshayes ci: review manifest: provider=%s harness=%s model=%s effort=%s auth_mode=%s auto_fix=%t skip=%t prompt_bytes=%d prompt_sha256=%s\n",
+	fmt.Fprintf(app.Stderr(), "minao ci: review manifest: provider=%s harness=%s model=%s effort=%s auth_mode=%s auto_fix=%t skip=%t prompt_bytes=%d prompt_sha256=%s\n",
 		result.Provider, result.Harness, result.Model, result.Effort, result.AuthMode,
 		result.AutoFix, result.Skip, result.PromptBytes, result.PromptSHA256)
 	outputs := [][2]string{
@@ -553,8 +553,8 @@ func runCIRun(ctx context.Context, app *App, args []string, resume bool) int {
 	}
 	req := ci.RunRequest{
 		StateDir:        app.ciStateDir(parsed),
-		TrustedRoot:     app.ciValue(parsed, "trusted-root", "FRESHAYES_TRUSTED_BUNDLE"),
-		PolicyRoot:      app.ciValue(parsed, "policy-root", "FRESHAYES_TRUSTED_ROOT"),
+		TrustedRoot:     app.ciValue(parsed, "trusted-root", "MINAO_TRUSTED_BUNDLE"),
+		PolicyRoot:      app.ciValue(parsed, "policy-root", "MINAO_TRUSTED_ROOT"),
 		Workspace:       workspace,
 		StepBudget:      stepBudget,
 		TimeoutOverride: timeoutOverride,
@@ -682,7 +682,7 @@ func appendGitHubOutputs(path string, outputs [][2]string) error {
 			}
 			continue
 		}
-		delimiter := "FRESHAYES_EOF"
+		delimiter := "MINAO_EOF"
 		for strings.Contains(value, delimiter) {
 			delimiter += "_X"
 		}

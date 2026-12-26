@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // ErrMalformedResponse identifies a response whose structured content could
@@ -90,7 +90,7 @@ type ParseOptions struct {
 }
 
 // Envelope is the structured representation accepted either as the entire
-// response or inside one fenced block tagged freshayes-review.
+// response or inside one fenced block tagged minao-review.
 type Envelope struct {
 	Verdict     string           `json:"verdict,omitempty"`
 	Summary     string           `json:"summary,omitempty"`
@@ -155,7 +155,7 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 
 	env, err := decodeEnvelope([]byte(block))
 	if err != nil {
-		return review.ExecutionResult{}, malformed("invalid freshayes-review block: %v", err)
+		return review.ExecutionResult{}, malformed("invalid minao-review block: %v", err)
 	}
 	if err := validateEnvelopeFindings(env); err != nil {
 		return review.ExecutionResult{}, err
@@ -323,7 +323,7 @@ func extractStructuredBlock(text string) (string, bool, error) {
 		if !ok {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(info), "freshayes-review") {
+		if strings.EqualFold(strings.TrimSpace(info), "minao-review") {
 			inTarget = true
 			targetChar = fenceChar
 			targetLen = fenceLen
@@ -336,13 +336,13 @@ func extractStructuredBlock(text string) (string, bool, error) {
 		otherLen = fenceLen
 	}
 	if inTarget {
-		return "", false, fmt.Errorf("unterminated freshayes-review block starting at line %d", targetStart)
+		return "", false, fmt.Errorf("unterminated minao-review block starting at line %d", targetStart)
 	}
 	if len(blocks) == 0 {
 		return "", false, nil
 	}
 	if len(blocks) > 1 {
-		return "", false, fmt.Errorf("multiple freshayes-review blocks found")
+		return "", false, fmt.Errorf("multiple minao-review blocks found")
 	}
 	return blocks[0], true, nil
 }

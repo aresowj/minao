@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // DowngradeReason is the stable machine-readable reason auto-fix is disabled.

@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // ErrorKind classifies backend failures for callers and diagnostics. Each

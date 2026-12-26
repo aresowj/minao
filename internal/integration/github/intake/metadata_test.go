@@ -39,7 +39,7 @@ func TestClientRetriesReplayBodyAndReturnsLastFailure(t *testing.T) {
 		if got := r.Header.Get("Authorization"); got != "Bearer test-token" {
 			t.Errorf("Authorization = %q, want bearer token", got)
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/repos/example/freshayes/issues/42/comments" {
+		if r.Method != http.MethodPost || r.URL.Path != "/repos/example/minao/issues/42/comments" {
 			t.Errorf("request = %s %s", r.Method, r.URL.Path)
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -58,7 +58,7 @@ func TestClientRetriesReplayBodyAndReturnsLastFailure(t *testing.T) {
 	payload := []byte(`{"body":"hello"}`)
 	resp, err := client.Do(context.Background(), Request{
 		Method: http.MethodPost,
-		Path:   "repos/example/freshayes/issues/42/comments",
+		Path:   "repos/example/minao/issues/42/comments",
 		Body:   payload,
 	})
 	if err != nil {
@@ -92,7 +92,7 @@ func TestClientRetriesReplayBodyAndReturnsLastFailure(t *testing.T) {
 	failing := newTestClient(t, failingServer, 0)
 	_, err = failing.Do(context.Background(), Request{
 		Method: http.MethodPost,
-		Path:   "repos/example/freshayes/issues/42/comments",
+		Path:   "repos/example/minao/issues/42/comments",
 		Body:   payload,
 	})
 	if err == nil {
@@ -116,7 +116,7 @@ func TestClientRetriesReplayBodyAndReturnsLastFailure(t *testing.T) {
 	atomic.StoreInt32(&failingAttempts, 0)
 	_, err = failing.Do(context.Background(), Request{
 		Method:      http.MethodPost,
-		Path:        "repos/example/freshayes/issues/42/comments",
+		Path:        "repos/example/minao/issues/42/comments",
 		Body:        payload,
 		MaxAttempts: 1,
 	})
@@ -135,7 +135,7 @@ func TestClientCancellationStopsRetries(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newTestClient(t, server, 0)
-	_, err := client.Get(ctx, "repos/example/freshayes/pulls/42")
+	_, err := client.Get(ctx, "repos/example/minao/pulls/42")
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error = %v, want context.Canceled", err)
 	}
@@ -147,7 +147,7 @@ func TestClientCancellationStopsRetries(t *testing.T) {
 func TestClientPaginationAndOriginGuard(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/example/freshayes/issues/42/comments" {
+		if r.URL.Path != "/repos/example/minao/issues/42/comments" {
 			http.NotFound(w, r)
 			return
 		}
@@ -157,7 +157,7 @@ func TestClientPaginationAndOriginGuard(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("page") {
 		case "", "1":
-			w.Header().Set("Link", `<`+server.URL+`/repos/example/freshayes/issues/42/comments?per_page=100&page=2>; rel="next", <`+server.URL+`/repos/example/freshayes/issues/42/comments?per_page=100&page=2>; rel="last"`)
+			w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/issues/42/comments?per_page=100&page=2>; rel="next", <`+server.URL+`/repos/example/minao/issues/42/comments?per_page=100&page=2>; rel="last"`)
 			_, _ = w.Write([]byte(`[{"id":1},{"id":2}]`))
 		case "2":
 			_, _ = w.Write([]byte(`[{"id":3},{"id":4}]`))
@@ -167,7 +167,7 @@ func TestClientPaginationAndOriginGuard(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newTestClient(t, server, 0)
-	items, err := client.GetPaginated(context.Background(), "repos/example/freshayes/issues/42/comments")
+	items, err := client.GetPaginated(context.Background(), "repos/example/minao/issues/42/comments")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestClientPaginationAndOriginGuard(t *testing.T) {
 	}))
 	defer evil.Close()
 	evilClient := newTestClient(t, evil, 1)
-	if err := evilClient.GetPages(context.Background(), "repos/example/freshayes/issues/42/comments", func(Response) error { return nil }); err == nil {
+	if err := evilClient.GetPages(context.Background(), "repos/example/minao/issues/42/comments", func(Response) error { return nil }); err == nil {
 		t.Fatal("cross-origin pagination link must fail")
 	}
 	if got := atomic.LoadInt32(&otherHits); got != 0 {
@@ -211,7 +211,7 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 	var calls int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
-		if r.URL.Path != "/repos/example/freshayes/pulls/42" {
+		if r.URL.Path != "/repos/example/minao/pulls/42" {
 			http.NotFound(w, r)
 			return
 		}
@@ -220,24 +220,24 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 			"number": 42,
 			"title": "Synthetic PR",
 			"user": {"login": "octocat"},
-			"html_url": "https://github.com/example/freshayes/pull/42",
+			"html_url": "https://github.com/example/minao/pull/42",
 			"draft": false,
-			"head": {"sha": "3333333333333333333333333333333333333333", "ref": "feat/x", "repo": {"full_name": "example/freshayes"}},
-			"base": {"sha": "1111111111111111111111111111111111111111", "ref": "main", "repo": {"full_name": "example/freshayes"}}
+			"head": {"sha": "3333333333333333333333333333333333333333", "ref": "feat/x", "repo": {"full_name": "example/minao"}},
+			"base": {"sha": "1111111111111111111111111111111111111111", "ref": "main", "repo": {"full_name": "example/minao"}}
 		}`))
 	}))
 	defer server.Close()
 	client := newTestClient(t, server, 1)
 
-	pr, err := FetchPullRequest(context.Background(), client, "example/freshayes", 42)
+	pr, err := FetchPullRequest(context.Background(), client, "example/minao", 42)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pr.Repository != "example/freshayes" || pr.Number != 42 || pr.Title != "Synthetic PR" || pr.Author != "octocat" ||
-		pr.URL != "https://github.com/example/freshayes/pull/42" || pr.HeadRef != "feat/x" ||
-		pr.HeadSHA != testSHA || pr.HeadRepository != "example/freshayes" ||
+	if pr.Repository != "example/minao" || pr.Number != 42 || pr.Title != "Synthetic PR" || pr.Author != "octocat" ||
+		pr.URL != "https://github.com/example/minao/pull/42" || pr.HeadRef != "feat/x" ||
+		pr.HeadSHA != testSHA || pr.HeadRepository != "example/minao" ||
 		pr.BaseRef != "main" || pr.BaseSHA != "1111111111111111111111111111111111111111" ||
-		pr.BaseRepository != "example/freshayes" || pr.Fork || !pr.TrustedHead() {
+		pr.BaseRepository != "example/minao" || pr.Fork || !pr.TrustedHead() {
 		t.Fatalf("unexpected metadata: %+v", pr)
 	}
 	if err := pr.Validate(); err != nil {
@@ -246,8 +246,8 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 
 	// Event data resolves without touching the API when the exact SHA is present.
 	atomic.StoreInt32(&calls, 0)
-	head, err := ResolveHead(context.Background(), client, "example/freshayes", Event{
-		Name: EventPullRequest, PRNumber: 42, HeadSHA: testSHA, HeadRepository: "example/freshayes",
+	head, err := ResolveHead(context.Background(), client, "example/minao", Event{
+		Name: EventPullRequest, PRNumber: 42, HeadSHA: testSHA, HeadRepository: "example/minao",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +260,7 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 	}
 
 	// Event data from a fork is untrusted and never exposes a checkout ref.
-	head, err = ResolveHead(context.Background(), client, "example/freshayes", Event{
+	head, err = ResolveHead(context.Background(), client, "example/minao", Event{
 		Name: EventPullRequest, PRNumber: 42, HeadSHA: testSHA, HeadRepository: "fork/example",
 	})
 	if err != nil {
@@ -272,7 +272,7 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 
 	// Missing event head resolves through the API; API failure fails closed
 	// rather than substituting the base/default commit.
-	head, err = ResolveHead(context.Background(), client, "example/freshayes", Event{
+	head, err = ResolveHead(context.Background(), client, "example/minao", Event{
 		Name: EventIssueComment, IssueNumber: 42, IssueIsPullRequest: true,
 	})
 	if err != nil {
@@ -285,43 +285,43 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 		t.Fatalf("API head resolution calls = %d, want 1", got)
 	}
 	// Validation failures never return a fallback commit.
-	if _, err := ResolveHead(context.Background(), client, "example/freshayes", Event{
-		Name: EventPullRequest, PRNumber: 42, HeadSHA: "not-a-sha", HeadRepository: "example/freshayes",
+	if _, err := ResolveHead(context.Background(), client, "example/minao", Event{
+		Name: EventPullRequest, PRNumber: 42, HeadSHA: "not-a-sha", HeadRepository: "example/minao",
 	}); !errors.Is(err, ErrUnresolvedHead) {
 		t.Fatalf("invalid head error = %v", err)
 	}
-	if _, err := ResolveHead(context.Background(), client, "example/freshayes", Event{Name: EventWorkflowDispatch}); !errors.Is(err, ErrUnresolvedHead) {
+	if _, err := ResolveHead(context.Background(), client, "example/minao", Event{Name: EventWorkflowDispatch}); !errors.Is(err, ErrUnresolvedHead) {
 		t.Fatalf("missing PR number error = %v", err)
 	}
 
 	// Server-side fork metadata, invalid head metadata, and missing repository.
 	forkServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"number":42,"isCrossRepository":true,"head":{"sha":"3333333333333333333333333333333333333333","ref":"feat/fork","repo":{"full_name":"fork-owner/freshayes"}},"base":{"sha":"1111111111111111111111111111111111111111","ref":"main","repo":{"full_name":"example/freshayes"}}}`))
+		_, _ = w.Write([]byte(`{"number":42,"isCrossRepository":true,"head":{"sha":"3333333333333333333333333333333333333333","ref":"feat/fork","repo":{"full_name":"fork-owner/minao"}},"base":{"sha":"1111111111111111111111111111111111111111","ref":"main","repo":{"full_name":"example/minao"}}}`))
 	}))
 	defer forkServer.Close()
 	forkClient := newTestClient(t, forkServer, 1)
-	forkPR, err := FetchPullRequest(context.Background(), forkClient, "example/freshayes", 42)
+	forkPR, err := FetchPullRequest(context.Background(), forkClient, "example/minao", 42)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !forkPR.Fork || forkPR.TrustedHead() || forkPR.HeadRepository != "fork-owner/freshayes" {
+	if !forkPR.Fork || forkPR.TrustedHead() || forkPR.HeadRepository != "fork-owner/minao" {
 		t.Fatalf("fork metadata = %+v", forkPR)
 	}
 	invalidServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"number":42,"head":{"sha":"abc","repo":{"full_name":"example/freshayes"}},"base":{"sha":"1111111111111111111111111111111111111111"}}`))
+		_, _ = w.Write([]byte(`{"number":42,"head":{"sha":"abc","repo":{"full_name":"example/minao"}},"base":{"sha":"1111111111111111111111111111111111111111"}}`))
 	}))
 	defer invalidServer.Close()
 	invalidClient := newTestClient(t, invalidServer, 1)
-	if _, err := FetchPullRequest(context.Background(), invalidClient, "example/freshayes", 42); !errors.Is(err, ErrUnresolvedHead) {
+	if _, err := FetchPullRequest(context.Background(), invalidClient, "example/minao", 42); !errors.Is(err, ErrUnresolvedHead) {
 		t.Fatalf("invalid metadata error = %v", err)
 	}
 	missingRepoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"number":42,"head":{"sha":"3333333333333333333333333333333333333333","repo":null},"base":{"sha":"1111111111111111111111111111111111111111","repo":{"full_name":"example/freshayes"}}}`))
+		_, _ = w.Write([]byte(`{"number":42,"head":{"sha":"3333333333333333333333333333333333333333","repo":null},"base":{"sha":"1111111111111111111111111111111111111111","repo":{"full_name":"example/minao"}}}`))
 	}))
 	defer missingRepoServer.Close()
 	missingRepoClient := newTestClient(t, missingRepoServer, 1)
-	missingRepoPR, err := FetchPullRequest(context.Background(), missingRepoClient, "example/freshayes", 42)
+	missingRepoPR, err := FetchPullRequest(context.Background(), missingRepoClient, "example/minao", 42)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +335,7 @@ func TestFetchPullRequestMetadataAndResolveHead(t *testing.T) {
 	}))
 	defer failServer.Close()
 	failClient := newTestClient(t, failServer, 1)
-	if _, err := ResolveHead(context.Background(), failClient, "example/freshayes", Event{
+	if _, err := ResolveHead(context.Background(), failClient, "example/minao", Event{
 		Name: EventIssueComment, IssueNumber: 42, IssueIsPullRequest: true,
 	}); !errors.Is(err, ErrUnresolvedHead) {
 		t.Fatalf("API error = %v, want ErrUnresolvedHead", err)
@@ -347,14 +347,14 @@ func TestLastReviewedSHATrustedBotStamp(t *testing.T) {
 	c4 := strings.Repeat("4", 64)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/example/freshayes/issues/42/comments" {
+		if r.URL.Path != "/repos/example/minao/issues/42/comments" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("page") {
 		case "", "1":
-			w.Header().Set("Link", `<`+server.URL+`/repos/example/freshayes/issues/42/comments?per_page=100&page=2>; rel="next"`)
+			w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/issues/42/comments?per_page=100&page=2>; rel="next"`)
 			_, _ = w.Write([]byte(`[
 				{"id":5,"user":{"login":"github-actions[bot]"},"body":"AI PR review\n\n<!-- ai-review-sha: ` + c2 + ` -->"},
 				{"id":6,"user":{"login":"mallory"},"body":"<!-- ai-review-sha: ` + testSHA + ` -->"}
@@ -373,7 +373,7 @@ func TestLastReviewedSHATrustedBotStamp(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newTestClient(t, server, 1)
-	sha, err := LastReviewedSHA(context.Background(), client, "example/freshayes", 42)
+	sha, err := LastReviewedSHA(context.Background(), client, "example/minao", 42)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestLastReviewedSHATrustedBotStamp(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"user":{"login":"github-actions[bot]"},"body":"no marker"},{"user":{"login":"mallory"},"body":"<!-- ai-review-sha: 2222222222222222222222222222222222222222 -->"}]`))
 	}))
 	defer noStamp.Close()
-	if sha, err := LastReviewedSHA(context.Background(), newTestClient(t, noStamp, 1), "example/freshayes", 42); err != nil || sha != "" {
+	if sha, err := LastReviewedSHA(context.Background(), newTestClient(t, noStamp, 1), "example/minao", 42); err != nil || sha != "" {
 		t.Fatalf("no-stamp result = %q, %v", sha, err)
 	}
 
@@ -393,7 +393,7 @@ func TestLastReviewedSHATrustedBotStamp(t *testing.T) {
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer fail.Close()
-	if _, err := LastReviewedSHA(context.Background(), newTestClient(t, fail, 1), "example/freshayes", 42); err == nil {
+	if _, err := LastReviewedSHA(context.Background(), newTestClient(t, fail, 1), "example/minao", 42); err == nil {
 		t.Fatal("API failure must return an error")
 	}
 }
@@ -402,14 +402,14 @@ func TestPriorAIReviewBodyPaginatedTruncated(t *testing.T) {
 	huge := "HEADER-" + strings.Repeat("x", MaxPriorReviewBodyBytes+50)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/example/freshayes/pulls/42/reviews" {
+		if r.URL.Path != "/repos/example/minao/pulls/42/reviews" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Query().Get("page") {
 		case "", "1":
-			w.Header().Set("Link", `<`+server.URL+`/repos/example/freshayes/pulls/42/reviews?per_page=100&page=2>; rel="next"`)
+			w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/pulls/42/reviews?per_page=100&page=2>; rel="next"`)
 			_, _ = w.Write([]byte(`[
 				{"id":1,"user":{"login":"github-actions[bot]"},"state":"COMMENTED","body":"first body"},
 				{"id":2,"user":{"login":"human"},"state":"COMMENTED","body":"human body must be ignored"}
@@ -426,7 +426,7 @@ func TestPriorAIReviewBodyPaginatedTruncated(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newTestClient(t, server, 1)
-	body, err := PriorAIReviewBody(context.Background(), client, "example/freshayes", 42)
+	body, err := PriorAIReviewBody(context.Background(), client, "example/minao", 42)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func TestPriorAIReviewBodyPaginatedTruncated(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"user":{"login":"github-actions[bot]"},"body":""},{"user":{"login":"human"},"body":"ignored"}]`))
 	}))
 	defer empty.Close()
-	if body, err := PriorAIReviewBody(context.Background(), newTestClient(t, empty, 1), "example/freshayes", 42); err != nil || body != "" {
+	if body, err := PriorAIReviewBody(context.Background(), newTestClient(t, empty, 1), "example/minao", 42); err != nil || body != "" {
 		t.Fatalf("empty prior body = %q, %v", body, err)
 	}
 
@@ -449,7 +449,7 @@ func TestPriorAIReviewBodyPaginatedTruncated(t *testing.T) {
 		http.Error(w, "boom", http.StatusBadRequest)
 	}))
 	defer fail.Close()
-	if _, err := PriorAIReviewBody(context.Background(), newTestClient(t, fail, 1), "example/freshayes", 42); err == nil {
+	if _, err := PriorAIReviewBody(context.Background(), newTestClient(t, fail, 1), "example/minao", 42); err == nil {
 		t.Fatal("API failure must return an error")
 	}
 }

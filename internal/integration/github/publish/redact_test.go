@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const customSecret = "internal-secret-project"

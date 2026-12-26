@@ -1,6 +1,6 @@
 # Renaming brand, module, and release identity
 
-FreshAyes keeps its product name, module path, paths, and release-facing
+Minao keeps its product name, module path, paths, and release-facing
 identity replaceable. A rename is a normal reviewed change, not a release
 workflow feature: it changes artifacts and checksums, so it must land on tested
 `main` before any new tag is created. Existing releases and tags are never
@@ -12,7 +12,7 @@ List every reference and classify it as product branding, machine identity, or
 historical provenance:
 
 ```bash
-rg -n 'freshayes|FreshAyes|FRESHAYES_|github.com/aresowj/freshayes' \
+rg -n 'minao|Minao|MINAO_|github.com/aresowj/minao' \
   --glob '!.git/**' --glob '!dist/**' .
 ```
 
@@ -30,10 +30,10 @@ accident; update documentation and consumers together.
 2. **Brand constants and executable.** Update `internal/brand/brand.go`
    (`Name`, `DisplayName`, `Tagline`, `ModulePath`, `EnvPrefix`,
    `ConfigDirName`, `StateDirName`, `CacheDirName`, `ConfigFileName`). Decide
-   whether `cmd/freshayes` moves to `cmd/<name>`; if so, update
+   whether `cmd/minao` moves to `cmd/<name>`; if so, update
    `.goreleaser.yaml` `builds[].main`, workflow build paths, and docs. Update
    any literal machine paths/config names that are intentionally not derived
-   from `brand` (for example `.freshayes/config.json`, `.github/actions/`
+   from `brand` (for example `.minao/config.json`, `.github/actions/`
    staging paths, and the reference workflow template).
 3. **Release configuration.** Update `.goreleaser.yaml`:
    - `project_name` and archive `name_template` prefix;
@@ -53,7 +53,7 @@ accident; update documentation and consumers together.
    actually changed. Keep all external actions pinned by commit SHA.
 6. **Brand assets and docs.** Update `README.md`, `docs/*.md`, and any
    replaceable assets under the configured `assets` location. Update the
-   `FRESHAYES_*` environment namespace only when `brand.EnvPrefix` and all
+   `MINAO_*` environment namespace only when `brand.EnvPrefix` and all
    consumers agree; if changed, coordinate the new read-only release-fetching
    token name and update downstream `sikfan-app` and `agents` docs/secrets.
 7. **Downstream contract.** A rename changes archive names, binary name,

@@ -25,7 +25,7 @@ type TempRoot struct {
 // NewTempRoot creates a private temporary root under parent, or the system
 // temp directory when parent is empty.
 func NewTempRoot(parent string) (*TempRoot, error) {
-	dir, err := os.MkdirTemp(parent, "freshayes-")
+	dir, err := os.MkdirTemp(parent, "minao-")
 	if err != nil {
 		return nil, fmt.Errorf("runtime: create private temp root: %w", err)
 	}

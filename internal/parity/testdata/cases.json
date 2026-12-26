@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline_id": "freshayes-v1-fa02",
+  "baseline_id": "minao-v1-fa02",
   "upstream": {
     "source_repository": "legacy-application",
     "source_commit": "088cc520ed766b6b79384441dba668c5d20eb298",
@@ -333,7 +333,7 @@
       "legacy_path": "scripts/pr-review.test.mjs",
       "legacy_line": 147,
       "suite": "go:internal/output parser + go:internal/integration/github/publish + consumer:legacy review-event CLI",
-      "assertion": "FreshAyes parses verdicts through output.ParseVerdict/ParseResponse and Claude transcript classification, maps verdicts to GitHub review events, defaults missing/invalid/conflicting verdicts to COMMENT with a warning, and exits 2 on invalid CLI requests; the legacy S review-event CLI subcommand is consumer-only.",
+      "assertion": "Minao parses verdicts through output.ParseVerdict/ParseResponse and Claude transcript classification, maps verdicts to GitHub review events, defaults missing/invalid/conflicting verdicts to COMMENT with a warning, and exits 2 on invalid CLI requests; the legacy S review-event CLI subcommand is consumer-only.",
       "platform": "linux",
       "prerequisites": [
         "bash",
@@ -368,7 +368,7 @@
       "legacy_path": "scripts/pr-review.test.mjs",
       "legacy_line": 204,
       "suite": "go:internal/integration/github/ci + go:internal/cli + consumer:FA-17 workflow",
-      "assertion": "FreshAyes finalize delegates verdict parsing to the shared Go result parser instead of an inline workflow parser; in legacy S the workflow calls REVIEW_SCRIPT review-event --file and the script owns review_event_from_file.",
+      "assertion": "Minao finalize delegates verdict parsing to the shared Go result parser instead of an inline workflow parser; in legacy S the workflow calls REVIEW_SCRIPT review-event --file and the script owns review_event_from_file.",
       "platform": "any",
       "prerequisites": [],
       "subcases": [
@@ -380,7 +380,7 @@
         {
           "id": "PR-003.b",
           "kind": "guardrail",
-          "assertion": "no inline verdict parser exists in the FreshAyes workflow; S remains the legacy consumer-only reference where the script owns review_event_from_file"
+          "assertion": "no inline verdict parser exists in the Minao workflow; S remains the legacy consumer-only reference where the script owns review_event_from_file"
         }
       ]
     },

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func hasRule(rules []PermissionRule, action, resource, effect string) bool {

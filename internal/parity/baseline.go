@@ -356,7 +356,7 @@ var allowedSubcaseKinds = map[string]bool{
 }
 var allowedVerdicts = map[string]bool{"APPROVE": true, "COMMENT": true, "REQUEST_CHANGES": true}
 var allowedPrograms = map[string]bool{"gh": true, "opencode": true, "claude": true, "npm": true, "git": true}
-var allowedExitPrograms = map[string]bool{"gh": true, "opencode": true, "claude": true, "npm": true, "freshayes-review-event": true}
+var allowedExitPrograms = map[string]bool{"gh": true, "opencode": true, "claude": true, "npm": true, "minao-review-event": true}
 var allowedEvents = map[string]bool{"issue_comment": true, "pull_request": true, "workflow_dispatch": true}
 var allowedTriggers = map[string]bool{"manual": true, "pull_request": true, "synchronize": true, "ready_for_review": true, "label": true}
 var allowedMethods = map[string]bool{"GET": true, "POST": true, "PATCH": true, "PUT": true, "DELETE": true}
@@ -1146,7 +1146,7 @@ func scanString(path, value string) error {
 		host := strings.ToLower(u.Hostname())
 		allowed := host == "example.invalid" || host == "example.test" ||
 			host == "example.com" ||
-			(host == "github.com" && strings.HasPrefix(u.EscapedPath(), "/example/freshayes"))
+			(host == "github.com" && strings.HasPrefix(u.EscapedPath(), "/example/minao"))
 		if !allowed {
 			return fmt.Errorf("parity: %s contains disallowed network URL %q", path, match)
 		}

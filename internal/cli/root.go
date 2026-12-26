@@ -10,12 +10,12 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/brand"
-	"github.com/aresowj/freshayes/internal/engine"
-	"github.com/aresowj/freshayes/internal/output"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	rt "github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	rt "github.com/aresowj/minao/internal/runtime"
 )
 
 // Exit codes exposed by the CLI contract.
@@ -188,7 +188,7 @@ func (a *App) printRootHelp() {
 	b.WriteString("\nGlobal flags:\n")
 	b.WriteString("  --help, -h     Show help\n")
 	b.WriteString("  --version      Show version\n")
-	b.WriteString("\nRun 'freshayes help <command>' for command details.\n")
+	b.WriteString("\nRun 'minao help <command>' for command details.\n")
 	io.WriteString(a.stdout, b.String())
 }
 
@@ -339,7 +339,7 @@ func (a *App) loadConfig(explicit provider.Settings) (provider.Config, error) {
 		return cfg, nil
 	}
 	if len(explicit.ModelOptions) == 0 {
-		if raw := a.firstEnv("FRESHAYES_MODEL_OPTIONS", "PR_REVIEW_MODEL_OPTIONS"); raw != "" {
+		if raw := a.firstEnv("MINAO_MODEL_OPTIONS", "PR_REVIEW_MODEL_OPTIONS"); raw != "" {
 			options, err := provider.ParseModelOptions(raw)
 			if err != nil {
 				return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", err)
@@ -351,23 +351,23 @@ func (a *App) loadConfig(explicit provider.Settings) (provider.Config, error) {
 	// lower-precedence environment provider/model values are ignored rather
 	// than combined into a mixed pair. Effort is a separate field.
 	if strings.TrimSpace(explicit.Provider) == "" && strings.TrimSpace(explicit.Model) == "" {
-		explicit.Provider = a.firstEnv("FRESHAYES_PROVIDER", "PR_REVIEW_PROVIDER")
-		explicit.Model = a.firstEnv("FRESHAYES_MODEL", "PR_REVIEW_MODEL")
+		explicit.Provider = a.firstEnv("MINAO_PROVIDER", "PR_REVIEW_PROVIDER")
+		explicit.Model = a.firstEnv("MINAO_MODEL", "PR_REVIEW_MODEL")
 	}
 	if strings.TrimSpace(explicit.Effort) == "" {
-		explicit.Effort = a.Getenv("FRESHAYES_EFFORT")
+		explicit.Effort = a.Getenv("MINAO_EFFORT")
 	}
-	trustProject, err := a.envBoolDefault("FRESHAYES_TRUST_PROJECT_CONFIG", a.opts.TrustProjectConfig)
+	trustProject, err := a.envBoolDefault("MINAO_TRUST_PROJECT_CONFIG", a.opts.TrustProjectConfig)
 	if err != nil {
 		return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", err)
 	}
-	ci, err := a.envBoolDefault("FRESHAYES_CI", a.opts.CI)
+	ci, err := a.envBoolDefault("MINAO_CI", a.opts.CI)
 	if err != nil {
 		return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", err)
 	}
 	configDir := a.opts.ConfigDir
 	if strings.TrimSpace(configDir) == "" {
-		configDir = strings.TrimSpace(a.Getenv("FRESHAYES_CONFIG_DIR"))
+		configDir = strings.TrimSpace(a.Getenv("MINAO_CONFIG_DIR"))
 	}
 	projectRoot := a.opts.ProjectRoot
 	if strings.TrimSpace(projectRoot) == "" {
@@ -375,7 +375,7 @@ func (a *App) loadConfig(explicit provider.Settings) (provider.Config, error) {
 	}
 	trustedRoot := a.opts.TrustedRoot
 	if strings.TrimSpace(trustedRoot) == "" {
-		trustedRoot = strings.TrimSpace(a.Getenv("FRESHAYES_TRUSTED_ROOT"))
+		trustedRoot = strings.TrimSpace(a.Getenv("MINAO_TRUSTED_ROOT"))
 	}
 	cfg, err := provider.Load(provider.LoadOptions{
 		ProjectRoot:        projectRoot,
@@ -784,11 +784,11 @@ func nonEmptyOr(value, fallback string) string {
 
 func reviewUsage() string {
 	return `Usage:
-  freshayes review <file|dir|-> [inputs...] [flags]
-  freshayes review --changes [flags]
-  freshayes review --staged [flags]
-  freshayes review --base <rev> [flags]
-  freshayes review --pr <number> [flags]
+  minao review <file|dir|-> [inputs...] [flags]
+  minao review --changes [flags]
+  minao review --staged [flags]
+  minao review --base <rev> [flags]
+  minao review --pr <number> [flags]
 
 Review files, directories, stdin, local Git changes, or a GitHub pull request.
 Flags may appear before or after positional inputs. Defaults to read-only,
@@ -824,7 +824,7 @@ Exit codes: 0 clean/nonblocking or skip, 1 blocking verdict, 2 invalid,
 
 func doctorUsage() string {
 	return `Usage:
-  freshayes doctor [--discovery-only] [flags]
+  minao doctor [--discovery-only] [flags]
 
 Check provider discovery, local backend validation, and optional live probes.
 Without --provider all configured providers are reported. Output contains no
@@ -845,7 +845,7 @@ Flags:
 
 func providersUsage() string {
 	return `Usage:
-  freshayes providers [--json] [--format json|markdown]
+  minao providers [--json] [--format json|markdown]
 
 List configured providers, harnesses, models, routing, and capabilities.
 Configuration follows trusted defaults, personal config, and explicit
@@ -860,7 +860,7 @@ Flags:
 
 func configUsage() string {
 	return `Usage:
-  freshayes config show [--json] [--format json|markdown]
+  minao config show [--json] [--format json|markdown]
 
 Show the effective merged configuration with secrets and credential-shaped
 values redacted. Untrusted project configuration is ignored unless explicitly

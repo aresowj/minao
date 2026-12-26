@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/brand"
+	"github.com/aresowj/minao/internal/brand"
 )
 
 func writeTestFile(t *testing.T, path, content string) {

@@ -9,10 +9,10 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/aresowj/freshayes/internal/output"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/review"
-	rt "github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/review"
+	rt "github.com/aresowj/minao/internal/runtime"
 )
 
 func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionResult, error) {

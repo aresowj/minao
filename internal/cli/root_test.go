@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
 )
 
 type testDiscovery struct {
@@ -162,7 +162,7 @@ func isolatedOptions(t *testing.T, env ...string) Options {
 	environ := []string{
 		"PATH=" + pathValue,
 		"HOME=" + home,
-		"FRESHAYES_CONFIG_DIR=" + configDir,
+		"MINAO_CONFIG_DIR=" + configDir,
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_SYSTEM=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
@@ -194,7 +194,7 @@ func TestRootHelpVersionAndUnknownCommand(t *testing.T) {
 		t.Fatalf("--help = %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runCLIWithOptions(t, opts, "--version")
-	if code != ExitSuccess || stdout != "freshayes "+Version+"\n" || stderr != "" {
+	if code != ExitSuccess || stdout != "minao "+Version+"\n" || stderr != "" {
 		t.Fatalf("--version = %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	code, _, stderr = runCLIWithOptions(t, opts, "unknown-command")
@@ -240,7 +240,7 @@ func TestConfigShowRedactsValues(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	opts := isolatedOptions(t, "FRESHAYES_CONFIG_DIR="+configDir)
+	opts := isolatedOptions(t, "MINAO_CONFIG_DIR="+configDir)
 	code, stdout, stderr := runCLIWithOptions(t, opts, "config", "show")
 	if code != ExitSuccess || stderr != "" {
 		t.Fatalf("config show = %d stderr=%q", code, stderr)
@@ -342,7 +342,7 @@ func TestRegisterCommandsExplicitCompositionAndCustomCommand(t *testing.T) {
 	if err := reg.Register(Command{
 		Name:    "bridge",
 		Summary: "CI bridge test command",
-		Usage:   "freshayes bridge [value]",
+		Usage:   "minao bridge [value]",
 		Run: func(ctx context.Context, app *App, args []string) int {
 			if len(args) != 1 {
 				app.fail(errors.New("bridge requires one argument"))

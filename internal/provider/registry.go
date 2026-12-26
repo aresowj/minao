@@ -1,4 +1,4 @@
-// Package provider owns the FreshAyes provider registry and configuration
+// Package provider owns the Minao provider registry and configuration
 // loading. Provider, harness, and skill defaults are embedded data; selection
 // is pure logic over that data plus injected discovery.
 package provider
@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const (
@@ -28,9 +28,9 @@ const (
 	SkillsVersion = 1
 
 	// ProjectConfigDir is the project-relative trusted configuration directory.
-	ProjectConfigDir = ".freshayes"
+	ProjectConfigDir = ".minao"
 	// PersonalProvidersFileName is the registry overlay file in the personal
-	// FreshAyes configuration directory.
+	// Minao configuration directory.
 	PersonalProvidersFileName = "providers.json"
 
 	defaultProfileAuthPath = "~/.local/share/opencode/auth.json"

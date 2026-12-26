@@ -858,10 +858,10 @@ func TestNextProvider(t *testing.T) {
 }
 
 func TestOSDiscoveryOffline(t *testing.T) {
-	t.Setenv("FRESHAYES_TEST_ENV_PRESENT", "value")
-	t.Setenv("FRESHAYES_TEST_ENV_EMPTY", "")
+	t.Setenv("MINAO_TEST_ENV_PRESENT", "value")
+	t.Setenv("MINAO_TEST_ENV_EMPTY", "")
 	discovery := NewOSDiscovery()
-	if !discovery.HasEnv("FRESHAYES_TEST_ENV_PRESENT") || discovery.HasEnv("FRESHAYES_TEST_ENV_EMPTY") {
+	if !discovery.HasEnv("MINAO_TEST_ENV_PRESENT") || discovery.HasEnv("MINAO_TEST_ENV_EMPTY") {
 		t.Fatal("HasEnv did not respect non-empty values")
 	}
 	dir := t.TempDir()
@@ -898,10 +898,10 @@ func TestOSDiscoveryOffline(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Setenv("FRESHAYES_TEST_KEY", "fixture-secret")
-	t.Setenv("FRESHAYES_TEST_BASE", server.URL)
+	t.Setenv("MINAO_TEST_KEY", "fixture-secret")
+	t.Setenv("MINAO_TEST_BASE", server.URL)
 	probe := AuthProbe{
-		Kind: "balance", EnvVar: "FRESHAYES_TEST_KEY", BaseURLEnvVar: "FRESHAYES_TEST_BASE",
+		Kind: "balance", EnvVar: "MINAO_TEST_KEY", BaseURLEnvVar: "MINAO_TEST_BASE",
 		DefaultBaseURL: "https://example.invalid", Path: "/user/balance", Header: "Authorization", Prefix: "Bearer ",
 	}
 	result := discovery.Probe(context.Background(), ProbeRequest{Provider: "deepseek", Model: "m", Probe: probe})
@@ -934,9 +934,9 @@ func TestOSDiscoveryOffline(t *testing.T) {
 		_, _ = w.Write([]byte(`{"is_available":true}`))
 	}))
 	defer slow.Close()
-	t.Setenv("FRESHAYES_TEST_BASE", slow.URL)
+	t.Setenv("MINAO_TEST_BASE", slow.URL)
 	probe = AuthProbe{
-		Kind: "balance", EnvVar: "FRESHAYES_TEST_KEY", BaseURLEnvVar: "FRESHAYES_TEST_BASE",
+		Kind: "balance", EnvVar: "MINAO_TEST_KEY", BaseURLEnvVar: "MINAO_TEST_BASE",
 		DefaultBaseURL: "https://example.invalid", Path: "/user/balance", Header: "Authorization", Prefix: "Bearer ",
 	}
 	discovery.ProbeTimeout = 20 * time.Millisecond
