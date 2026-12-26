@@ -1,9 +1,9 @@
-# Private cross-platform release pipeline
+# Public cross-platform release pipeline
 
-Minao v0.1.0 is released privately from `aresowj/minao`. The pipeline
-builds Linux, macOS, and Windows archives for `amd64` and `arm64`, verifies them
-on native runners, and publishes a GitHub release only after authorization and
-verification. It never creates Git tags, publishes packages, or triggers
+Minao is distributed publicly from `aresowj/minao`. The pipeline builds Linux,
+macOS, and Windows archives for `amd64` and `arm64`, verifies them on native
+runners, and publishes a GitHub release only after authorization and
+verification. It never creates Git tags, publishes GitHub Packages, or triggers
 `aresowj/sikfan-app` or `aresowj/agents` work.
 
 ## Artifacts
@@ -22,7 +22,10 @@ Each archive contains exactly four regular members at the archive root:
 `minao` (`minao.exe` on Windows, executable), `README.md`,
 `actions/claude/action.yml` (the trusted Claude composite action), and
 `examples/github/on-demand-pr-review.yml` (the reference consumer workflow
-template). Unix archives are `tar.gz`; Windows archives are `zip`.
+template). Unix archives are `tar.gz`; Windows archives are `zip`. This layout
+is unchanged by public distribution. Selecting and adding a license is an
+explicit owner release prerequisite and is outside this change; no `LICENSE`
+member is added to the archives here.
 
 The release also contains `checksums.txt` (SHA-256 of the six archives) and
 `metadata.json` (the GoReleaser project name, tag, version, commit, date, and
@@ -35,8 +38,9 @@ native CLI `--version`/`--help` smoke test.
 
 Before pushing a release tag, the release operator must configure and confirm:
 
-- Repository `aresowj/minao` is **private**, with `main` as its default
-  branch, and branch protection on `main` remains enabled.
+- Repository `aresowj/minao` is public, with `main` as its default branch, and
+  branch protection on `main` remains enabled. The workflow rejects releases
+  from any other repository.
 - Tag protection/ruleset for `v*` tags limits tag creation to release operators.
   The workflow never creates tags; the operator creates and pushes the
   authorized tag at the tested commit.
@@ -48,6 +52,8 @@ Before pushing a release tag, the release operator must configure and confirm:
 - GitHub-hosted runners for the verification matrix are available:
   `ubuntu-24.04`, `ubuntu-24.04-arm`, `macos-15-intel`, `macos-15`,
   `windows-2025`, and `windows-11-arm`.
+- The repository owner has selected and added the desired license before the
+  first public release.
 - No repository secrets are required by the workflow; it uses the ephemeral
   `GITHUB_TOKEN` with job-scoped permissions. Do **not** put
   `MINAO_RELEASE_TOKEN` in the release workflow.
@@ -65,7 +71,7 @@ Before pushing a release tag, the release operator must configure and confirm:
    ```
 
 2. Create and push an annotated `v*` tag only after the release operator's
-   acceptance checks pass. For the first private release:
+   acceptance checks pass. For the first public release:
 
    ```bash
    git tag -a v0.1.0 -m "Minao v0.1.0"
@@ -78,18 +84,20 @@ Before pushing a release tag, the release operator must configure and confirm:
 
 3. The workflow runs automatically on the tag push:
 
-   - `authorize` verifies the repository is private, the tag is `v*`
-     semver, the tag commit is on `main`, the actor has `admin` or `maintain`
-     permission, and exact-SHA `CI` push on `main` succeeded.
+   - `authorize` verifies the repository is the canonical `aresowj/minao`
+     repository, the tag is `v*` semver, the tag commit is on `main`, the actor
+     has `admin` or `maintain` permission, and exact-SHA `CI` push on `main`
+     succeeded.
    - `build` pins GoReleaser v2.20.7, runs `goreleaser check`, runs
-     `goreleaser release --clean --draft` to create a private draft release
-     with all assets, and runs `TestReleaseDistribution` over `dist/`.
+     `goreleaser release --clean --draft` to create a draft release with all
+     assets, and runs `TestReleaseDistribution` over `dist/`.
    - `verify` runs on all six native runner/architecture pairs, verifies the
      staged distribution, and smoke-tests the matching archive's native CLI.
    - `publish` waits for the protected `release` environment approval,
-     re-verifies `dist/`, confirms the draft has exactly the expected eight
-     assets, publishes the draft with `gh release edit --draft=false`, and
-     checks that the release is no longer a draft.
+     re-verifies `dist/`, re-checks the canonical repository, confirms the draft
+     has exactly the expected eight assets, publishes the draft with
+     `gh release edit --draft=false`, and checks that the release is no longer a
+     draft.
 4. Inspect the published release and record the pinned checksums for
    downstream handoff. Never run the workflow from a pull request, and never
    publish during PR execution.
@@ -110,15 +118,31 @@ go test -count=1 ./internal/releasecheck &&
 
 ## Fetching and independently pinning release checksums
 
-Downstream projects (`sikfan-app` cutover and `agents` skill work) access the
-private release with a **read-only** `MINAO_RELEASE_TOKEN`: a fine-grained
-personal access token or GitHub App installation token scoped only to
-`aresowj/minao` with `contents: read` (and no write, packages, or admin
+Public release assets are downloadable anonymously over HTTPS from
+`https://github.com/aresowj/minao/releases/download/v<version>/<asset>`. No
+release token is needed. Fetch the assets by exact tag and verify them
+independently:
+
+```bash
+mkdir -p minao-release
+base="https://github.com/aresowj/minao/releases/download/v0.1.0"
+for asset in \
+  minao_0.1.0_linux_amd64.tar.gz minao_0.1.0_linux_arm64.tar.gz \
+  minao_0.1.0_darwin_amd64.tar.gz minao_0.1.0_darwin_arm64.tar.gz \
+  minao_0.1.0_windows_amd64.zip minao_0.1.0_windows_arm64.zip \
+  checksums.txt metadata.json; do
+  curl --fail --location --silent --show-error --proto '=https' \
+    --output "minao-release/$asset" "$base/$asset"
+done
+```
+
+Private consumption remains possible when the release repository or a mirror
+is private. Use an optional **read-only** `MINAO_RELEASE_TOKEN`: a fine-grained
+personal access token or GitHub App installation token scoped only to the
+release repository with `contents: read` (and no write, packages, or admin
 permissions). Store it in the downstream secret store or environment, never in
 a repository, prompt, log, or release archive. The release workflow does not
-consume this token.
-
-Fetch the release assets by exact tag and verify them independently:
+consume this token. With a private mirror or private release repository:
 
 ```bash
 export GH_TOKEN="$MINAO_RELEASE_TOKEN"
@@ -166,40 +190,99 @@ Pin the six archive digests and the tag commit before enabling any downstream
 consumer. If a digest or commit differs, stop and re-fetch from the trusted
 release; do not fall back to an unverified archive.
 
-## Configuring a consumer workflow
+## Minimal public read-only setup
+
+This minimal workflow downloads the public archive without a release token,
+verifies an independent SHA-256 pin, and runs a read-only review with no
+publication or fix permission. It is intentionally separate from the advanced
+on-demand workflow; it does not replace or wrap it.
+
+```yaml
+name: Minao Read-Only Review
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install pinned public Minao release
+        env:
+          MINAO_VERSION: "0.1.0"
+          MINAO_SHA256_AMD64: "<independently-verified linux_amd64 digest>"
+        run: |
+          set -euo pipefail
+          archive="minao_${MINAO_VERSION}_linux_amd64.tar.gz"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
+            --output "$archive" \
+            "https://github.com/aresowj/minao/releases/download/v${MINAO_VERSION}/${archive}"
+          printf '%s  %s\n' "$MINAO_SHA256_AMD64" "$archive" | sha256sum --check -
+          tar -xzf "$archive" --no-same-owner minao
+          ./minao --version
+
+      - name: Run read-only review
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          set -euo pipefail
+          ./minao review --provider deepseek --base origin/main
+```
+
+Model provider credentials such as `DEEPSEEK_API_KEY` are separate from any
+release download credential and from GitHub review tokens. The example has
+read-only `contents: read` permissions and never passes `--publish` or `--fix`.
+
+## Configuring the advanced consumer workflow
 
 Copy `examples/github/on-demand-pr-review.yml` to the consumer's
-`.github/workflows/` directory. Use isolated, single-job Linux runners with
-Bash, Git, GitHub CLI, GNU tar, gzip, sha256sum, Node.js and npm. Configure
-these values in the consumer repository's Actions settings before enabling the
-workflow.
+`.github/workflows/` directory. That workflow remains the advanced on-demand
+reference with trigger gating, debounce, publication, guarded fixes, failover,
+and Claude Action compatibility. It uses isolated, single-job Linux runners
+with Bash, Git, `curl`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js,
+npm, and the Claude composite action bundled in the verified archive.
+
+Configure these values in the consumer repository's Actions settings before
+enabling the workflow:
 
 | Setting | Value |
 | --- | --- |
-| Secret `MINAO_RELEASE_TOKEN` | Read-only access to the private release as described above |
+| Secret `MINAO_RELEASE_TOKEN` | Optional; read-only access only when consuming from a private release repository or mirror. Public assets download anonymously over HTTPS. |
 | Variable `MINAO_VERSION` | Published version without the tag's leading `v`, e.g. `0.1.0` |
 | Variable `MINAO_SHA256_AMD64` | Independently verified 64-digit hex digest of the Linux amd64 archive for X64 runners |
 | Variable `MINAO_SHA256_ARM64` | Corresponding Linux arm64 digest for ARM64 runners |
 
 Only runner architectures in use need a digest. Jobs that run the install step
 download the archive, check the configured pin before extraction, and check the
-binary version; the closed-event gate path skips the install. The release
-credential is scoped to installation. The workflow skips pull request events
-from forks and those triggered by Dependabot, as well as unauthorized,
-Dependabot-opened, bot-commented, or non-`/review` issue comments, before
-requesting the token. A
-trusted `/review` comment on a fork PR still downloads the bundle, then Minao's
-prepare phase skips the fork secret-free. Closed pull requests run a
-lightweight cancellation job in the PR concurrency group without installing the
-bundle or requesting the token. Operators can still dispatch a review manually.
-The review job reads consumer policy from the default branch
-and uses the Claude action from the verified archive. Update the version and
-pins together when upgrading or rolling back. Source builds report `dev`.
+binary version; the closed-event gate path skips the install. The install step
+downloads public releases anonymously with `curl`; when `MINAO_RELEASE_TOKEN`
+is configured it uses `gh release download` for private asset access and unsets
+the token before checksum verification and extraction. The release credential
+is scoped to installation. GitHub review operations use the job's
+`GITHUB_TOKEN`, and model provider credentials are passed separately to review
+steps. The workflow skips pull request events from forks and those triggered by
+Dependabot, as well as unauthorized, Dependabot-opened, bot-commented, or
+non-`/review` issue comments, before requesting the token. A trusted `/review`
+comment on a fork PR still downloads the bundle, then Minao's prepare phase
+skips the fork secret-free. Closed pull requests run a lightweight cancellation
+job in the PR concurrency group without installing the bundle or requesting the
+token. Operators can still dispatch a review manually. The review job reads
+consumer policy from the default branch and uses the Claude action from the
+verified archive. Update the version and pins together when upgrading or
+rolling back. Source builds report `dev`.
 GoReleaser injects the release version at link time.
 
 ## Rollback
 
-Only an authorized release operator should roll back a private release.
+Only an authorized release operator should roll back a release.
 
 1. If the release has not been consumed, restore it to draft or delete it and
    its tag:
@@ -213,32 +296,33 @@ Only an authorized release operator should roll back a private release.
    If tag immutability or tag ruleset settings forbid deletion, do not force
    rewrite history; leave the tag immutable and publish a fixed patch release
    instead.
-2. Remove or invalidate the pinned checksum values and token access in
-   downstream projects that have not shipped a cutover, and notify the
-   operators of any consumer that already pinned the release.
+2. Remove or invalidate the pinned checksum values and any optional private
+   token access in downstream projects that have not shipped a cutover, and
+   notify the operators of any consumer that already pinned the release.
 3. Fix forward with a new `vX.Y.Z` tag on green `main`; never reuse artifacts
    from a failed verification or bypass the verification matrix.
 
 ## v0.1.0 handoff verification before downstream launch
 
-Before launching `aresowj/sikfan-app/minao-cutover`, and only after the
-private `v0.1.0` release exists, the release operator must verify all of the
-following and record the evidence in the handoff notes:
+Before launching `aresowj/sikfan-app/minao-cutover`, and only after the public
+`v0.1.0` release exists, the release operator must verify all of the following
+and record the evidence in the handoff notes:
 
 - The tag commit is on tested `main`, the exact-SHA CI push run is green, and
-  the published release is not a draft.
+  the published public release is not a draft.
 - The release has exactly the eight expected assets: the six archives,
-  `checksums.txt`, and `metadata.json` (no packages, public assets, or Sikfan
-  artifacts).
+  `checksums.txt`, and `metadata.json` (no packages or Sikfan artifacts).
 - All six archive checksums match `checksums.txt` and the independently pinned
   operator values; `metadata.json` matches the v0.1.0 tag and commit; and the
   archive member set/hashes match `internal/releasecheck`.
 - The native CLI smoke passed on all six supported runner targets (the `verify`
   job), and a local archive extraction on the operator host prints
   `minao 0.1.0`.
-- Downstream prerequisites are ready: `MINAO_RELEASE_TOKEN` has only
-  `contents: read` on the private Minao repository; the pinned checksums
-  and tag commit are recorded; and no public release or package is expected.
+- Downstream prerequisites are ready: public assets download without a release
+  token, or an optional `MINAO_RELEASE_TOKEN` has only `contents: read` on a
+  private release repository or mirror; the pinned checksums and tag commit are
+  recorded; and the repository owner has selected the license. No GitHub
+  Packages release is expected.
 
 Only then may the release operator manually trigger `sikfan-app/minao-cutover`
 and, after that completes, the `agents/minao-skill` work. Neither downstream

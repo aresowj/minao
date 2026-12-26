@@ -76,13 +76,14 @@ jobs:
         shell: bash
         working-directory: ${{ steps.trusted.outputs.dir }}
         env:
+          # Optional: only required when the release repository or mirror is
+          # private. Public releases download anonymously without this token.
           GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN }}
           RELEASE_VERSION: ${{ vars.MINAO_VERSION }}
           SHA256_AMD64: ${{ vars.MINAO_SHA256_AMD64 }}
           SHA256_ARM64: ${{ vars.MINAO_SHA256_ARM64 }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?Missing MINAO_RELEASE_TOKEN}"
           [[ "$RELEASE_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?([+][a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid MINAO_VERSION" >&2; exit 1; }
           case "$RUNNER_ARCH" in
             X64) arch=amd64; expected="$SHA256_AMD64" ;;
@@ -91,7 +92,13 @@ jobs:
           esac
           [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Missing or invalid SHA-256 pin" >&2; exit 1; }
           archive="minao_${RELEASE_VERSION}_linux_${arch}.tar.gz"
-          gh release download "v${RELEASE_VERSION}" --repo aresowj/minao --pattern "$archive"
+          if [[ -n "${GH_TOKEN:-}" ]]; then
+            gh release download "v${RELEASE_VERSION}" --repo aresowj/minao --pattern "$archive"
+          else
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2 \
+              --output "$archive" \
+              "https://github.com/aresowj/minao/releases/download/v${RELEASE_VERSION}/${archive}"
+          fi
           unset GH_TOKEN
           printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
           tar -xzf "$archive" --no-same-owner minao actions/claude/action.yml

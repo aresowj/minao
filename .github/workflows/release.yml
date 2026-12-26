@@ -1,9 +1,10 @@
 name: Release
 
 # Tag pushes are the only release trigger. This workflow never creates tags,
-# publishes packages, or updates any downstream repository. The repository must
-# be private, the tag must point to tested main, and the release job is gated by
-# the protected `release` environment.
+# publishes packages, or updates any downstream repository. Releases are
+# published only from the canonical public aresowj/minao repository, the tag
+# must point to tested main, and the release job is gated by the protected
+# `release` environment.
 on:
   push:
     tags:
@@ -18,7 +19,7 @@ concurrency:
 
 jobs:
   authorize:
-    name: Authorize private release tag
+    name: Authorize release tag
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -34,7 +35,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Authorize tag on tested main in private repository
+      - name: Authorize tag on tested main in canonical repository
         id: meta
         shell: bash
         env:
@@ -53,8 +54,8 @@ jobs:
             echo "ERROR: release tag '$TAG' must be a v-prefixed semantic version." >&2
             exit 1
           fi
-          if [[ "$(gh api "repos/${REPO}" --jq '.private')" != "true" ]]; then
-            echo "ERROR: releases are only allowed in the private Minao repository." >&2
+          if [[ "$REPO" != "aresowj/minao" ]]; then
+            echo "ERROR: releases are only allowed from the canonical aresowj/minao repository." >&2
             exit 1
           fi
           if [[ "$(gh api "repos/${REPO}" --jq '.default_branch')" != "main" ]]; then
@@ -82,7 +83,7 @@ jobs:
             exit 1
           fi
           version="${TAG#v}"
-          echo "Authorized private release ${TAG} (version ${version}) for ${SHA}."
+          echo "Authorized release ${TAG} (version ${version}) for ${SHA}."
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -224,7 +225,7 @@ jobs:
           go test -count=1 -run '^(TestReleaseDistribution|TestNativeArchiveSmoke)$' ./internal/releasecheck
 
   publish:
-    name: Publish verified private release
+    name: Publish verified release
     needs: [authorize, build, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -271,8 +272,8 @@ jobs:
           VERSION: ${{ needs.authorize.outputs.version }}
         run: |
           set -euo pipefail
-          if [[ "$(gh api "repos/${REPO}" --jq '.private')" != "true" ]]; then
-            echo "ERROR: refusing to publish outside the private repository." >&2
+          if [[ "$REPO" != "aresowj/minao" ]]; then
+            echo "ERROR: refusing to publish outside the canonical aresowj/minao repository." >&2
             exit 1
           fi
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.+-]+)?$ ]]; then
@@ -310,4 +311,4 @@ jobs:
             echo "ERROR: release ${TAG} did not publish as expected." >&2
             exit 1
           fi
-          echo "Published verified private release ${TAG}."
+          echo "Published verified release ${TAG}."
