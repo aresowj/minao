@@ -541,7 +541,10 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		notify("attempt", "starting review attempt", attempt, &current)
 		attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 		started := e.clock.Now()
-		useAction := e.opts.Action != nil && opts.ActionCompletion != nil
+		// Action completion evidence belongs to the initial prepared Action
+		// invocation. A later failover attempt must execute its own backend
+		// rather than replaying stale completion evidence.
+		useAction := attempt == 1 && e.opts.Action != nil && opts.ActionCompletion != nil
 		var (
 			result   review.ExecutionResult
 			execErr  error
@@ -742,14 +745,40 @@ func (e *Engine) composePrompt(request review.ReviewRequest, material review.Rev
 func TrustedInstructions(composed string) string {
 	const untrustedHeading = "\n## Untrusted Review Material\n"
 	const contractHeading = "\n## Output Contract\n"
+	const markerPrefix = "FRESHAYES_UNTRUSTED_MATERIAL"
 	untrusted := strings.Index(composed, untrustedHeading)
 	if untrusted < 0 {
 		return composed
 	}
 	trusted := composed[:untrusted]
 	rest := composed[untrusted:]
-	if contract := strings.Index(rest, contractHeading); contract >= 0 {
-		trusted += rest[contract:]
+	// prompt.Compose delimits the untrusted block with a marker chosen so it
+	// cannot occur inside untrusted material. Locate the matching closing
+	// delimiter before looking for the output contract; otherwise untrusted
+	// text containing a "## Output Contract" heading could be promoted into
+	// the trusted instructions.
+	openRel := strings.Index(rest, "\n<<<")
+	if openRel < 0 {
+		return trusted
+	}
+	markerStart := openRel + len("\n<<<")
+	markerEndRel := strings.Index(rest[markerStart:], ">>>\n")
+	if markerEndRel < 0 {
+		return trusted
+	}
+	marker := rest[markerStart : markerStart+markerEndRel]
+	if !strings.HasPrefix(marker, markerPrefix) {
+		return trusted
+	}
+	closing := "\n<<<END_" + marker + ">>>\n"
+	afterOpen := markerStart + markerEndRel + len(">>>\n")
+	closeRel := strings.Index(rest[afterOpen:], closing)
+	if closeRel < 0 {
+		return trusted
+	}
+	tail := rest[afterOpen+closeRel+len(closing):]
+	if contract := strings.Index(tail, contractHeading); contract >= 0 {
+		trusted += tail[contract:]
 	}
 	return trusted
 }

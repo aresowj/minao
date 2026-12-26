@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aresowj/freshayes/internal/policy"
 	"github.com/aresowj/freshayes/internal/provider"
 	"github.com/aresowj/freshayes/internal/review"
 	"github.com/aresowj/freshayes/internal/workspace"
@@ -339,6 +340,10 @@ func (e *Engine) planSelection(ctx context.Context, sel provider.Selection, inpu
 	if !backendCaps.ReadOnly && !input.AllowWrite {
 		return RoutePlan{}, review.WrapError(review.ClassUnsupported, op,
 			fmt.Errorf("backend %q is not read-only and auto-fix was not authorized", backend.ID()))
+	}
+	if input.AllowWrite && !policy.BackendFixCapable(backend.ID()) {
+		return RoutePlan{}, review.WrapError(review.ClassUnsupported, op,
+			fmt.Errorf("backend %q is not fix-capable for auto-fix", backend.ID()))
 	}
 	providerCaps, err := e.registry.Capabilities(rp.Name)
 	if err != nil {
