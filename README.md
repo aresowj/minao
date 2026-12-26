@@ -30,6 +30,8 @@ For GitHub automation, the reference workflow lives at
 [examples/github/on-demand-pr-review.yml](examples/github/on-demand-pr-review.yml)
 and the trusted Claude composite action at
 [actions/claude/action.yml](actions/claude/action.yml).
+[Configure the private release token, version and SHA-256 pins](docs/release.md#configuring-a-consumer-workflow)
+before enabling the workflow. The consumer needs no FreshAyes source checkout.
 
 ## Releases
 

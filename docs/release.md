@@ -166,6 +166,28 @@ Pin the six archive digests and the tag commit before enabling any downstream
 consumer. If a digest or commit differs, stop and re-fetch from the trusted
 release; do not fall back to an unverified archive.
 
+## Configuring a consumer workflow
+
+Copy `examples/github/on-demand-pr-review.yml` to the consumer's
+`.github/workflows/` directory. Use isolated, single-job Linux runners with
+Bash, Git, GitHub CLI, GNU tar, gzip and sha256sum. Configure these values in
+the consumer repository's Actions settings before enabling the workflow.
+
+| Setting | Value |
+| --- | --- |
+| Secret `FRESHAYES_RELEASE_TOKEN` | Read-only access to the private release as described above |
+| Variable `FRESHAYES_VERSION` | Published version without the tag's leading `v`, e.g. `0.1.0` |
+| Variable `FRESHAYES_SHA256_AMD64` | Independently verified 64-digit hex digest of the Linux amd64 archive for X64 runners |
+| Variable `FRESHAYES_SHA256_ARM64` | Corresponding Linux arm64 digest for ARM64 runners |
+
+Only runner architectures in use need a digest. Each job downloads its archive,
+checks the configured pin before extraction, and checks the binary version.
+The release credential is scoped to installation. Fork pull request events
+skip these jobs. The review job reads consumer policy from the default branch
+and uses the Claude action from the verified archive. Update the version and
+pins together when upgrading or rolling back. Source builds report `dev`.
+GoReleaser injects the release version at link time.
+
 ## Rollback
 
 Only an authorized release operator should roll back a private release.

@@ -50,7 +50,7 @@ jobs:
     # already in flight or started within the window. A review of a different
     # commit never suppresses the new commit's review.
     name: Debounce synchronize reviews
-    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     timeout-minutes: 5
     concurrency:
@@ -62,31 +62,40 @@ jobs:
     outputs:
       skip: ${{ steps.decide.outputs.skip }}
     steps:
-      - name: Checkout trusted reviewer (default branch)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          path: .freshayes-trusted
-          persist-credentials: false
-
-      - name: Isolate trusted reviewer
+      - &trusted
+        name: Create isolated bundle directory
         id: trusted
         shell: bash
         run: |
           set -euo pipefail
-          trusted_dir="$(mktemp -d "${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX")"
-          trap 'rm -rf -- "$trusted_dir"' ERR
-          mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${trusted_dir}/checkout"
-          echo "dir=${trusted_dir}" >> "$GITHUB_OUTPUT"
+          echo "dir=$(mktemp -d "${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX")" >> "$GITHUB_OUTPUT"
 
-      - name: Build freshayes from trusted reviewer
+      - &install
+        name: Install verified FreshAyes bundle
         shell: bash
+        working-directory: ${{ steps.trusted.outputs.dir }}
         env:
-          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
-          TRUSTED_ROOT: ${{ steps.trusted.outputs.dir }}
+          GH_TOKEN: ${{ secrets.FRESHAYES_RELEASE_TOKEN }}
+          RELEASE_VERSION: ${{ vars.FRESHAYES_VERSION }}
+          SHA256_AMD64: ${{ vars.FRESHAYES_SHA256_AMD64 }}
+          SHA256_ARM64: ${{ vars.FRESHAYES_SHA256_ARM64 }}
         run: |
           set -euo pipefail
-          (cd "$TRUSTED_DIR" && GOWORK=off go build -trimpath -o "${TRUSTED_ROOT}/freshayes" ./cmd/freshayes)
+          : "${GH_TOKEN:?Missing FRESHAYES_RELEASE_TOKEN}"
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid FRESHAYES_VERSION" >&2; exit 1; }
+          case "$RUNNER_ARCH" in
+            X64) arch=amd64; expected="$SHA256_AMD64" ;;
+            ARM64) arch=arm64; expected="$SHA256_ARM64" ;;
+            *) echo "Unsupported Linux runner architecture" >&2; exit 1 ;;
+          esac
+          [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Missing or invalid SHA-256 pin" >&2; exit 1; }
+          archive="freshayes_${RELEASE_VERSION}_linux_${arch}.tar.gz"
+          gh release download "v${RELEASE_VERSION}" --repo aresowj/freshayes --pattern "$archive"
+          unset GH_TOKEN
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          tar -xzf "$archive" --no-same-owner freshayes actions/claude/action.yml
+          version="$(./freshayes --version)"
+          [[ "$version" == "freshayes $RELEASE_VERSION" ]] || { echo "Release version mismatch" >&2; exit 1; }
 
       - name: Decide whether a review for this PR is already running
         id: decide
@@ -114,6 +123,7 @@ jobs:
     # concurrency group. Event values are read by the Go command as data from
     # GITHUB_EVENT_PATH; they are never interpolated into shell code.
     name: Decide whether this event triggers a review
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     timeout-minutes: 5
     permissions:
@@ -122,31 +132,8 @@ jobs:
       should_run: ${{ steps.decide.outputs.should_run }}
       concurrency_group: ${{ steps.decide.outputs.concurrency_group }}
     steps:
-      - name: Checkout trusted reviewer (default branch)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          path: .freshayes-trusted
-          persist-credentials: false
-
-      - name: Isolate trusted reviewer
-        id: trusted
-        shell: bash
-        run: |
-          set -euo pipefail
-          trusted_dir="$(mktemp -d "${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX")"
-          trap 'rm -rf -- "$trusted_dir"' ERR
-          mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${trusted_dir}/checkout"
-          echo "dir=${trusted_dir}" >> "$GITHUB_OUTPUT"
-
-      - name: Build freshayes from trusted reviewer
-        shell: bash
-        env:
-          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
-          TRUSTED_ROOT: ${{ steps.trusted.outputs.dir }}
-        run: |
-          set -euo pipefail
-          (cd "$TRUSTED_DIR" && GOWORK=off go build -trimpath -o "${TRUSTED_ROOT}/freshayes" ./cmd/freshayes)
+      - *trusted
+      - *install
 
       - name: Evaluate the review trigger
         id: decide
@@ -188,34 +175,23 @@ jobs:
       cancel-in-progress: true
     if: always() && !cancelled() && needs.debounce.outputs.skip != 'true' && needs.gate.outputs.should_run == 'true'
     steps:
-      - name: Checkout trusted reviewer (default branch)
-        # Reviewer code and the bundled Claude composite always come from the
-        # trusted default branch, staged then moved outside the workspace
-        # before the PR checkout. The checkout below is review data only.
+      - *trusted
+      - *install
+
+      - name: Checkout consumer policy (default branch)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: .freshayes-trusted
           persist-credentials: false
 
-      - name: Isolate trusted reviewer
-        id: trusted
-        shell: bash
-        run: |
-          set -euo pipefail
-          trusted_dir="$(mktemp -d "${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX")"
-          trap 'rm -rf -- "$trusted_dir"' ERR
-          mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${trusted_dir}/checkout"
-          echo "dir=${trusted_dir}" >> "$GITHUB_OUTPUT"
-
-      - name: Build freshayes from trusted reviewer
+      - name: Isolate consumer policy
         shell: bash
         env:
-          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
           TRUSTED_ROOT: ${{ steps.trusted.outputs.dir }}
         run: |
           set -euo pipefail
-          (cd "$TRUSTED_DIR" && GOWORK=off go build -trimpath -o "${TRUSTED_ROOT}/freshayes" ./cmd/freshayes)
+          mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${TRUSTED_ROOT}/checkout"
 
       - name: Resolve the PR head to review
         # Fails closed on API errors or unusable SHAs, and only checks out an
@@ -266,7 +242,7 @@ jobs:
           set -euo pipefail
           "$FRESHAYES_BIN" ci prepare \
             --state-dir "$FRESHAYES_STATE_DIR" \
-            --trusted-root "$TRUSTED_DIR" \
+            --trusted-root "${FRESHAYES_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \
             --workspace "$GITHUB_WORKSPACE" \
             --github-output
@@ -277,7 +253,7 @@ jobs:
         if: always() && !cancelled() && (steps.prepare.outputs.auth_mode == 'oauth' || steps.prepare.outputs.auth_mode == 'wif')
         shell: bash
         env:
-          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
+          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}
         run: |
           set -euo pipefail
           src="${TRUSTED_DIR}/actions/claude"
@@ -352,7 +328,7 @@ jobs:
           esac
           "$FRESHAYES_BIN" ci resume \
             --state-dir "$FRESHAYES_STATE_DIR" \
-            --trusted-root "$TRUSTED_DIR" \
+            --trusted-root "${FRESHAYES_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \
             --workspace "$GITHUB_WORKSPACE" \
             --execution-file "${EXECUTION_FILE:-}" \
@@ -391,7 +367,7 @@ jobs:
           set -euo pipefail
           "$FRESHAYES_BIN" ci execute \
             --state-dir "$FRESHAYES_STATE_DIR" \
-            --trusted-root "$TRUSTED_DIR" \
+            --trusted-root "${FRESHAYES_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \
             --workspace "$GITHUB_WORKSPACE" \
             --step-budget "${FRESHAYES_STEP_DEADLINE_SECONDS}" \
