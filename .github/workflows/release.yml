@@ -1,0 +1,312 @@
+name: Release
+
+# Tag pushes are the only release trigger. This workflow never creates tags,
+# publishes packages, or updates any downstream repository. The repository must
+# be private, the tag must point to tested main, and the release job is gated by
+# the protected `release` environment.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Authorize private release tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout authorized tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Authorize tag on tested main in private repository
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
+            echo "ERROR: release workflow must run from a tag." >&2
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "ERROR: release tag '$TAG' must be a v-prefixed semantic version." >&2
+            exit 1
+          fi
+          if [[ "$(gh api "repos/${REPO}" --jq '.private')" != "true" ]]; then
+            echo "ERROR: releases are only allowed in the private FreshAyes repository." >&2
+            exit 1
+          fi
+          if [[ "$(gh api "repos/${REPO}" --jq '.default_branch')" != "main" ]]; then
+            echo "ERROR: releases require the tested main branch as the default branch." >&2
+            exit 1
+          fi
+          compare="$(gh api "repos/${REPO}/compare/${SHA}...main")"
+          behind="$(jq -r '.behind_by' <<<"$compare")"
+          status="$(jq -r '.status' <<<"$compare")"
+          if [[ "$behind" != "0" ]] || [[ "$status" != "ahead" && "$status" != "identical" ]]; then
+            echo "ERROR: release tag must point to a commit on main (status=$status behind=$behind)." >&2
+            exit 1
+          fi
+          permission="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq '.permission')"
+          case "$permission" in
+            admin|maintain) ;;
+            *)
+              echo "ERROR: actor '$ACTOR' lacks release authorization (permission=$permission)." >&2
+              exit 1
+              ;;
+          esac
+          runs="$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=success&per_page=100" --jq '[.workflow_runs[] | select(.head_sha == "'"${SHA}"'" and .head_branch == "main" and .event == "push" and .conclusion == "success")] | length')"
+          if [[ "${runs:-0}" -lt 1 ]]; then
+            echo "ERROR: no successful CI push run was found for $SHA on main." >&2
+            exit 1
+          fi
+          version="${TAG#v}"
+          echo "Authorized private release ${TAG} (version ${version}) for ${SHA}."
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and stage draft release
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout authorized tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install pinned GoReleaser v2
+        shell: bash
+        env:
+          GORELEASER_VERSION: v2.20.7
+        run: |
+          set -euo pipefail
+          go install "github.com/goreleaser/goreleaser/v2@${GORELEASER_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Verify release checker before building
+        run: go test -count=1 ./internal/releasecheck
+
+      - name: Check GoReleaser configuration
+        shell: bash
+        run: goreleaser check
+
+      - name: Build archives and upload draft release assets
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          goreleaser release --clean --draft
+
+      - name: Verify staged distribution
+        shell: bash
+        env:
+          FRESHAYES_VERIFY_RELEASE: "1"
+          FRESHAYES_DIST_DIR: ${{ github.workspace }}/dist
+          FRESHAYES_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          FRESHAYES_RELEASE_TAG: ${{ github.ref_name }}
+          FRESHAYES_RELEASE_COMMIT: ${{ github.sha }}
+        run: go test -count=1 -run '^TestReleaseDistribution$' ./internal/releasecheck
+
+      - name: Upload verified distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: freshayes-release-dist
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+            dist/metadata.json
+          if-no-files-found: error
+          retention-days: 1
+
+  verify:
+    name: Verify (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: [authorize, build]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+            format: tar.gz
+          - runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            format: tar.gz
+          - runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+            format: tar.gz
+          - runner: macos-15
+            goos: darwin
+            goarch: arm64
+            format: tar.gz
+          - runner: windows-2025
+            goos: windows
+            goarch: amd64
+            format: zip
+          - runner: windows-11-arm
+            goos: windows
+            goarch: arm64
+            format: zip
+    steps:
+      - name: Checkout authorized tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download staged distribution
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: freshayes-release-dist
+          path: dist
+
+      - name: Verify archives, checksums, metadata and native CLI smoke
+        shell: bash
+        env:
+          FRESHAYES_VERIFY_RELEASE: "1"
+          FRESHAYES_DIST_DIR: ${{ github.workspace }}/dist
+          FRESHAYES_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          FRESHAYES_RELEASE_TAG: ${{ github.ref_name }}
+          FRESHAYES_RELEASE_COMMIT: ${{ github.sha }}
+          FRESHAYES_SMOKE_VERSION: ${{ needs.authorize.outputs.version }}
+          SMOKE_ARCHIVE_NAME: freshayes_${{ needs.authorize.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}.${{ matrix.format }}
+        run: |
+          set -euo pipefail
+          export FRESHAYES_SMOKE_ARCHIVE="${FRESHAYES_DIST_DIR}/${SMOKE_ARCHIVE_NAME}"
+          go test -count=1 -run '^(TestReleaseDistribution|TestNativeArchiveSmoke)$' ./internal/releasecheck
+
+  publish:
+    name: Publish verified private release
+    needs: [authorize, build, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout authorized tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Download verified distribution
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: freshayes-release-dist
+          path: dist
+
+      - name: Re-verify distribution before publication
+        shell: bash
+        env:
+          FRESHAYES_VERIFY_RELEASE: "1"
+          FRESHAYES_DIST_DIR: ${{ github.workspace }}/dist
+          FRESHAYES_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          FRESHAYES_RELEASE_TAG: ${{ github.ref_name }}
+          FRESHAYES_RELEASE_COMMIT: ${{ github.sha }}
+        run: go test -count=1 -run '^TestReleaseDistribution$' ./internal/releasecheck
+
+      - name: Publish verified draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.authorize.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$(gh api "repos/${REPO}" --jq '.private')" != "true" ]]; then
+            echo "ERROR: refusing to publish outside the private repository." >&2
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "ERROR: invalid release tag '$TAG'." >&2
+            exit 1
+          fi
+          release_id="$(gh api "repos/${REPO}/releases" --paginate --jq '.[] | select(.draft == true and .tag_name == "'"${TAG}"'") | .id')"
+          if [[ -z "$release_id" || "$release_id" == *$'\n'* ]]; then
+            echo "ERROR: expected exactly one draft release for ${TAG}." >&2
+            exit 1
+          fi
+          expected=(
+            "freshayes_${VERSION}_linux_amd64.tar.gz"
+            "freshayes_${VERSION}_linux_arm64.tar.gz"
+            "freshayes_${VERSION}_darwin_amd64.tar.gz"
+            "freshayes_${VERSION}_darwin_arm64.tar.gz"
+            "freshayes_${VERSION}_windows_amd64.zip"
+            "freshayes_${VERSION}_windows_arm64.zip"
+            "checksums.txt"
+            "metadata.json"
+          )
+          actual="$(gh api "repos/${REPO}/releases/${release_id}/assets" --paginate --jq '.[].name' | sort)"
+          expected_sorted="$(printf '%s\n' "${expected[@]}" | sort)"
+          if [[ "$actual" != "$expected_sorted" ]]; then
+            echo "ERROR: draft release assets do not match the verified distribution." >&2
+            echo "Expected:" >&2
+            printf '  %s\n' "${expected[@]}" >&2
+            echo "Actual:" >&2
+            printf '%s\n' "$actual" >&2
+            exit 1
+          fi
+          gh release edit "$TAG" --repo "$REPO" --draft=false --verify-tag
+          state="$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '[.draft, .tag_name] | @tsv')"
+          if [[ "$state" != $'false\t'"$TAG" ]]; then
+            echo "ERROR: release ${TAG} did not publish as expected." >&2
+            exit 1
+          fi
+          echo "Published verified private release ${TAG}."
