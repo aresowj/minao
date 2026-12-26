@@ -628,7 +628,11 @@ func TestDoctorAndPrepareShareBinaryResolution(t *testing.T) {
 				t.Fatalf("Prepare: %v", err)
 			}
 			defer prepared.Close()
-			if prepared.Binary != wantBinary {
+			sameBinary := prepared.Binary == wantBinary
+			if runtime.GOOS == "windows" {
+				sameBinary = strings.EqualFold(prepared.Binary, wantBinary)
+			}
+			if !sameBinary {
 				t.Fatalf("prepared binary = %q, want %q", prepared.Binary, wantBinary)
 			}
 		})
