@@ -419,7 +419,7 @@ func TestReferenceWorkflowPreservesWContractAndTrustedComposite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read reference workflow: %v", err)
 	}
-	yml := string(data)
+	yml := strings.ReplaceAll(string(data), "\r\n", "\n")
 	for _, want := range []string{
 		`run-name: "On-Demand PR Review · PR #${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}"`,
 		"issue_comment:\n    types: [created]",

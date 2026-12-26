@@ -774,7 +774,11 @@ func TestCancellationFinalizesCancelledStatusWithoutReview(t *testing.T) {
 		_, err := h.runner.Execute(ctx, h.runRequest())
 		done <- err
 	}()
-	<-started
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("Execute returned before starting backend: %v", err)
+	}
 	cancel()
 	err := <-done
 	if err == nil || review.ErrorClassOf(err) != review.ClassCanceled {

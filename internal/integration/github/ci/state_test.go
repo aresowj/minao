@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestStateRoundTripStrictDecodeAndTamperDetection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("state mode = %o, want 600", info.Mode().Perm())
 	}
 	loaded, err := LoadState(path)
@@ -108,15 +109,17 @@ func TestStateRoundTripStrictDecodeAndTamperDetection(t *testing.T) {
 		t.Fatalf("LoadState with unknown field = %v", err)
 	}
 
-	// Out-of-range permissions are rejected.
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := LoadState(path); err == nil {
-		t.Fatal("LoadState accepted group/world-readable state")
+	// Out-of-range permissions are rejected on POSIX systems.
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadState(path); err == nil {
+			t.Fatal("LoadState accepted group/world-readable state")
+		}
 	}
 
 	// Symlink state paths are rejected.
@@ -185,7 +188,7 @@ func TestEnsureStateDirRejectsSymlinkAndBroadPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o700 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Fatalf("private dir mode = %o, want 700", info.Mode().Perm())
 	}
 }

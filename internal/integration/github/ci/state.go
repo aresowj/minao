@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/aresowj/freshayes/internal/integration/github/intake"
@@ -277,7 +278,7 @@ func LoadState(path string) (PhaseState, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return PhaseState{}, review.WrapError(review.ClassInvalidRequest, "ci.state", errors.New("phase state must be a regular file"))
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		return PhaseState{}, review.WrapError(review.ClassInvalidRequest, "ci.state", errors.New("phase state permissions are too broad"))
 	}
 	if info.Size() > MaxStateBytes {
