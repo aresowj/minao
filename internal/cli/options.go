@@ -16,8 +16,8 @@ import (
 	"github.com/aresowj/freshayes/internal/review"
 )
 
-// Version is the FreshAyes CLI version reported by --version.
-const Version = "0.1.0"
+// Version is set by GoReleaser via -ldflags -X for release builds.
+var Version = "dev"
 
 var errHelpRequested = errors.New("help requested")
 

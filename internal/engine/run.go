@@ -1,0 +1,401 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aresowj/freshayes/internal/review"
+)
+
+// Run executes one review pipeline end to end.
+func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts RunOptions, observer review.Observer) (RunOutcome, error) {
+	if e == nil {
+		err := review.WrapError(review.ClassInternal, "engine.Run", errors.New("engine is nil"))
+		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opts = cloneRunOptions(opts)
+	if opts.MaxAttempts <= 0 {
+		opts.MaxAttempts = DefaultMaxAttempts
+	}
+	if opts.MaxAttempts < 0 || opts.StepBudget < 0 || opts.TimeoutOverride < 0 {
+		err := review.WrapError(review.ClassInvalidRequest, "engine.Run", errors.New("run limits must not be negative"))
+		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
+	}
+	if opts.TimeoutOverride > 0 && opts.TimeoutOverride < time.Second {
+		err := review.WrapError(review.ClassInvalidRequest, "engine.Run", errors.New("timeout override must be at least one second"))
+		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
+	}
+	if err := request.Validate(); err != nil {
+		wrapped := review.WrapError(review.ClassInvalidRequest, "engine.Run", err)
+		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(wrapped)}, wrapped
+	}
+	if opts.AutoFix && !opts.FixAuthorized {
+		err := review.WrapError(review.ClassInvalidRequest, "engine.fix", errors.New("auto-fix requires explicit authorization"))
+		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(err)}, err
+	}
+	if opts.ActionCompletion != nil && e.opts.Action == nil {
+		err := review.WrapError(review.ClassInvalidRequest, "engine.action", errors.New("action completion supplied without an action bridge"))
+		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(err)}, err
+	}
+	if e.opts.Source == nil {
+		err := review.WrapError(review.ClassInternal, "engine.Run", errors.New("input source is not configured"))
+		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(err)}, err
+	}
+	if observer == nil {
+		observer = e.opts.Observer
+	}
+	notify := func(stage, message string, attempt int, route *RoutePlan) {
+		progress := review.Progress{Stage: stage, Message: message, Attempt: attempt}
+		if route != nil {
+			progress.Backend = route.BackendID
+			progress.Model = route.Model.String()
+		}
+		review.NotifyObserver(observer, progress)
+	}
+
+	if err := ctx.Err(); err != nil {
+		wrapped := wrapContextError("engine.Run", err)
+		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(wrapped)}, wrapped
+	}
+	notify("collect", "collecting review material", 0, nil)
+	material, err := e.opts.Source.Collect(ctx, request)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = wrapContextError("engine.collect", ctxErr)
+		} else if review.ErrorClassOf(err) == review.ClassInternal {
+			err = review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
+		}
+		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(err)}, err
+	}
+	if err := material.Validate(); err != nil {
+		wrapped := review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
+		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(wrapped)}, wrapped
+	}
+	material = cloneReviewContext(material)
+
+	composed, err := e.composePrompt(request, material)
+	if err != nil {
+		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
+	}
+	instructions := composed.Instructions
+	if strings.TrimSpace(instructions) == "" {
+		err := review.WrapError(review.ClassInvalidRequest, "engine.prompt", errors.New("composed prompt has no trusted instructions"))
+		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
+	}
+	notify("compose", "composed trusted instructions and delimited review material", 0, nil)
+
+	requiredMedia := requiredMediaTypes(material)
+	estimatedBytes := estimateInputBytes(instructions, material)
+	routeInput := RouteInput{
+		ExplicitProvider:    opts.ExplicitProvider,
+		ExplicitModel:       opts.ExplicitModel,
+		RepoProvider:        opts.RepoProvider,
+		RepoModel:           opts.RepoModel,
+		Excludes:            append([]string(nil), opts.Excludes...),
+		Check:               opts.Check,
+		RequireAuth:         !opts.DryRun,
+		AllowWrite:          opts.AutoFix && opts.FixAuthorized,
+		RequiredMedia:       requiredMedia,
+		EstimatedInputBytes: estimatedBytes,
+	}
+	route, err := e.PlanRoute(ctx, routeInput)
+	if err != nil {
+		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
+	}
+	if opts.AutoFix {
+		if err := validateAutoFixTarget(material, route, opts); err != nil {
+			return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
+		}
+	}
+	notify("route", "selected review provider and model", 0, &route)
+
+	if opts.DryRun {
+		preview := buildPreview(route, composed.Full, instructions, material, opts)
+		result := review.ReviewResult{Status: review.StatusSkipped}
+		notify("dry_run", "preview only; no model call or publication performed", 0, &route)
+		return RunOutcome{Result: result, Preview: &preview, ExitCode: ExitSuccess}, nil
+	}
+
+	baseTimeout := route.TimeoutSeconds
+	if opts.TimeoutOverride > 0 {
+		if override := int(opts.TimeoutOverride / time.Second); override > 0 && override < baseTimeout {
+			baseTimeout = override
+		}
+	}
+	route.TimeoutSeconds = baseTimeout
+
+	maxAttempts := opts.MaxAttempts
+	seen := make(map[string]bool)
+	excludeList := normalizeExcludes(opts.Excludes)
+	attempts := make([]review.Attempt, 0, maxAttempts)
+	var chainStart time.Time
+	if opts.StepBudget > 0 {
+		chainStart = e.clock.Now()
+	}
+	current := route
+
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			wrapped := wrapContextError("engine.Run", err)
+			final := failedReviewResult(attempts, &material)
+			notify("complete", "review canceled", attempt, &current)
+			return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+		}
+		key := routeKey(current.Selection.Provider, current.Selection.Model)
+		if seen[key] {
+			err := review.WrapError(review.ClassInternal, "engine.route", fmt.Errorf("candidate %s repeated", key))
+			final := failedReviewResult(attempts, &material)
+			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
+		}
+		seen[key] = true
+		excludeList = appendUniqueString(excludeList, key)
+
+		hasNext := false
+		var nextRoute RoutePlan
+		if attempt < maxAttempts {
+			nextInput := routeInput
+			nextInput.ExplicitProvider = ""
+			nextInput.ExplicitModel = ""
+			nextInput.RepoProvider = ""
+			nextInput.RepoModel = ""
+			nextInput.Excludes = append([]string(nil), excludeList...)
+			if candidate, nextErr := e.NextRoute(ctx, nextInput); nextErr == nil {
+				nextKey := routeKey(candidate.Selection.Provider, candidate.Selection.Model)
+				if !seen[nextKey] {
+					nextRoute = candidate
+					hasNext = true
+				}
+			} else if ctx.Err() != nil {
+				wrapped := wrapContextError("engine.route", ctx.Err())
+				final := failedReviewResult(attempts, &material)
+				return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+			}
+		}
+
+		timeout := baseTimeout
+		if opts.StepBudget > 0 {
+			remaining := opts.StepBudget - StepBudgetReserve - e.clock.Now().Sub(chainStart)
+			if remaining < MinimumAttemptBudget {
+				if attempt == 1 {
+					err := review.WrapError(review.ClassUnavailable, "engine.budget",
+						fmt.Errorf("the %ds step budget leaves no room for a review attempt", durationSeconds(opts.StepBudget)))
+					final := failedReviewResult(attempts, &material)
+					notify("complete", "step budget too small for an attempt", attempt, &current)
+					return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
+				}
+				notify("budget", fmt.Sprintf("only %ds of the %ds step budget remains; this is the last attempt",
+					durationSecondsClamped(remaining), durationSeconds(opts.StepBudget)), attempt, &current)
+				remaining = MinimumAttemptBudget
+				hasNext = false
+			}
+			if narrowed := durationSeconds(remaining); narrowed > 0 && narrowed < timeout {
+				timeout = narrowed
+				notify("route", fmt.Sprintf("narrowing '%s' to %ds to stay inside the %ds step budget",
+					key, timeout, durationSeconds(opts.StepBudget)), attempt, &current)
+			}
+		}
+		if attempt >= maxAttempts {
+			hasNext = false
+		}
+
+		requestID := request.ID
+		execRequest := review.ExecutionRequest{
+			RequestID:      requestID,
+			Model:          current.Model,
+			Instructions:   instructions,
+			Context:        cloneReviewContext(material),
+			TimeoutSeconds: timeout,
+		}
+		if err := execRequest.Validate(); err != nil {
+			wrapped := review.WrapError(review.ClassInvalidRequest, "engine.attempt", err)
+			final := failedReviewResult(attempts, &material)
+			return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+		}
+
+		notify("attempt", "starting review attempt", attempt, &current)
+		attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		started := e.clock.Now()
+		// Action completion evidence belongs to the initial prepared Action
+		// invocation. A later failover attempt must execute its own backend
+		// rather than replaying stale completion evidence.
+		useAction := attempt == 1 && e.opts.Action != nil && opts.ActionCompletion != nil
+		var (
+			result   review.ExecutionResult
+			execErr  error
+			prepared PreparedAction
+		)
+		if useAction {
+			prepared, execErr = e.opts.Action.PrepareAction(attemptCtx, execRequest)
+			if execErr == nil && prepared == nil {
+				execErr = review.WrapError(review.ClassInternal, "engine.action", errors.New("action prepare returned nil preparation"))
+			}
+			if execErr == nil {
+				result, execErr = e.opts.Action.ResumeAction(attemptCtx, execRequest, prepared, *opts.ActionCompletion)
+			}
+			if prepared != nil {
+				_ = prepared.Close()
+			}
+		} else {
+			result, execErr = current.Backend.Execute(attemptCtx, execRequest, observer)
+		}
+		parentErr := ctx.Err()
+		parentCanceled := parentErr != nil
+		attemptTimedOut := !parentCanceled && attemptCtx.Err() == context.DeadlineExceeded
+		cancel()
+		durationMS := durationMilliseconds(e.clock.Now().Sub(started))
+
+		if parentCanceled {
+			reason := "review canceled"
+			var wrapped error
+			if errors.Is(parentErr, context.DeadlineExceeded) {
+				reason = "review deadline exceeded"
+				wrapped = review.WrapError(review.ClassTimeout, "engine.Run", parentErr)
+			} else {
+				wrapped = review.WrapError(review.ClassCanceled, "engine.Run", context.Canceled)
+			}
+			attempts = append(attempts, review.Attempt{
+				Backend: current.BackendID, Model: current.Model,
+				Status: review.StatusFailed, Reason: reason, DurationMilliseconds: durationMS,
+			})
+			final := failedReviewResult(attempts, &material)
+			notify("complete", reason, attempt, &current)
+			return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+		}
+		if attemptTimedOut {
+			if execErr == nil || !isTimeoutError(execErr) {
+				execErr = review.WrapError(review.ClassTimeout, "engine.attempt",
+					fmt.Errorf("attempt hit the %ds per-attempt timeout: %w", timeout, context.DeadlineExceeded))
+			}
+			result = review.ExecutionResult{Status: review.StatusFailed, Reason: fmt.Sprintf("attempt timed out after %ds", timeout)}
+		}
+		if execErr == nil && result.Status == "" {
+			execErr = review.WrapError(review.ClassIncomplete, "engine.attempt", errors.New("backend returned no execution result"))
+		}
+		if execErr == nil && result.Status == review.StatusSkipped {
+			execErr = review.WrapError(review.ClassIncomplete, "engine.attempt", errors.New("backend skipped the review"))
+			result = review.ExecutionResult{Status: review.StatusFailed, Reason: "backend skipped the review"}
+		}
+
+		var parsed review.ExecutionResult
+		if execErr == nil && result.Status == review.StatusCompleted {
+			parsed, execErr = e.parseResponse(result)
+			if execErr != nil {
+				result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
+			}
+		}
+		if execErr == nil && result.Status == review.StatusCompleted && parsed.Status == review.StatusCompleted {
+			attempts = append(attempts, review.Attempt{
+				Backend: current.BackendID, Model: current.Model,
+				Status: review.StatusCompleted, Verdict: parsed.Verdict, DurationMilliseconds: durationMS,
+			})
+			final, finishErr := e.completeResult(parsed, attempts, material)
+			if finishErr != nil {
+				final = failedReviewResult(attempts, &material)
+				notify("complete", "review result was incomplete", attempt, &current)
+				return RunOutcome{Result: final, ExitCode: ExitCodeFor(finishErr)}, finishErr
+			}
+			notify("complete", "review completed", attempt, &current)
+			outcome := RunOutcome{Result: final, ExitCode: ExitSuccess}
+			if err := e.maybePublish(ctx, request, final, opts, observer); err != nil {
+				outcome.ExitCode = ExitCodeFor(err)
+				return outcome, err
+			}
+			if opts.AuthorizePublish && e.opts.Publisher != nil {
+				outcome.Published = true
+			}
+			return outcome, nil
+		}
+
+		failure := result
+		if failure.Status == review.StatusCompleted {
+			failure.Status = review.StatusFailed
+		}
+		if failure.Reason == "" {
+			failure.Reason = failureReason(execErr, failure)
+		}
+		attempts = append(attempts, review.Attempt{
+			Backend: current.BackendID, Model: current.Model,
+			Status: review.StatusFailed, Reason: safeText(failure.Reason), DurationMilliseconds: durationMS,
+		})
+		notify("attempt", "attempt failed: "+safeText(failure.Reason), attempt, &current)
+
+		eligible := e.failoverEligible(failure, execErr)
+		blockReason := ""
+		if eligible && hasNext {
+			if ctx.Err() != nil {
+				wrapped := wrapContextError("engine.Run", ctx.Err())
+				final := failedReviewResult(attempts, &material)
+				notify("complete", "review canceled", attempt, &current)
+				return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+			}
+			expectedHead := ""
+			if material.Git != nil {
+				expectedHead = material.Git.HeadSHA
+			}
+			if opts.AutoFix {
+				expectedHead = opts.FixGrant.HeadOID
+			}
+			untouched, reason, checkErr := e.checkUntouched(ctx, material.Workspace, expectedHead)
+			if ctx.Err() != nil {
+				wrapped := wrapContextError("engine.Run", ctx.Err())
+				final := failedReviewResult(attempts, &material)
+				return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+			}
+			if !untouched {
+				blockReason = reason
+				if blockReason == "" && checkErr != nil {
+					blockReason = safeText(checkErr.Error())
+				}
+				if blockReason == "" {
+					blockReason = "review checkout was modified; refusing failover"
+				}
+				eligible = false
+			}
+		}
+
+		if eligible && hasNext {
+			if opts.OfferHandoff {
+				final := failedReviewResult(attempts, &material)
+				handoffErr := review.WrapError(review.ClassUnavailable, "engine.failover",
+					fmt.Errorf("%w: %s did not finish; next candidate is available", ErrHandoff, key))
+				notify("failover", "eligible failure with another candidate available", attempt, &current)
+				return RunOutcome{Result: final, Handoff: true, ExitCode: ExitHandoff}, handoffErr
+			}
+			notify("failover", fmt.Sprintf("'%s' did not finish (quota, rate-limit, auth error, or timeout); handing off", key), attempt, &current)
+			current = nextRoute
+			continue
+		}
+
+		final := failedReviewResult(attempts, &material)
+		errOut := execErr
+		if errOut == nil {
+			if isTimeoutFailure(failure, nil) {
+				errOut = review.WrapError(review.ClassTimeout, "engine.attempt", fmt.Errorf("%s: %w", safeText(failure.Reason), context.DeadlineExceeded))
+			} else {
+				errOut = review.WrapError(review.ClassUnavailable, "engine.attempt", errors.New(safeText(failure.Reason)))
+			}
+		}
+		if blockReason != "" {
+			class := review.ErrorClassOf(errOut)
+			if class == "" || class == review.ClassInternal {
+				class = review.ClassUnavailable
+			}
+			errOut = review.WrapError(class, "engine.failover", fmt.Errorf("failover blocked: %s: %w", safeText(blockReason), errOut))
+		}
+		published := false
+		if pubErr := e.maybePublish(ctx, request, final, opts, observer); pubErr != nil {
+			// Failure publication is secondary to preserving the original failure class.
+			_ = pubErr
+		} else if opts.AuthorizePublish && e.opts.Publisher != nil && ctx.Err() == nil {
+			published = true
+		}
+		notify("complete", "review failed", attempt, &current)
+		return RunOutcome{Result: final, ExitCode: ExitCodeFor(errOut), Published: published}, errOut
+	}
+}

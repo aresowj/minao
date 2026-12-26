@@ -194,7 +194,7 @@ func TestRootHelpVersionAndUnknownCommand(t *testing.T) {
 		t.Fatalf("--help = %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runCLIWithOptions(t, opts, "--version")
-	if code != ExitSuccess || !strings.Contains(stdout, "0.1.0") || stderr != "" {
+	if code != ExitSuccess || stdout != "freshayes "+Version+"\n" || stderr != "" {
 		t.Fatalf("--version = %d stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	code, _, stderr = runCLIWithOptions(t, opts, "unknown-command")

@@ -250,7 +250,8 @@ func TestStatusTruncationAndStampAfterTruncation(t *testing.T) {
 		SubmittedEvent: "COMMENT",
 		Notes:          []string{strings.Repeat("z", MaxStatusBytes+500)},
 	}
-	if err := writer.Finalize(context.Background(), report, testHeadSHA); err != nil {
+	sha256Head := strings.Repeat("a", 64)
+	if err := writer.Finalize(context.Background(), report, sha256Head); err != nil {
 		t.Fatalf("Finalize() error: %v", err)
 	}
 	mu.Lock()
@@ -261,7 +262,7 @@ func TestStatusTruncationAndStampAfterTruncation(t *testing.T) {
 	}
 	verdictAt := strings.Index(body, "- **Review verdict:** REQUEST_CHANGES")
 	noticeAt := strings.Index(body, TruncatedStatusNotice)
-	stamp := intake.FormatReviewStamp(testHeadSHA)
+	stamp := intake.FormatReviewStamp(sha256Head)
 	stampAt := strings.Index(body, stamp)
 	if verdictAt < 0 || noticeAt < 0 || stampAt < 0 {
 		t.Fatalf("body missing verdict/notice/stamp:\n%s", body)

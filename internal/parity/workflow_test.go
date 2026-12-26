@@ -46,8 +46,11 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		"path: .freshayes-trusted",
 		"persist-credentials: false",
 		"${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX",
-		`mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${trusted_dir}/checkout"`,
-		"GOWORK=off go build -trimpath -o \"${TRUSTED_ROOT}/freshayes\" ./cmd/freshayes",
+		`mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${TRUSTED_ROOT}/checkout"`,
+		"GH_TOKEN: ${{ secrets.FRESHAYES_RELEASE_TOKEN }}",
+		"working-directory: ${{ steps.trusted.outputs.dir }}",
+		"&& !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository",
+		"if: github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)",
 		`"$FRESHAYES_BIN" ci debounce --github-output`,
 		`"$FRESHAYES_BIN" ci gate --github-output`,
 		`"$FRESHAYES_BIN" ci gate --resolve-head --github-output`,
@@ -56,7 +59,7 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		`"$FRESHAYES_BIN" ci resume`,
 		`"$FRESHAYES_BIN" ci finalize`,
 		"--state-dir \"$FRESHAYES_STATE_DIR\"",
-		"--trusted-root \"$TRUSTED_DIR\"",
+		"--trusted-root \"${FRESHAYES_BIN%/*}\"",
 		"--policy-root \"$TRUSTED_DIR\"",
 		"--workspace \"$GITHUB_WORKSPACE\"",
 		"--job-status \"$status\"",
@@ -85,6 +88,7 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		}
 	}
 	for _, forbidden := range []string{
+		"go build",
 		"pull_request_target",
 		"workflow_run:",
 		"reopened",

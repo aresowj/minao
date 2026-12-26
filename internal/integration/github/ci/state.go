@@ -373,6 +373,11 @@ func validateStateFields(state *PhaseState) error {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: scope head does not match head_sha", ErrStateInvalid))
 		}
 	}
+	if state.Scope.LastReviewedSHA != "" {
+		if err := validateCommitSHA(state.Scope.LastReviewedSHA); err != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: scope last reviewed: %v", ErrStateInvalid, err))
+		}
+	}
 	if state.Scope.Skip && state.SkipReason == "" {
 		state.SkipReason = state.Scope.Reason
 	}
@@ -405,13 +410,8 @@ func validateStateFields(state *PhaseState) error {
 }
 
 func validateCommitSHA(value string) error {
-	if len(value) != 40 {
-		return errors.New("must be a 40-character lowercase commit id")
-	}
-	for _, c := range value {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return errors.New("must be a 40-character lowercase commit id")
-		}
+	if !intake.ValidCommitSHA(value) {
+		return errors.New("must be a 40- or 64-character lowercase commit id")
 	}
 	return nil
 }

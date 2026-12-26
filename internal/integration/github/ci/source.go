@@ -1,0 +1,115 @@
+package ci
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	gitinput "github.com/aresowj/freshayes/internal/input/git"
+	"github.com/aresowj/freshayes/internal/integration/github/intake"
+	"github.com/aresowj/freshayes/internal/provider"
+	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/freshayes/internal/workspace"
+)
+
+func (r *Runner) backendResolver(cfg provider.Config, reg *provider.Registry, state *PhaseState, fix *FixAuthorization) func(provider.ResolvedProvider) (review.Backend, error) {
+	return func(rp provider.ResolvedProvider) (review.Backend, error) {
+		if r.opts.BackendFor == nil {
+			return nil, review.WrapError(review.ClassUnavailable, "ci.backend", errors.New("backend factory is not configured"))
+		}
+		model := rp.Provider.Model
+		if rp.Name == state.Provider {
+			model = state.Model
+		}
+		auth := FixAuthorization{}
+		if fix != nil {
+			auth = *fix
+		}
+		backend, err := r.opts.BackendFor(cfg, reg, rp, model, auth)
+		if err != nil {
+			return nil, err
+		}
+		if backend == nil {
+			return nil, review.WrapError(review.ClassUnavailable, "ci.backend", fmt.Errorf("no backend configured for provider %q", rp.Name))
+		}
+		return backend, nil
+	}
+}
+
+func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *PhaseState) (*workspace.Snapshot, *ciScopeSource, error) {
+	snapshot, err := r.newSnapshot(ctx, stateDir, state.Workspace, state.HeadSHA, state.BaseSHA)
+	if err != nil {
+		return nil, nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = snapshot.Close()
+		}
+	}()
+	event := gitinput.EventManual
+	if state.Trigger == intake.TriggerSynchronize {
+		event = gitinput.EventSynchronize
+	}
+	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{})
+	if err != nil {
+		return nil, nil, err
+	}
+	scope, err := resolver.Resolve(ctx, gitinput.ScopeRequest{
+		HeadSHA:         state.HeadSHA,
+		BaseSHA:         state.BaseSHA,
+		BaseName:        state.BaseRef,
+		Event:           event,
+		LastReviewedSHA: state.Scope.LastReviewedSHA,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if string(scope.Mode) != state.Scope.Mode || scope.BaseSHA != state.Scope.BaseSHA || scope.HeadSHA != state.Scope.HeadSHA || scope.Skip != state.Scope.Skip {
+		return nil, nil, review.WrapError(review.ClassUnavailable, "ci.scope", errors.New("review scope no longer matches prepared phase state"))
+	}
+	source := &ciScopeSource{scope: scope, title: state.Title, workspace: snapshot.Dir()}
+	ok = true
+	return snapshot, source, nil
+}
+
+type ciScopeSource struct {
+	title     string
+	scope     gitinput.ScopeResult
+	workspace string
+}
+
+func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (review.ReviewContext, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return review.ReviewContext{}, wrapContext("ci.source", err)
+		}
+	}
+	files := "(no reviewable changes)"
+	if len(s.scope.Changes.Files) > 0 {
+		files = strings.Join(s.scope.Changes.Files, "\n")
+	}
+	collected := review.ReviewContext{
+		Workspace: s.workspace,
+		Git: &review.GitScope{
+			BaseSHA: s.scope.BaseSHA,
+			HeadSHA: s.scope.HeadSHA,
+		},
+	}
+	collected.Text = append(collected.Text, review.LabeledText{Label: "git:changed-files", Text: files})
+	if s.scope.Changes.Stat != "" {
+		collected.Text = append(collected.Text, review.LabeledText{Label: "git:stat", Text: s.scope.Changes.Stat})
+	}
+	if s.scope.Changes.Diff != "" {
+		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: s.scope.Changes.Diff})
+	}
+	// Keep the title in context for backends that receive only text blocks.
+	if strings.TrimSpace(s.title) != "" {
+		collected.Text = append(collected.Text, review.LabeledText{Label: "pr:title", Text: s.title})
+	}
+	if err := collected.Validate(); err != nil {
+		return review.ReviewContext{}, err
+	}
+	return collected, nil
+}

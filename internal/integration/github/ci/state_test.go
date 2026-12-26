@@ -193,3 +193,32 @@ func TestEnsureStateDirRejectsSymlinkAndBroadPermissions(t *testing.T) {
 		t.Fatalf("private dir mode = %o, want 700", info.Mode().Perm())
 	}
 }
+
+func TestStateSHA256RoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureStateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := StateFilePath(dir)
+	state := sampleState(t, dir)
+	state.HeadSHA = strings.Repeat("2", 64)
+	state.BaseSHA = strings.Repeat("1", 64)
+	state.CheckoutRef = state.HeadSHA
+	state.Scope.HeadSHA = state.HeadSHA
+	state.Scope.BaseSHA = state.BaseSHA
+	state.Scope.LastReviewedSHA = strings.Repeat("a", 64)
+	if err := SaveState(path, &state); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadState(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.HeadSHA != state.HeadSHA || loaded.BaseSHA != state.BaseSHA || loaded.Scope != state.Scope {
+		t.Fatalf("commit IDs changed during round trip: %+v", loaded.Scope)
+	}
+	state.Scope.LastReviewedSHA = state.Scope.LastReviewedSHA[:63]
+	if err := SaveState(path, &state); !errors.Is(err, ErrStateInvalid) {
+		t.Fatalf("truncated scope ID: got %v, want ErrStateInvalid", err)
+	}
+}

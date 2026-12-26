@@ -100,7 +100,7 @@ func TestSkillManifestValidation(t *testing.T) {
 }
 
 func TestInstallPinnedSkillsFetchesCachesAndReplacesCorruptCache(t *testing.T) {
-	commit := strings.Repeat("b", 40)
+	commit := strings.Repeat("b", 64)
 	tarball := skillTarball(t, map[string]string{
 		"repo-src/skills/demo/SKILL.md": "---\nname: demo\ndescription: Demo\n---\n# Demo Skill\n",
 	})

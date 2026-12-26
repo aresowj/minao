@@ -1,0 +1,270 @@
+package ci
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/aresowj/freshayes/internal/engine"
+	"github.com/aresowj/freshayes/internal/policy"
+	"github.com/aresowj/freshayes/internal/review"
+	rt "github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/freshayes/internal/workspace"
+)
+
+type actionWorktreeChecker struct {
+	primary      string
+	extra        string
+	extraHeadOID string
+}
+
+func (c actionWorktreeChecker) CheckWorktree(ctx context.Context, dir, expectedHeadOID string) (engine.WorktreeState, error) {
+	check := func(root, expected string) (engine.WorktreeState, error) {
+		if strings.TrimSpace(root) == "" {
+			return engine.WorktreeState{Clean: true}, nil
+		}
+		changes, err := workspace.DetectChanges(ctx, root, expected)
+		if err != nil {
+			return engine.WorktreeState{}, err
+		}
+		state := engine.WorktreeState{
+			Clean:       changes.Empty(),
+			HeadOID:     changes.HeadOID,
+			HeadChanged: changes.HeadChanged,
+			Dirty:       changes.Dirty,
+		}
+		if !state.Clean {
+			switch {
+			case changes.HeadChanged:
+				state.Reason = "Claude action workspace HEAD changed during the attempt"
+			case changes.Dirty:
+				state.Reason = "Claude action workspace was modified during the attempt"
+			default:
+				state.Reason = "Claude action workspace was not left untouched"
+			}
+		}
+		return state, nil
+	}
+	state, err := check(c.primary, expectedHeadOID)
+	if err != nil || !state.Clean {
+		return state, err
+	}
+	extraExpected := expectedHeadOID
+	if strings.TrimSpace(c.extraHeadOID) != "" {
+		extraExpected = c.extraHeadOID
+	}
+	extraState, err := check(c.extra, extraExpected)
+	if err != nil {
+		return engine.WorktreeState{}, err
+	}
+	if !extraState.Clean {
+		return extraState, nil
+	}
+	return state, nil
+}
+
+func (r *Runner) newSnapshot(ctx context.Context, stateDir, workspaceDir, headSHA, baseSHA string) (*workspace.Snapshot, error) {
+	tmpParent := filepath.Join(stateDir, "tmp")
+	if err := os.MkdirAll(tmpParent, 0o700); err != nil {
+		return nil, review.WrapError(review.ClassInternal, "ci.snapshot", err)
+	}
+	originURL, _ := r.gitOutput(ctx, workspaceDir, nil, "remote", "get-url", "origin")
+	return workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
+		SourceDir:           workspaceDir,
+		HeadOID:             headSHA,
+		BaseOID:             baseSHA,
+		OriginURL:           sanitizeOriginURL(originURL),
+		TempParent:          tmpParent,
+		ScrubOpenCodeConfig: true,
+		GitPath:             r.opts.GitPath,
+	})
+}
+
+func (r *Runner) prepareActionFixCheckout(ctx context.Context, stateDir, workspaceDir string, grant policy.FixGrant) (policy.FixGrant, error) {
+	if !grant.AllowFix || !grant.Allowed() {
+		return grant, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return grant, wrapContext("ci.prepare.fix", err)
+	}
+	env := isolatedGitEnv(r.opts.Environ)
+	head, err := r.gitOutput(ctx, workspaceDir, env, "rev-parse", "HEAD")
+	if err != nil || !strings.EqualFold(head, grant.HeadOID) {
+		return grant.Downgrade(policy.DowngradeHeadChanged, policy.ReasonHeadMoved), nil
+	}
+	if _, err := r.gitOutput(ctx, workspaceDir, env, "checkout", "-B", grant.HeadRef, grant.HeadOID); err != nil {
+		return grant.Downgrade(policy.DowngradeHeadCheckoutFailed, policy.ReasonHeadCheckout), nil
+	}
+	checked, err := r.gitOutput(ctx, workspaceDir, env, "rev-parse", "HEAD")
+	if err != nil || !strings.EqualFold(checked, grant.HeadOID) {
+		_, _ = r.gitOutput(ctx, workspaceDir, env, "checkout", "--detach", grant.HeadOID)
+		return grant.Downgrade(policy.DowngradeHeadCheckoutFailed, policy.ReasonHeadCheckout), nil
+	}
+	_, _ = r.gitOutput(ctx, workspaceDir, env, "config", "--local", "push.default", "current")
+	if _, err := r.gitOutput(ctx, workspaceDir, env, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+grant.HeadRef); err == nil {
+		_, _ = r.gitOutput(ctx, workspaceDir, env, "branch", "--set-upstream-to=origin/"+grant.HeadRef, grant.HeadRef)
+	}
+	_, _ = r.gitOutput(ctx, workspaceDir, env, "config", "--local", "user.name", "github-actions[bot]")
+	_, _ = r.gitOutput(ctx, workspaceDir, env, "config", "--local", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
+	downgrade := func(reason policy.DowngradeReason, message string) (policy.FixGrant, error) {
+		_, _ = r.gitOutput(context.Background(), workspaceDir, env, "checkout", "--detach", grant.HeadOID)
+		return grant.Downgrade(reason, message), nil
+	}
+	if _, err := os.Stat(filepath.Join(workspaceDir, "package-lock.json")); err == nil {
+		runner := rt.Runner{DefaultTimeout: 10 * time.Minute, MaxStdoutBytes: 1 << 20, MaxStderrBytes: 1 << 20}
+		res, runErr := runner.Run(ctx, rt.Command{
+			Path:    "npm",
+			Args:    []string{"ci", "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline"},
+			Dir:     workspaceDir,
+			Env:     env,
+			Timeout: 10 * time.Minute,
+		})
+		if runErr != nil {
+			_ = res
+			return downgrade(policy.DowngradeDependencySetupFailed, policy.ReasonDependencyInstall)
+		}
+	}
+	patchPath := filepath.Join(workspaceDir, "node_modules", ".bin", "patch-package")
+	if info, err := os.Lstat(patchPath); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		resolved, resolveErr := filepath.EvalSymlinks(patchPath)
+		rootResolved, rootErr := filepath.EvalSymlinks(workspaceDir)
+		if resolveErr != nil || rootErr != nil || !pathWithin(resolved, rootResolved) {
+			return downgrade(policy.DowngradePatchVerificationFailed, policy.ReasonPatchPackage)
+		}
+		runner := rt.Runner{DefaultTimeout: 5 * time.Minute, MaxStdoutBytes: 1 << 20, MaxStderrBytes: 1 << 20}
+		if _, runErr := runner.Run(ctx, rt.Command{Path: resolved, Dir: workspaceDir, Env: env, Timeout: 5 * time.Minute}); runErr != nil {
+			return downgrade(policy.DowngradePatchVerificationFailed, policy.ReasonPatchPackage)
+		}
+	}
+	_ = stateDir
+	return grant, nil
+}
+
+func (r *Runner) restoreWorkspaceHooks(ctx context.Context, stateDir, workspaceDir string, hooks HooksState) error {
+	if !hooks.Captured {
+		return nil
+	}
+	env := isolatedGitEnv(r.opts.Environ)
+	var restoreErr error
+	if hooks.HadPrior && hooks.PriorPath != "" {
+		if _, err := r.gitOutput(ctx, workspaceDir, env, "config", "--local", "core.hooksPath", hooks.PriorPath); err != nil {
+			restoreErr = err
+		}
+	} else {
+		_, err := r.gitOutput(ctx, workspaceDir, env, "config", "--local", "--unset", "core.hooksPath")
+		if err != nil {
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || (exitErr.ExitCode() != 1 && exitErr.ExitCode() != 5) {
+				restoreErr = err
+			}
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(stateDir, "empty-hooks")); err != nil && restoreErr == nil {
+		restoreErr = err
+	}
+	return restoreErr
+}
+
+func neutralizeWorkspaceConfig(ctx context.Context, r *Runner, workspaceDir string) error {
+	env := isolatedGitEnv(r.opts.Environ)
+	// Mark tracked config paths assume-unchanged before removing them so a
+	// later fix commit cannot stage the removals.
+	paths := []string{".claude/settings.json", ".claude/settings.local.json", ".mcp.json", "opencode.json", "opencode.jsonc", ".opencode"}
+	args := append([]string{"ls-files", "-z", "--"}, paths...)
+	listed, err := r.gitOutput(ctx, workspaceDir, env, args...)
+	if err == nil {
+		for _, token := range strings.Split(listed, "\x00") {
+			if token == "" || token == ".opencode/skills" || strings.HasPrefix(token, ".opencode/skills/") {
+				continue
+			}
+			_, _ = r.gitOutput(ctx, workspaceDir, env, "update-index", "--assume-unchanged", "--", token)
+		}
+	}
+	for _, rel := range []string{".claude/settings.json", ".claude/settings.local.json", ".mcp.json", "opencode.json", "opencode.jsonc"} {
+		target := filepath.Join(workspaceDir, filepath.FromSlash(rel))
+		if info, err := os.Lstat(target); err == nil {
+			if info.IsDir() {
+				if err := os.RemoveAll(target); err != nil {
+					return review.WrapError(review.ClassInternal, "ci.prepare.config", err)
+				}
+			} else if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
+				return review.WrapError(review.ClassInternal, "ci.prepare.config", err)
+			}
+		}
+	}
+	opencodeDir := filepath.Join(workspaceDir, ".opencode")
+	if info, err := os.Lstat(opencodeDir); err == nil {
+		if !info.IsDir() {
+			if err := os.Remove(opencodeDir); err != nil {
+				return review.WrapError(review.ClassInternal, "ci.prepare.config", err)
+			}
+		} else {
+			entries, err := os.ReadDir(opencodeDir)
+			if err != nil {
+				return review.WrapError(review.ClassInternal, "ci.prepare.config", err)
+			}
+			for _, entry := range entries {
+				if entry.Name() == "skills" {
+					continue
+				}
+				if err := os.RemoveAll(filepath.Join(opencodeDir, entry.Name())); err != nil {
+					return review.WrapError(review.ClassInternal, "ci.prepare.config", err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (r *Runner) verifyPushedFixHead(ctx context.Context, workspaceDir, baseSHA, newSHA string) error {
+	if err := validateCommitSHA(newSHA); err != nil {
+		return fmt.Errorf("invalid pushed PR head: %v", err)
+	}
+	head, err := r.gitOutput(ctx, workspaceDir, nil, "rev-parse", "HEAD")
+	if err != nil {
+		return fmt.Errorf("read workspace HEAD: %v", err)
+	}
+	if !strings.EqualFold(head, newSHA) {
+		return fmt.Errorf("workspace HEAD %s does not match PR head %s", head, newSHA)
+	}
+	if _, err := r.gitOutput(ctx, workspaceDir, nil, "merge-base", "--is-ancestor", baseSHA, newSHA); err != nil {
+		return fmt.Errorf("PR head %s is not descended from prepared head %s", newSHA, baseSHA)
+	}
+	return nil
+}
+
+func (r *Runner) gitOutput(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	gitPath := strings.TrimSpace(r.opts.GitPath)
+	if gitPath == "" {
+		gitPath = "git"
+	}
+	full := append([]string{"--no-optional-locks", "--no-pager", "-C", dir}, args...)
+	cmd := exec.CommandContext(ctx, gitPath, full...)
+	if env == nil {
+		env = isolatedGitEnv(r.opts.Environ)
+	}
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func isolatedGitEnv(source []string) []string {
+	env := rt.BaseEnvironment(source)
+	env = append(env,
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_PAGER=cat",
+		"LC_ALL=C",
+	)
+	return env
+}
