@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -976,6 +977,40 @@ exit 0
 	}
 	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
 		t.Fatalf("temp parent left entries: %v, %v", entries, err)
+	}
+}
+
+func TestGitAuthEnvironmentUsesTransientExtraheader(t *testing.T) {
+	env := gitAuthEnvironment([]string{
+		"PATH=/usr/bin",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=credential.helper",
+		"GIT_CONFIG_VALUE_0=store",
+	}, "  ghp_test_token  ")
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "GIT_CONFIG_COUNT=2") || strings.Contains(joined, "credential.helper") {
+		t.Fatalf("existing git config env was not replaced: %v", env)
+	}
+	if !strings.Contains(joined, "GIT_CONFIG_COUNT=1") ||
+		!strings.Contains(joined, "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader") {
+		t.Fatalf("missing transient extraheader config: %v", env)
+	}
+	var value string
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_CONFIG_VALUE_0=") {
+			value = strings.TrimPrefix(entry, "GIT_CONFIG_VALUE_0=")
+		}
+	}
+	if strings.Contains(value, "ghp_test_token") {
+		t.Fatal("plaintext token leaked into git config value")
+	}
+	encoded := strings.TrimPrefix(value, "AUTHORIZATION: basic ")
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || string(decoded) != "x-access-token:ghp_test_token" {
+		t.Fatalf("decoded auth = %q, %v", decoded, err)
+	}
+	if got := gitAuthEnvironment([]string{"PATH=/usr/bin"}, " "); len(got) != 1 {
+		t.Fatalf("empty token changed env: %v", got)
 	}
 }
 

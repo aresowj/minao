@@ -74,11 +74,13 @@ func (r *Runner) newSnapshot(ctx context.Context, stateDir, workspaceDir, headSH
 		return nil, review.WrapError(review.ClassInternal, "ci.snapshot", err)
 	}
 	originURL, _ := r.gitOutput(ctx, workspaceDir, nil, "remote", "get-url", "origin")
+	pushToken := strings.TrimSpace(firstNonEmpty(r.env("MINAO_GITHUB_TOKEN"), r.env("GH_TOKEN"), r.env("GITHUB_TOKEN")))
 	return workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
 		SourceDir:           workspaceDir,
 		HeadOID:             headSHA,
 		BaseOID:             baseSHA,
 		OriginURL:           sanitizeOriginURL(originURL),
+		PushToken:           pushToken,
 		TempParent:          tmpParent,
 		ScrubOpenCodeConfig: true,
 		GitPath:             r.opts.GitPath,
