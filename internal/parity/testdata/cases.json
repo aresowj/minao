@@ -332,8 +332,8 @@
       "title": "review verdict parser accepts all supported outcomes and defaults ambiguous output to COMMENT",
       "legacy_path": "scripts/pr-review.test.mjs",
       "legacy_line": 147,
-      "suite": "go:internal/output parser + consumer:review-event CLI",
-      "assertion": "review-event --file parses all verdict values including decorated lines, defaults missing or ambiguous output to COMMENT with a warning, and exits 2 on usage errors.",
+      "suite": "go:internal/output parser + go:internal/integration/github/publish + consumer:legacy review-event CLI",
+      "assertion": "FreshAyes parses verdicts through output.ParseVerdict/ParseResponse and Claude transcript classification, maps verdicts to GitHub review events, defaults missing/invalid/conflicting verdicts to COMMENT with a warning, and exits 2 on invalid CLI requests; the legacy S review-event CLI subcommand is consumer-only.",
       "platform": "linux",
       "prerequisites": [
         "bash",
@@ -358,7 +358,7 @@
         {
           "id": "PR-002.d",
           "kind": "cli_flag",
-          "assertion": "missing --file value, missing file, or unknown flag exits 2"
+          "assertion": "invalid CLI request exits 2 (legacy S review-event rejects missing --file or unknown flag with exit 2)"
         }
       ]
     },
@@ -367,20 +367,20 @@
       "title": "finalize step delegates verdict parsing to the script instead of an inline copy",
       "legacy_path": "scripts/pr-review.test.mjs",
       "legacy_line": 204,
-      "suite": "consumer:FA-17 workflow",
-      "assertion": "Finalize step calls the trusted review-event subcommand instead of embedding a second parser, and the script remains the single parser implementation.",
+      "suite": "go:internal/integration/github/ci + go:internal/cli + consumer:FA-17 workflow",
+      "assertion": "FreshAyes finalize delegates verdict parsing to the shared Go result parser instead of an inline workflow parser; in legacy S the workflow calls REVIEW_SCRIPT review-event --file and the script owns review_event_from_file.",
       "platform": "any",
       "prerequisites": [],
       "subcases": [
         {
           "id": "PR-003.a",
           "kind": "action_wiring",
-          "assertion": "workflow finalize env assigns review_verdict from REVIEW_SCRIPT review-event --file"
+          "assertion": "workflow finalize calls ci finalize and the shared Go parser owns verdict handling (S consumer-only: REVIEW_SCRIPT review-event --file)"
         },
         {
           "id": "PR-003.b",
           "kind": "guardrail",
-          "assertion": "no inline verdict parser function exists in the workflow and the script owns review_event_from_file"
+          "assertion": "no inline verdict parser exists in the FreshAyes workflow; S remains the legacy consumer-only reference where the script owns review_event_from_file"
         }
       ]
     },

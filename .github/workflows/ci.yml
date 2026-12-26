@@ -44,6 +44,9 @@ jobs:
       - name: Build
         run: go build ./...
 
+      - name: Synthetic parity suite
+        run: go test -count=1 ./internal/parity
+
       - name: Test
         run: go test -count=1 ./...
 
@@ -62,6 +65,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+
+      - name: Synthetic parity suite (race)
+        run: go test -race -count=1 ./internal/parity
 
       - name: Test with race detector
         run: go test -race -count=1 ./...

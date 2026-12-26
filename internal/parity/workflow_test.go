@@ -1,0 +1,189 @@
+package parity
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/aresowj/freshayes/internal/integration/github/intake"
+)
+
+func readParityFile(t *testing.T, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(parityRepoRoot(t), filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
+}
+
+func TestReferenceWorkflowCompatibility(t *testing.T) {
+	yml := readParityFile(t, "examples/github/on-demand-pr-review.yml")
+	checks := []string{
+		`run-name: "On-Demand PR Review · PR #${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}"`,
+		"issue_comment:\n    types: [created]",
+		"pull_request:\n    types: [opened, synchronize, labeled, ready_for_review, closed]",
+		"workflow_dispatch:",
+		"pr_number:",
+		"provider:",
+		"model_override:",
+		"effort_override:",
+		"auto_fix:",
+		"reviewers:",
+		"\n  debounce:\n",
+		"\n  gate:\n",
+		"\n  review:\n",
+		"needs: [debounce, gate]",
+		"if: always() && !cancelled() && needs.debounce.outputs.skip != 'true' && needs.gate.outputs.should_run == 'true'",
+		"group: ${{ needs.gate.outputs.concurrency_group }}",
+		"cancel-in-progress: true",
+		"\npermissions:\n  contents: read\n",
+		"    permissions:\n      contents: write\n      issues: write\n      pull-requests: write\n      id-token: write",
+		"    permissions:\n      actions: read\n      contents: read",
+		"ref: ${{ github.event.repository.default_branch }}",
+		"path: .freshayes-trusted",
+		"persist-credentials: false",
+		"${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX",
+		`mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${trusted_dir}/checkout"`,
+		"GOWORK=off go build -trimpath -o \"${TRUSTED_ROOT}/freshayes\" ./cmd/freshayes",
+		`"$FRESHAYES_BIN" ci debounce --github-output`,
+		`"$FRESHAYES_BIN" ci gate --github-output`,
+		`"$FRESHAYES_BIN" ci gate --resolve-head --github-output`,
+		`"$FRESHAYES_BIN" ci prepare`,
+		`"$FRESHAYES_BIN" ci execute`,
+		`"$FRESHAYES_BIN" ci resume`,
+		`"$FRESHAYES_BIN" ci finalize`,
+		"--state-dir \"$FRESHAYES_STATE_DIR\"",
+		"--trusted-root \"$TRUSTED_DIR\"",
+		"--policy-root \"$TRUSTED_DIR\"",
+		"--workspace \"$GITHUB_WORKSPACE\"",
+		"--job-status \"$status\"",
+		"if: always()",
+		"name: Restore git hooks config",
+		"rm -rf -- \"$TRUSTED_DIR\"",
+		"actions/claude",
+		".github/actions/freshayes-claude",
+		"uses: ./.github/actions/freshayes-claude",
+		"auth-mode: ${{ steps.prepare.outputs.auth_mode }}",
+		"CLAUDE_CODE_OAUTH_TOKEN:",
+		"ANTHROPIC_FEDERATION_RULE_ID:",
+		"COMMANDCODE_API_KEY:",
+		"DEEPSEEK_API_KEY:",
+		"OPENCODE_API_KEY:",
+		"OPENROUTER_API_KEY:",
+		"PR_REVIEW_PROVIDER:",
+		"PR_REVIEW_MODEL:",
+		"PR_REVIEW_MODEL_OPTIONS:",
+		"FRESHAYES_FRESH_OPENCODE: \"true\"",
+		"FRESHAYES_INSTALL_SKILLS: \"true\"",
+	}
+	for _, want := range checks {
+		if !strings.Contains(yml, want) {
+			t.Errorf("reference workflow missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"pull_request_target",
+		"workflow_run:",
+		"reopened",
+		"${{ github.event.comment.body }}",
+		"${{ secrets.GITHUB_TOKEN }}:",
+		"--reviewer ",
+		"--permission-mode bypassPermissions",
+		"--permission-mode acceptEdits",
+		"scripts/pr-review.sh",
+		"pr-review-claude.mjs",
+	} {
+		if strings.Contains(yml, forbidden) {
+			t.Errorf("reference workflow contains forbidden legacy/unsafe token %q", forbidden)
+		}
+	}
+	for _, name := range []string{
+		intake.ReviewClaudeStepName,
+		intake.ReviewFailoverStepName,
+		intake.ReviewIsolatedStepName,
+	} {
+		if !strings.Contains(yml, "name: "+name) {
+			t.Errorf("reference workflow missing review step name %q", name)
+		}
+	}
+	stepPattern := regexp.MustCompile(intake.ReviewStepPattern)
+	matched := 0
+	for _, line := range strings.Split(yml, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "- name: ") && !strings.HasPrefix(trimmed, "name: ") {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(trimmed, "- "), "name: ")
+		if stepPattern.MatchString(name) {
+			matched++
+		}
+	}
+	if matched != 3 {
+		t.Fatalf("workflow review-step names matching legacy debounce pattern = %d, want 3", matched)
+	}
+	if strings.Contains(yml, "Bash(gh pr comment:*)") {
+		t.Error("workflow must not permit direct gh pr comment writes")
+	}
+}
+
+func TestCIParitySuiteRequired(t *testing.T) {
+	ciYML := readParityFile(t, ".github/workflows/ci.yml")
+	for _, want := range []string{
+		"go test -count=1 ./internal/parity",
+		"go test -race -count=1 ./internal/parity",
+		"go test -count=1 ./...",
+		"go test -race -count=1 ./...",
+		"test -z \"$(gofmt -l .)\"",
+		"go vet ./...",
+		"go build ./...",
+	} {
+		if !strings.Contains(ciYML, want) {
+			t.Errorf("CI workflow must require %q", want)
+		}
+	}
+	if strings.Count(ciYML, "go test -count=1 ./internal/parity") != 1 ||
+		strings.Count(ciYML, "go test -race -count=1 ./internal/parity") != 1 {
+		t.Error("synthetic parity suite must be explicitly required once in each CI test job")
+	}
+	for _, forbidden := range []string{"pull_request_target", "workflow_run:", "secrets.", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY"} {
+		if strings.Contains(ciYML, forbidden) {
+			t.Errorf("CI workflow must not reference %q", forbidden)
+		}
+	}
+	if !strings.Contains(ciYML, "permissions:\n  contents: read") {
+		t.Error("CI workflow must keep read-only top-level permissions")
+	}
+	if !strings.Contains(ciYML, "persist-credentials: false") {
+		t.Error("CI checkout must disable persisted credentials")
+	}
+}
+
+func TestCatalogFixturesStayStandaloneAndSynthetic(t *testing.T) {
+	b, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if b.Events.SyntheticRepository != "example/freshayes" {
+		t.Fatalf("synthetic repository = %q", b.Events.SyntheticRepository)
+	}
+	// Every declared workflow supported by the reference workflow has trigger
+	// fixtures and expectations; nothing relies on live endpoints.
+	eventExpectations := map[string]int{}
+	for _, ex := range b.Expected.Triggers {
+		tp := findTriggerPayload(t, b, ex.TriggerID)
+		eventExpectations[tp.EventName]++
+	}
+	for _, event := range []string{"issue_comment", "pull_request", "workflow_dispatch"} {
+		if eventExpectations[event] == 0 {
+			t.Errorf("no trigger expectation fixtures for supported event %q", event)
+		}
+	}
+	for _, call := range b.Events.ExpectedCalls {
+		if call.Network {
+			t.Errorf("fixture call %s requests network", call.ID)
+		}
+	}
+}
