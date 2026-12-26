@@ -339,18 +339,23 @@ func (s *Snapshot) ScrubOpenCodeProjectConfig(ctx context.Context) error {
 		}
 	}
 	opencodeDir := filepath.Join(s.dir, ".opencode")
-	entries, err := os.ReadDir(opencodeDir)
+	info, err := os.Lstat(opencodeDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		info, statErr := os.Lstat(opencodeDir)
-		if statErr == nil && !info.IsDir() {
-			if removeErr := os.Remove(opencodeDir); removeErr != nil {
-				return review.WrapError(review.ClassInternal, op, fmt.Errorf("remove .opencode: %w", removeErr))
-			}
-			return nil
+		return review.WrapError(review.ClassInternal, op, fmt.Errorf("inspect .opencode: %w", err))
+	}
+	if !info.IsDir() {
+		// Remove a symlink itself, never its target. Non-directory entries
+		// cannot be traversed by ReadDir without following the link.
+		if removeErr := os.Remove(opencodeDir); removeErr != nil {
+			return review.WrapError(review.ClassInternal, op, fmt.Errorf("remove .opencode: %w", removeErr))
 		}
+		return nil
+	}
+	entries, err := os.ReadDir(opencodeDir)
+	if err != nil {
 		return review.WrapError(review.ClassInternal, op, fmt.Errorf("read .opencode: %w", err))
 	}
 	for _, entry := range entries {

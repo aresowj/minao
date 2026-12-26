@@ -106,8 +106,10 @@ func TestClaudePermissionRules(t *testing.T) {
 		t.Fatalf("read-only disallowed = %v", readOnlyDenied)
 	}
 	for _, rule := range readOnlyAllowed {
-		if rule == "Bash(git push)" {
-			t.Fatal("read-only allowed rules must not include push")
+		for _, banned := range []string{"Edit", "Write", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push)"} {
+			if rule == banned {
+				t.Fatalf("read-only allowed rules must not include %q", banned)
+			}
 		}
 	}
 	opts := ClaudePermissionOptions{

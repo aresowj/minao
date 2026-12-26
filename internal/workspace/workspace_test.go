@@ -14,6 +14,7 @@ import (
 
 	"github.com/aresowj/freshayes/internal/policy"
 	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/freshayes/internal/runtime"
 )
 
 func requireGit(t *testing.T) {
@@ -356,19 +357,23 @@ func TestResolveAutofixProtectedPaths(t *testing.T) {
 		t.Fatalf("mcp grant = %+v", mcp)
 	}
 
-	hostileOID := branchFromMain(t, f, "feat/hostile", map[string]string{".claude/`x`<b>@team": "y"})
-	hostile := resolve("feat/hostile", hostileOID, nil)
-	if hostile.AllowFix || hostile.Reason != policy.DowngradeProtectedPath {
-		t.Fatalf("hostile grant = %+v", hostile)
-	}
-	if strings.ContainsAny(hostile.DenyReason, "<>@") {
-		t.Fatalf("hostile denial carries markup: %q", hostile.DenyReason)
-	}
-	if strings.Count(hostile.DenyReason, "`") != 2 {
-		t.Fatalf("hostile denial backticks: %q", hostile.DenyReason)
-	}
-	if !strings.Contains(hostile.DenyReason, ".claude/_x__b__team") {
-		t.Fatalf("hostile denial path not sanitized: %q", hostile.DenyReason)
+	if goruntime.GOOS != "windows" {
+		// Windows rejects '<' and '>' in on-disk names; the sanitizer itself is
+		// covered platform-independently in internal/policy tests.
+		hostileOID := branchFromMain(t, f, "feat/hostile", map[string]string{".claude/`x`<b>@team": "y"})
+		hostile := resolve("feat/hostile", hostileOID, nil)
+		if hostile.AllowFix || hostile.Reason != policy.DowngradeProtectedPath {
+			t.Fatalf("hostile grant = %+v", hostile)
+		}
+		if strings.ContainsAny(hostile.DenyReason, "<>@") {
+			t.Fatalf("hostile denial carries markup: %q", hostile.DenyReason)
+		}
+		if strings.Count(hostile.DenyReason, "`") != 2 {
+			t.Fatalf("hostile denial backticks: %q", hostile.DenyReason)
+		}
+		if !strings.Contains(hostile.DenyReason, ".claude/_x__b__team") {
+			t.Fatalf("hostile denial path not sanitized: %q", hostile.DenyReason)
+		}
 	}
 
 	multiOID := branchFromMain(t, f, "feat/multi", map[string]string{
@@ -381,6 +386,17 @@ func TestResolveAutofixProtectedPaths(t *testing.T) {
 	}
 	if !strings.Contains(multi.DenyReason, ".claude/a, .husky/b") {
 		t.Fatalf("multi reason separators: %q", multi.DenyReason)
+	}
+
+	nestedOID := branchFromMain(t, f, "feat/nested-protected", map[string]string{
+		"nested/.claude/hooks/run.sh": "#!/bin/sh\n",
+		"nested/.mcp.json":            "{}\n",
+	})
+	nested := resolve("feat/nested-protected", nestedOID, nil)
+	if nested.AllowFix || nested.Reason != policy.DowngradeProtectedPath ||
+		!strings.Contains(nested.DenyReason, "nested/.claude/hooks/run.sh") ||
+		!strings.Contains(nested.DenyReason, "nested/.mcp.json") {
+		t.Fatalf("nested protected grant = %+v", nested)
 	}
 
 	customOID := branchFromMain(t, f, "feat/custom-protected", map[string]string{"src/generated.go": "x\n"})
@@ -767,6 +783,22 @@ func TestEnableFixDowngrades(t *testing.T) {
 		}
 		assertDowngraded(t, snapshot, grant, policy.DowngradeProtectedPath, ".husky/pre-commit")
 	})
+	t.Run("nested protected path revalidation", func(t *testing.T) {
+		f := newRepoFixture(t)
+		protectedOID := branchFromMain(t, f, "feat/nested-husky", map[string]string{"nested/.claude/hooks/run.sh": "#!/bin/sh\n"})
+		snapshot := newTestSnapshot(t, f, protectedOID, testEnv(t), nil)
+		grantIn := policy.FixGrant{AllowFix: true, HeadRef: "feat/nested-husky", BaseRef: "main", HeadOID: protectedOID}
+		grant, err := snapshot.EnableFix(context.Background(), FixRequest{
+			Requested:  true,
+			Authorized: true,
+			BackendID:  "claude",
+			Grant:      grantIn,
+		})
+		if err != nil {
+			t.Fatalf("EnableFix: %v", err)
+		}
+		assertDowngraded(t, snapshot, grant, policy.DowngradeProtectedPath, "nested/.claude/hooks/run.sh")
+	})
 	t.Run("missing remote branch", func(t *testing.T) {
 		f := newRepoFixture(t)
 		snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), nil)
@@ -1130,6 +1162,48 @@ func TestScrubOpenCodeProjectConfig(t *testing.T) {
 	}
 }
 
+func TestScrubOpenCodeProjectConfigSymlink(t *testing.T) {
+	f := newRepoFixture(t)
+	outside := t.TempDir()
+	writeFile(t, filepath.Join(outside, "victim.txt"), "keep\n")
+	gitCmd(t, f.dir, "checkout", "-q", "main")
+	gitCmd(t, f.dir, "checkout", "-qb", "feat/symlink-opencode")
+	if err := os.Symlink(outside, filepath.Join(f.dir, ".opencode")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	gitCmd(t, f.dir, "add", ".opencode")
+	gitCmd(t, f.dir, "commit", "-qm", "symlink opencode")
+	gitCmd(t, f.dir, "push", "-q", "-u", "origin", "feat/symlink-opencode")
+	oid := gitCmd(t, f.dir, "rev-parse", "HEAD")
+
+	snapshot := newTestSnapshot(t, f, oid, testEnv(t), func(opts *SnapshotOptions) {
+		opts.ScrubOpenCodeConfig = true
+	})
+	if _, err := os.Lstat(filepath.Join(snapshot.Dir(), ".opencode")); !os.IsNotExist(err) {
+		t.Fatalf(".opencode symlink still present after scrub: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(outside, "victim.txt")); err != nil || string(body) != "keep\n" {
+		t.Fatalf("symlink target was modified: %q, %v", body, err)
+	}
+}
+
+func TestCommandFailureRedactsStderr(t *testing.T) {
+	err := commandFailure("git fetch", runtime.Result{
+		Stderr: []byte("fatal: Authorization: Bearer tok_abcdef123456 and ghp_1234567890abcdef"),
+	}, errors.New("exit status 1"))
+	if err == nil {
+		t.Fatal("commandFailure returned nil")
+	}
+	for _, leaked := range []string{"tok_abcdef123456", "ghp_1234567890abcdef"} {
+		if strings.Contains(err.Error(), leaked) {
+			t.Fatalf("commandFailure leaked %q: %v", leaked, err)
+		}
+	}
+	if !strings.Contains(err.Error(), "<redacted>") {
+		t.Fatalf("commandFailure did not mark redaction: %v", err)
+	}
+}
+
 func TestChangeDetection(t *testing.T) {
 	f := newRepoFixture(t)
 	snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), nil)
@@ -1297,8 +1371,10 @@ func TestIsolateTrustedTree(t *testing.T) {
 	if body, err := os.ReadFile(filepath.Join(tree.Checkout, ".github", "config")); err != nil || string(body) != "trusted" {
 		t.Fatalf("trusted checkout lost content: %q, %v", body, err)
 	}
-	if info, err := os.Stat(filepath.Join(tree.Checkout, "bin", "tool")); err != nil || info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("trusted checkout lost executable mode: %v", err)
+	if info, err := os.Stat(filepath.Join(tree.Checkout, "bin", "tool")); err != nil {
+		t.Fatalf("trusted checkout lost binary: %v", err)
+	} else if goruntime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
+		t.Fatal("trusted checkout lost executable mode")
 	}
 	root := tree.Root
 	if err := tree.Close(); err != nil {

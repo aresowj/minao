@@ -91,6 +91,7 @@ func commandFailure(name string, result runtime.Result, err error) error {
 		return nil
 	}
 	detail := strings.TrimSpace(string(result.Stderr))
+	detail = runtime.NewRedactor().Redact(detail)
 	if len(detail) > 400 {
 		detail = detail[:400]
 	}

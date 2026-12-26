@@ -121,14 +121,10 @@ func ClaudeAllowedRules(opts ClaudePermissionOptions) []string {
 		"Read",
 		"Grep",
 		"Glob",
-		"Edit",
-		"Write",
 		"TodoWrite",
 		"Agent",
 		"Skill",
 		"Bash(git status:*)",
-		"Bash(git add:*)",
-		"Bash(git commit:*)",
 		"Bash(gh pr view:*)",
 		"Bash(gh pr diff:*)",
 		"Bash(gh pr list:*)",
@@ -147,6 +143,12 @@ func ClaudeAllowedRules(opts ClaudePermissionOptions) []string {
 		"Bash(gofmt:*)",
 	}
 	if opts.AutoFix {
+		rules = append(rules,
+			"Edit",
+			"Write",
+			"Bash(git add:*)",
+			"Bash(git commit:*)",
+		)
 		// The exact bare push is admitted; prefix rules could admit a refspec
 		// targeting the base branch or force flags.
 		rules = append(rules, "Bash(git push)")

@@ -106,9 +106,7 @@ func ResolveAutofix(ctx context.Context, opts AutofixOptions) (policy.FixGrant, 
 		return preliminary.Downgrade(policy.DowngradeRefFetchFailed, policy.ReasonRefFetchFailed), nil
 	}
 
-	diffArgs := []string{"diff", "--name-only", "-z", baseRef + "..." + headRef, "--"}
-	diffArgs = append(diffArgs, normalizedPatterns...)
-	diffResult, err := cmd.git(ctx, repoDir, diffArgs...)
+	diffResult, err := cmd.git(ctx, repoDir, "diff", "--name-only", "-z", baseRef+"..."+headRef)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return policy.FixGrant{}, ctxErr
@@ -327,9 +325,7 @@ func (s *Snapshot) EnableFix(ctx context.Context, req FixRequest) (policy.FixGra
 	if !strings.EqualFold(remoteHead, grant.HeadOID) {
 		return s.downgrade(grant, policy.DowngradeHeadChanged, policy.ReasonHeadMoved), nil
 	}
-	diffArgs := []string{"diff", "--name-only", "-z", baseRef + "..." + headRef, "--"}
-	diffArgs = append(diffArgs, normalizedPatterns...)
-	diffResult, err := s.cmd.git(ctx, s.dir, diffArgs...)
+	diffResult, err := s.cmd.git(ctx, s.dir, "diff", "--name-only", "-z", baseRef+"..."+headRef)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return s.failContext(ctx, grant, ctxErr)
