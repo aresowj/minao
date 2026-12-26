@@ -21,6 +21,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", brand.Name, err)
 		os.Exit(cli.ExitInvalid)
 	}
+	if err := cli.RegisterCICommands(registry); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", brand.Name, err)
+		os.Exit(cli.ExitInvalid)
+	}
 	app, err := cli.NewApp(cli.Options{
 		Stdin:  os.Stdin,
 		Stdout: os.Stdout,
