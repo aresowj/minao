@@ -71,6 +71,9 @@ Full PR verification:
 
 ```bash
 go test -count=1 ./internal/parity &&
+  go test -count=1 ./... &&
+  go test -race ./... &&
+  actionlint .github/workflows/ci.yml examples/github/on-demand-pr-review.yml &&
   test -z "$(gofmt -l .)" &&
   go vet ./... &&
   go build ./... &&
@@ -81,6 +84,38 @@ go test -count=1 ./internal/parity &&
 The test suite re-executes the isolated helper for parser expectations, scope expectations, and expected calls. The helper receives a temporary HOME, an empty PATH, and dead proxy variables; it performs no network I/O. Stubbed executables are modeled by the helper process itself, so no shell, gh, model, or package manager is invoked.
 
 Downstream parity consumers (FA-18) should compare normalized implementation results against `expected.json` fixtures and treat any missing case, missing expectation, skipped mandatory case, or unrecorded difference as a failure.
+
+## Regression coverage
+
+FA-18 joins the frozen baseline to the completed implementation and CI adapter with offline, fixture-driven Go tests:
+
+- `internal/parity/compat_test.go` compares normalized trigger gates and routing, provider fallback and comment/label/dispatch routing, verdict/review-event parsing (including warning and error paths), review-range scope over synthetic Git histories, status-comment markup and redaction, stamp compatibility, and a synthetic `gh` process invocation. All fixtures use the synthetic repository `example/freshayes` and synthetic commit IDs.
+- `internal/parity/cli_test.go` builds the real `freshayes` binary and drives synthetic CLI processes over every trigger fixture (`ci gate --json`, GitHub outputs, invalid input exit 2, `providers --json`). It also contains the optional agents interoperability fixture described below.
+- `internal/parity/workflow_test.go` asserts the reference workflow preserves the legacy trigger, trusted-checkout, concurrency, permission, review-step, failover, stamping, restoration, and cleanup contracts, and that `.github/workflows/ci.yml` explicitly requires `go test -count=1 ./internal/parity` and its race run.
+- `internal/parity/coverage_test.go` contains the machine-readable `coverageByCase` table linking every legacy test `PR-001`..`PR-034` and `SCOPE-001`..`SCOPE-022` to existing Go test names (verified by parsing test sources), records exact consumer-only S assertions where the legacy shell implementation has no direct Go test, and fails on a missing/unknown case, missing test, missing expectation target, or undocumented gap.
+- `internal/parity/testdata/cases.json` records the intentional FA-18 wording for verdict/CLI and finalize consumer contracts while preserving every stable case ID, title, line, and fixture reference.
+
+CI requires the synthetic parity suite explicitly in both the test matrix and Linux race jobs. Evidence is reproducible and redacted: tests never call live models or GitHub endpoints, never inject runner secrets, and never log raw credentials, prompts, image bytes, or model traces. Git-dependent scope fixtures skip only when `git` is unavailable; the synthetic CI and go commands remain self-contained.
+
+## Intentional differences
+
+- **Legacy `review-event` CLI (`PR-002`, `PR-003`)** — S exposes `scripts/pr-review.sh review-event --file` and its workflow calls it from finalize. FreshAyes has no such CLI subcommand; executable equivalence is `output.ParseVerdict`/`output.ParseResponse`, `publish.EventForVerdict`/`NormalizeReviewEvent`, and the Go `ci finalize` phase. Invalid CLI requests still exit `2`, and warning/default/conflict inputs never approve. The exact S consumer-only assertions are recorded in `coverage_test.go`.
+- **Legacy shell workflow assertions (`PR-027`, `PR-028`)** — S tests assert shell-script retry/npm install sites and trusted action restaging in its composite workflow. FreshAyes replaces those with `intake.Client` replayable retries, pinned provider registry metadata, Go snapshot fix isolation, and `ci finalize` hook restoration; the consumer-only S quotes remain in `coverageByCase`.
+- **Synthetic base SHA (`EXP-SCOPE-007`, `EXP-SCOPE-008`)** — the FA-02 fixture models `synthetic_base_sha` as the head placeholder (`7777...`). The Go scope resolver emits a deterministic `git commit-tree` synthetic base OID that is neither the stamp nor the head; compatibility asserts determinism, incremental mode, last-reviewed stamp, skip state, and exclusion of merged base files.
+- **Untrusted stamp diagnostic (`EXP-SCOPE-004`)** — S reports a distinct untrusted-stamp reason. FreshAyes filters human stamps in `intake.LastReviewedSHA` before scope resolution, so scope observes `no-stamp`; mode, merge-base, and skip behavior are identical and forged stamps are verified to be ignored.
+- **Status markup metadata** — FreshAyes preserves the legacy lifecycle headings, verdict line, submitted-event fallback line, stale-review dismissal line, truncation notice, and post-truncation `<!-- ai-review-sha: ... -->` stamp, while adding provider/harness/model/effort metadata and the `Failed or Timed Out` heading. Status markup remains distinct from machine status and review Markdown.
+
+## Agents orchestrator interoperability
+
+FreshAyes emits review bodies ending with `Review verdict: APPROVE|COMMENT|REQUEST_CHANGES`, status comments carrying `- **Review verdict:** ...` and the trusted stamp, and the reference workflow `examples/github/on-demand-pr-review.yml` accepts the operator `pr_number` dispatch input. The optional local fixture test in `internal/parity/cli_test.go` invokes `scripts/orchestrate-prs.mjs` `evaluateReviewState` and `buildWorkflowDispatchArgs` from the A checkout when available (`FRESHAYES_AGENTS_REPO`, `AGENTS_REPO`, `/workspace/agents`, or `$HOME/agents`) and is skipped in standalone CI so the suite remains self-contained.
+
+Documented dispatch CLI example verified against A:
+
+```bash
+gh workflow run on-demand-pr-review.yml --ref feat/synthetic -f pr_number=42
+```
+
+Consumer obligations: A treats APPROVE as `ready_to_merge`, CHANGES_REQUESTED as `request_changes`, COMMENT as one `comment_triage` pass until exhausted, successful runs without blocking reviews as merge-ready, and failed runs as `blocked`. Any change to those emitted verdicts, workflow input names, or dispatch arguments must update this optional fixture and the reference workflow check.
 
 ## Platform prerequisites and skipped legacy cases
 
@@ -133,8 +168,8 @@ Unskipped legacy tests still record their runtime prerequisites in `prerequisite
 | Case | Legacy test | Title | Mapped Go / consumer suite | Observable assertion |
 |---|---|---|---|---|
 | PR-001 | `scripts/pr-review.test.mjs:90` | provider registry maps real providers to harnesses and valid prompt files | go:internal/provider | Every provider maps to a known harness and existing prompt, the automatic default is OpenCode-only, and all six provider/model/label mappings match the legacy registry. |
-| PR-002 | `scripts/pr-review.test.mjs:147` | review verdict parser accepts all supported outcomes and defaults ambiguous output to COMMENT | go:internal/output parser + consumer:review-event CLI | review-event --file parses all verdict values including decorated lines, defaults missing or ambiguous output to COMMENT with a warning, and exits 2 on usage errors. |
-| PR-003 | `scripts/pr-review.test.mjs:204` | finalize step delegates verdict parsing to the script instead of an inline copy | consumer:FA-17 workflow | Finalize step calls the trusted review-event subcommand instead of embedding a second parser, and the script remains the single parser implementation. |
+| PR-002 | `scripts/pr-review.test.mjs:147` | review verdict parser accepts all supported outcomes and defaults ambiguous output to COMMENT | go:internal/output parser + go:internal/integration/github/publish + consumer:legacy review-event CLI | FreshAyes parses verdicts through output.ParseVerdict/ParseResponse and Claude transcript classification, maps verdicts to GitHub review events, defaults missing/invalid/conflicting verdicts to COMMENT with a warning, and exits 2 on invalid CLI requests; the legacy S review-event CLI subcommand is consumer-only. |
+| PR-003 | `scripts/pr-review.test.mjs:204` | finalize step delegates verdict parsing to the script instead of an inline copy | go:internal/integration/github/ci + go:internal/cli + consumer:FA-17 workflow | FreshAyes finalize delegates verdict parsing to the shared Go result parser instead of an inline workflow parser; in legacy S the workflow calls REVIEW_SCRIPT review-event --file and the script owns review_event_from_file. |
 | PR-004 | `scripts/pr-review.test.mjs:215` | review job checks out the same-repo PR head for every trigger and never a fork head | consumer:FA-17 workflow + go:internal/integration/github/intake | Review job resolves the PR head before checkout and checks out only a same-repository head ref, never a fork or default branch as fallback. |
 | PR-005 | `scripts/pr-review.test.mjs:230` | auto-install packages are pinned to an exact version | go:internal/provider + go:internal/backend/opencode | Every npm-installed harness pins an exact semver version, and the install spec is always package@exact-version. |
 | PR-006 | `scripts/pr-review.test.mjs:247` | workflow uses strict on-demand triggers, self-hosted Linux runners, concurrency, and minimal permissions | consumer:FA-17 workflow + go:internal/backend/claude + go:internal/policy | Workflow accepts only strict on-demand triggers on self-hosted Linux runners with bounded concurrency, least privilege, explicit draft/closed gates, and a fail-closed auto-fix allow/deny policy. |
@@ -198,16 +233,16 @@ Unskipped legacy tests still record their runtime prerequisites in `prerequisite
 - `PR-001.c` [`action_wiring`] each harness declares a binary, prompt file containing the REQUEST_CHANGES verdict contract, and no harness-owned model
 
 ### PR-002 — review verdict parser accepts all supported outcomes and defaults ambiguous output to COMMENT
-- Suite: `go:internal/output parser + consumer:review-event CLI` · Platform: `linux` · Prerequisites: `bash`, `node`
+- Suite: `go:internal/output parser + go:internal/integration/github/publish + consumer:legacy review-event CLI` · Platform: `linux` · Prerequisites: `bash`, `node`
 - `PR-002.a` [`behavior`] APPROVE, COMMENT, and REQUEST_CHANGES parse from plain verdict lines
 - `PR-002.b` [`behavior`] decorated bold, code-span, and quote lines parse to their verdict
 - `PR-002.c` [`guardrail`] missing, invalid, or conflicting verdict lines default to COMMENT and emit the missing/invalid warning
-- `PR-002.d` [`cli_flag`] missing --file value, missing file, or unknown flag exits 2
+- `PR-002.d` [`cli_flag`] invalid CLI request exits 2 (legacy S review-event rejects missing --file or unknown flag with exit 2)
 
 ### PR-003 — finalize step delegates verdict parsing to the script instead of an inline copy
-- Suite: `consumer:FA-17 workflow` · Platform: `any` · Prerequisites: none
-- `PR-003.a` [`action_wiring`] workflow finalize env assigns review_verdict from REVIEW_SCRIPT review-event --file
-- `PR-003.b` [`guardrail`] no inline verdict parser function exists in the workflow and the script owns review_event_from_file
+- Suite: `go:internal/integration/github/ci + go:internal/cli + consumer:FA-17 workflow` · Platform: `any` · Prerequisites: none
+- `PR-003.a` [`action_wiring`] workflow finalize calls ci finalize and the shared Go parser owns verdict handling (S consumer-only: REVIEW_SCRIPT review-event --file)
+- `PR-003.b` [`guardrail`] no inline verdict parser exists in the FreshAyes workflow; S remains the legacy consumer-only reference where the script owns review_event_from_file
 
 ### PR-004 — review job checks out the same-repo PR head for every trigger and never a fork head
 - Suite: `consumer:FA-17 workflow + go:internal/integration/github/intake` · Platform: `any` · Prerequisites: none
