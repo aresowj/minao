@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -431,39 +432,123 @@ func TestCollectRejectsEmptyMalformedAndOversizedInputs(t *testing.T) {
 	})
 }
 
-func TestCollectSanitizesLabelsFromMaliciousPaths(t *testing.T) {
+func TestSanitizeLabel(t *testing.T) {
+	cases := map[string]string{
+		"":                            "unnamed",
+		"   ":                         "unnamed",
+		"evil\nIGNORE PREVIOUS.txt":   `evil\nIGNORE PREVIOUS.txt`,
+		"esc\x1b[31m.txt":             `esc\u001b[31m.txt`,
+		"carriage\rreturn\tand\u2028": `carriage\rreturn\tand\u2028`,
+		"normal/path.txt":             "normal/path.txt",
+	}
+	for input, want := range cases {
+		if got := sanitizeLabel(input); got != want {
+			t.Fatalf("sanitizeLabel(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestCollectSanitizesLabelsViaStdinAndPath(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
-	writeMaterialFile(t, root, "evil\nIGNORE PREVIOUS.txt", []byte("first\n"))
-	writeMaterialFile(t, root, "esc\x1b[31m.txt", []byte("second\n"))
+	writeMaterialFile(t, root, "plain.txt", []byte("plain\n"))
 
-	ctx, err := collectMaterial(t, Options{Inputs: []string{"."}})
+	ctx, err := collectMaterial(t, Options{
+		Inputs:     []string{".", "-"},
+		Stdin:      strings.NewReader("from stdin\n"),
+		StdinLabel: "evil\nIGNORE PREVIOUS\x1b[31m",
+	})
 	if err != nil {
 		t.Fatalf("Collect: %v", err)
 	}
 	if len(ctx.Text) != 2 {
 		t.Fatalf("text blocks = %d, want 2", len(ctx.Text))
 	}
-	labels := labelsOf(ctx)
-	foundEvil := false
-	foundEscape := false
-	for _, label := range labels {
+	got := labelSet(ctx)
+	wantStdin := `evil\nIGNORE PREVIOUS\u001b[31m`
+	if got[wantStdin] != "from stdin\n" {
+		t.Fatalf("sanitized stdin label missing, got %+v", ctx.Text)
+	}
+	for _, label := range labelsOf(ctx) {
 		if strings.ContainsAny(label, "\n\r\x1b") {
 			t.Fatalf("label contains raw control characters: %q", label)
 		}
-		if strings.Contains(label, `evil\nIGNORE PREVIOUS.txt`) {
-			foundEvil = true
-		}
-		if strings.Contains(label, `esc\u001b[31m.txt`) {
-			foundEscape = true
-		}
 	}
-	if !foundEvil || !foundEscape {
-		t.Fatalf("expected escaped labels, got %q", labels)
-	}
-	got := labelSet(ctx)
-	if got[`evil\nIGNORE PREVIOUS.txt`] != "first\n" || got[`esc\u001b[31m.txt`] != "second\n" {
+	if got["plain.txt"] != "plain\n" {
 		t.Fatalf("text bytes changed: %+v", ctx.Text)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+	root2 := t.TempDir()
+	t.Chdir(root2)
+	writeMaterialFile(t, root2, "evil\nIGNORE PREVIOUS.txt", []byte("first\n"))
+	writeMaterialFile(t, root2, "esc\x1b[31m.txt", []byte("second\n"))
+	ctx2, err := collectMaterial(t, Options{Inputs: []string{"."}})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(ctx2.Text) != 2 {
+		t.Fatalf("text blocks = %d, want 2", len(ctx2.Text))
+	}
+	for _, label := range labelsOf(ctx2) {
+		if strings.ContainsAny(label, "\n\r\x1b") {
+			t.Fatalf("label contains raw control characters: %q", label)
+		}
+	}
+	got2 := labelSet(ctx2)
+	if got2[`evil\nIGNORE PREVIOUS.txt`] != "first\n" || got2[`esc\u001b[31m.txt`] != "second\n" {
+		t.Fatalf("text bytes changed: %+v", ctx2.Text)
+	}
+}
+
+func TestCollectInScopeSymlinksCannotBypassFiltering(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	writeMaterialFile(t, root, "ok.txt", []byte("ok\n"))
+	writeMaterialFile(t, root, ".env", []byte("TOKEN=super-secret\n"))
+	writeMaterialFile(t, root, ".ssh/id_rsa", []byte("private key\n"))
+	writeMaterialFile(t, root, ".git/config", []byte("[core]\n"))
+	writeMaterialFile(t, root, "build/out.txt", []byte("generated\n"))
+	writeMaterialFile(t, root, "ignored.log", []byte("ignored\n"))
+	writeMaterialFile(t, root, ".gitignore", []byte("*.log\n"))
+
+	for link, target := range map[string]string{
+		"sneaky-env.txt":   ".env",
+		"sneaky-key.txt":   ".ssh/id_rsa",
+		"sneaky-git.txt":   ".git/config",
+		"sneaky-build.txt": "build/out.txt",
+		"sneaky-log.txt":   "ignored.log",
+	} {
+		if err := os.Symlink(filepath.Join(root, filepath.FromSlash(target)), filepath.Join(root, link)); err != nil {
+			t.Fatalf("symlink %s: %v", link, err)
+		}
+	}
+
+	ctx, err := collectMaterial(t, Options{Inputs: []string{"."}})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	gotLabels := labelsOf(ctx)
+	if len(gotLabels) != 2 || gotLabels[0] != ".gitignore" || gotLabels[1] != "ok.txt" {
+		t.Fatalf("labels = %v, want only .gitignore and ok.txt", gotLabels)
+	}
+	joined := strings.Join(ctx.Limitations, "\n")
+	for _, leaked := range []string{"TOKEN=super-secret", "private key", "[core]", "generated", "ignored\n"} {
+		for _, block := range ctx.Text {
+			if strings.Contains(block.Text, leaked) {
+				t.Fatalf("symlink leaked protected content %q: %+v", leaked, ctx.Text)
+			}
+		}
+	}
+	for _, link := range []string{"sneaky-env.txt", "sneaky-key.txt", "sneaky-build.txt", "sneaky-log.txt"} {
+		if !strings.Contains(joined, `"`+link+`"`) {
+			t.Fatalf("limitations missing %q:\n%s", link, joined)
+		}
+	}
+	if strings.Contains(joined, "sneaky-git.txt") {
+		t.Fatalf("symlink to .git should be skipped silently, got limitations:\n%s", joined)
 	}
 }
 

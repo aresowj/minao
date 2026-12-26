@@ -14,6 +14,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -335,6 +336,12 @@ func TestCollectEnforcesImageLimitsBeforeFullDecode(t *testing.T) {
 }
 
 func TestCollectSanitizesAttachmentName(t *testing.T) {
+	if got := sanitizeLabel(filepath.Base("evil\nname.png")); got != `evil\nname.png` {
+		t.Fatalf("sanitizeLabel attachment name = %q, want escaped newline", got)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows rejects control characters in filenames")
+	}
 	root := t.TempDir()
 	pngBytes := encodePNG(t, 1, 1)
 	path := writeMaterialFile(t, root, "evil\nname.png", pngBytes)

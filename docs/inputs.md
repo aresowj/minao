@@ -34,8 +34,10 @@ ctx, err := collector.Collect(reqCtx, reviewRequest)
 ## Directory walks
 
 - `.git` is skipped silently. Symlinks are resolved only when their target is
-  inside the selected folder; links outside scope, links to directories, and
-  unresolvable links are skipped and reported as limitations.
+  inside the selected folder; links outside scope, links to directories,
+  unresolvable links, and links resolving to protected, excluded, or ignored
+  target paths are skipped and reported as limitations (targets inside `.git`
+  are skipped silently).
 - Excluded output/vendor directories: `build`, `dist`, `vendor`,
   `node_modules`, `target`, `coverage`, `.next`, `.expo`, `.venv`,
   `__pycache__`.

@@ -207,6 +207,22 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 				s.addLimitation("skipped symlink to directory %q", label)
 				continue
 			}
+			targetRel, relErr := filepath.Rel(rootCanon, resolved)
+			if relErr != nil {
+				s.addLimitation("skipped symlink %q: %v", label, relErr)
+				continue
+			}
+			targetRel = filepath.ToSlash(targetRel)
+			if reason, silent := protectedResolvedPath(targetRel); silent {
+				continue
+			} else if reason != "" {
+				s.addLimitation("skipped symlink %q to %s %q", label, reason, targetRel)
+				continue
+			}
+			if ignoreDecision(rules, targetRel, false) {
+				s.addLimitation("skipped ignored path %q", label)
+				continue
+			}
 			effectivePath = resolved
 			effectiveInfo = targetInfo
 		}
@@ -331,6 +347,32 @@ func joinRel(dir, name string) string {
 		return dir
 	}
 	return path.Join(dir, name)
+}
+
+// protectedResolvedPath checks every component of a symlink target's path
+// relative to the walk root so in-scope links cannot bypass secret, .git, or
+// excluded-directory filtering. A silent result means the target is inside
+// .git and should be skipped without a limitation.
+func protectedResolvedPath(rel string) (reason string, silent bool) {
+	if rel == "" || rel == "." {
+		return "", false
+	}
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		if part == ".git" {
+			return "", true
+		}
+		if excludedDirectoryNames[part] {
+			return "excluded directory", false
+		}
+		if secretDirectoryNames[part] {
+			return "secret directory", false
+		}
+		if i == len(parts)-1 && isSecretFile(part) {
+			return "secret file", false
+		}
+	}
+	return "", false
 }
 
 func withinRoot(root, candidate string) bool {
