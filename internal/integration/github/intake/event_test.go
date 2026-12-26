@@ -193,9 +193,9 @@ func TestGateIsStableForReorderedAndDuplicateDeliveries(t *testing.T) {
 func TestParseWebhookSyntheticEvents(t *testing.T) {
 	commentPayload := []byte(`{
 		"action": "created",
-		"repository": {"full_name": "example/freshayes"},
+		"repository": {"full_name": "example/minao"},
 		"sender": {"login": "octocat"},
-		"issue": {"number": 42, "pull_request": {"url": "https://api.github.com/repos/example/freshayes/pulls/42"}},
+		"issue": {"number": 42, "pull_request": {"url": "https://api.github.com/repos/example/minao/pulls/42"}},
 		"comment": {
 			"body": "/review --fix provider=deepseek",
 			"author_association": "OWNER",
@@ -207,7 +207,7 @@ func TestParseWebhookSyntheticEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	if ev.Name != EventIssueComment || ev.Action != "created" || ev.IssueNumber != 42 || !ev.IssueIsPullRequest ||
-		ev.Repository != "example/freshayes" || ev.Actor != "octocat" ||
+		ev.Repository != "example/minao" || ev.Actor != "octocat" ||
 		ev.Comment.Body != "/review --fix provider=deepseek" || ev.Comment.UserType != "User" ||
 		ev.Comment.AuthorAssociation != "OWNER" {
 		t.Fatalf("unexpected comment event: %+v", ev)
@@ -215,13 +215,13 @@ func TestParseWebhookSyntheticEvents(t *testing.T) {
 
 	prPayload := []byte(`{
 		"action": "synchronize",
-		"repository": {"full_name": "example/freshayes"},
+		"repository": {"full_name": "example/minao"},
 		"sender": {"login": "octocat"},
 		"pull_request": {
 			"number": 42,
 			"draft": false,
 			"head": {"sha": "3333333333333333333333333333333333333333", "ref": "feat/x", "repo": {"full_name": "fork/example"}},
-			"base": {"sha": "1111111111111111111111111111111111111111", "ref": "main", "repo": {"full_name": "example/freshayes"}}
+			"base": {"sha": "1111111111111111111111111111111111111111", "ref": "main", "repo": {"full_name": "example/minao"}}
 		}
 	}`)
 	ev, err = ParseWebhook(EventPullRequest, prPayload)
@@ -234,7 +234,7 @@ func TestParseWebhookSyntheticEvents(t *testing.T) {
 	}
 
 	dispatchPayload := []byte(`{
-		"repository": {"full_name": "example/freshayes"},
+		"repository": {"full_name": "example/minao"},
 		"sender": {"login": "operator"},
 		"inputs": {
 			"pr_number": "7",

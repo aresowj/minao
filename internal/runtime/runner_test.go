@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func TestHelperProcess(t *testing.T) {

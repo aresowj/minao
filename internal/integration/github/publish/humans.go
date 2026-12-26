@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/intake"
 )
 
 // ReviewerKind distinguishes individual user and organization team specs.

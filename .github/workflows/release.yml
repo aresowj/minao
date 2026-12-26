@@ -54,7 +54,7 @@ jobs:
             exit 1
           fi
           if [[ "$(gh api "repos/${REPO}" --jq '.private')" != "true" ]]; then
-            echo "ERROR: releases are only allowed in the private FreshAyes repository." >&2
+            echo "ERROR: releases are only allowed in the private Minao repository." >&2
             exit 1
           fi
           if [[ "$(gh api "repos/${REPO}" --jq '.default_branch')" != "main" ]]; then
@@ -135,17 +135,17 @@ jobs:
       - name: Verify staged distribution
         shell: bash
         env:
-          FRESHAYES_VERIFY_RELEASE: "1"
-          FRESHAYES_DIST_DIR: ${{ github.workspace }}/dist
-          FRESHAYES_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
-          FRESHAYES_RELEASE_TAG: ${{ github.ref_name }}
-          FRESHAYES_RELEASE_COMMIT: ${{ github.sha }}
+          MINAO_VERIFY_RELEASE: "1"
+          MINAO_DIST_DIR: ${{ github.workspace }}/dist
+          MINAO_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          MINAO_RELEASE_TAG: ${{ github.ref_name }}
+          MINAO_RELEASE_COMMIT: ${{ github.sha }}
         run: go test -count=1 -run '^TestReleaseDistribution$' ./internal/releasecheck
 
       - name: Upload verified distribution
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: freshayes-release-dist
+          name: minao-release-dist
           path: |
             dist/*.tar.gz
             dist/*.zip
@@ -205,22 +205,22 @@ jobs:
       - name: Download staged distribution
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: freshayes-release-dist
+          name: minao-release-dist
           path: dist
 
       - name: Verify archives, checksums, metadata and native CLI smoke
         shell: bash
         env:
-          FRESHAYES_VERIFY_RELEASE: "1"
-          FRESHAYES_DIST_DIR: ${{ github.workspace }}/dist
-          FRESHAYES_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
-          FRESHAYES_RELEASE_TAG: ${{ github.ref_name }}
-          FRESHAYES_RELEASE_COMMIT: ${{ github.sha }}
-          FRESHAYES_SMOKE_VERSION: ${{ needs.authorize.outputs.version }}
-          SMOKE_ARCHIVE_NAME: freshayes_${{ needs.authorize.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}.${{ matrix.format }}
+          MINAO_VERIFY_RELEASE: "1"
+          MINAO_DIST_DIR: ${{ github.workspace }}/dist
+          MINAO_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          MINAO_RELEASE_TAG: ${{ github.ref_name }}
+          MINAO_RELEASE_COMMIT: ${{ github.sha }}
+          MINAO_SMOKE_VERSION: ${{ needs.authorize.outputs.version }}
+          SMOKE_ARCHIVE_NAME: minao_${{ needs.authorize.outputs.version }}_${{ matrix.goos }}_${{ matrix.goarch }}.${{ matrix.format }}
         run: |
           set -euo pipefail
-          export FRESHAYES_SMOKE_ARCHIVE="${FRESHAYES_DIST_DIR}/${SMOKE_ARCHIVE_NAME}"
+          export MINAO_SMOKE_ARCHIVE="${MINAO_DIST_DIR}/${SMOKE_ARCHIVE_NAME}"
           go test -count=1 -run '^(TestReleaseDistribution|TestNativeArchiveSmoke)$' ./internal/releasecheck
 
   publish:
@@ -249,17 +249,17 @@ jobs:
       - name: Download verified distribution
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: freshayes-release-dist
+          name: minao-release-dist
           path: dist
 
       - name: Re-verify distribution before publication
         shell: bash
         env:
-          FRESHAYES_VERIFY_RELEASE: "1"
-          FRESHAYES_DIST_DIR: ${{ github.workspace }}/dist
-          FRESHAYES_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
-          FRESHAYES_RELEASE_TAG: ${{ github.ref_name }}
-          FRESHAYES_RELEASE_COMMIT: ${{ github.sha }}
+          MINAO_VERIFY_RELEASE: "1"
+          MINAO_DIST_DIR: ${{ github.workspace }}/dist
+          MINAO_RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          MINAO_RELEASE_TAG: ${{ github.ref_name }}
+          MINAO_RELEASE_COMMIT: ${{ github.sha }}
         run: go test -count=1 -run '^TestReleaseDistribution$' ./internal/releasecheck
 
       - name: Publish verified draft release
@@ -285,12 +285,12 @@ jobs:
             exit 1
           fi
           expected=(
-            "freshayes_${VERSION}_linux_amd64.tar.gz"
-            "freshayes_${VERSION}_linux_arm64.tar.gz"
-            "freshayes_${VERSION}_darwin_amd64.tar.gz"
-            "freshayes_${VERSION}_darwin_arm64.tar.gz"
-            "freshayes_${VERSION}_windows_amd64.zip"
-            "freshayes_${VERSION}_windows_arm64.zip"
+            "minao_${VERSION}_linux_amd64.tar.gz"
+            "minao_${VERSION}_linux_arm64.tar.gz"
+            "minao_${VERSION}_darwin_amd64.tar.gz"
+            "minao_${VERSION}_darwin_arm64.tar.gz"
+            "minao_${VERSION}_windows_amd64.zip"
+            "minao_${VERSION}_windows_arm64.zip"
             "checksums.txt"
             "metadata.json"
           )

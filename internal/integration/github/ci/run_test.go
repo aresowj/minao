@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/engine"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
 )
 
 type ciRequestRecord struct {
@@ -42,7 +42,7 @@ func newFakeCIHub(t *testing.T, headSHA, baseSHA string) *fakeCIHub {
 	hub := &fakeCIHub{
 		headSHA:       headSHA,
 		baseSHA:       baseSHA,
-		headRepo:      "example/freshayes",
+		headRepo:      "example/minao",
 		nextCommentID: 1001,
 	}
 	hub.server = httptest.NewServer(http.HandlerFunc(hub.handle))
@@ -59,40 +59,40 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	path := r.URL.Path
 	switch {
-	case r.Method == http.MethodGet && path == "/repos/example/freshayes/pulls/42":
+	case r.Method == http.MethodGet && path == "/repos/example/minao/pulls/42":
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"number":   42,
 			"title":    "Synthetic PR",
 			"user":     map[string]any{"login": "octocat"},
 			"draft":    false,
-			"html_url": "https://github.com/example/freshayes/pull/42",
+			"html_url": "https://github.com/example/minao/pull/42",
 			"head": map[string]any{
 				"sha": headSHA, "ref": "feat/pr",
 				"repo": map[string]any{"full_name": headRepo},
 			},
 			"base": map[string]any{
 				"sha": baseSHA, "ref": "main",
-				"repo": map[string]any{"full_name": "example/freshayes"},
+				"repo": map[string]any{"full_name": "example/minao"},
 			},
 			"isCrossRepository":   isCross,
 			"requested_reviewers": []any{},
 			"requested_teams":     []any{},
 		})
-	case r.Method == http.MethodGet && path == "/repos/example/freshayes/issues/42/comments":
+	case r.Method == http.MethodGet && path == "/repos/example/minao/issues/42/comments":
 		_, _ = w.Write([]byte("[]"))
-	case r.Method == http.MethodPost && path == "/repos/example/freshayes/issues/42/comments":
+	case r.Method == http.MethodPost && path == "/repos/example/minao/issues/42/comments":
 		h.mu.Lock()
 		id := h.nextCommentID
 		h.nextCommentID++
 		h.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": id})
-	case r.Method == http.MethodPatch && strings.HasPrefix(path, "/repos/example/freshayes/issues/comments/"):
+	case r.Method == http.MethodPatch && strings.HasPrefix(path, "/repos/example/minao/issues/comments/"):
 		_, _ = w.Write([]byte(`{}`))
-	case r.Method == http.MethodGet && path == "/repos/example/freshayes/pulls/42/reviews":
+	case r.Method == http.MethodGet && path == "/repos/example/minao/pulls/42/reviews":
 		_, _ = w.Write([]byte("[]"))
-	case r.Method == http.MethodPost && path == "/repos/example/freshayes/pulls/42/reviews":
+	case r.Method == http.MethodPost && path == "/repos/example/minao/pulls/42/reviews":
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 2001, "user": map[string]any{"login": "github-actions[bot]"}})
-	case r.Method == http.MethodPost && path == "/repos/example/freshayes/pulls/42/requested_reviewers":
+	case r.Method == http.MethodPost && path == "/repos/example/minao/pulls/42/requested_reviewers":
 		_, _ = w.Write([]byte(`{}`))
 	case r.Method == http.MethodGet && strings.Contains(path, "/actions/workflows/") && strings.HasSuffix(path, "/runs"):
 		_, _ = w.Write([]byte(`{"workflow_runs":[]}`))
@@ -192,7 +192,7 @@ func requireCIGit(t *testing.T) {
 
 func ciGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	full := []string{"-c", "user.name=FreshAyes CI Test", "-c", "user.email=ci-test@example.com"}
+	full := []string{"-c", "user.name=Minao CI Test", "-c", "user.email=ci-test@example.com"}
 	full = append(full, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = dir
@@ -400,8 +400,8 @@ func newCIHarnessWithRepo(t *testing.T, repo *ciRepoFixture, envNames ...string)
 	env := []string{
 		"HOME=" + t.TempDir(),
 		"PATH=" + os.Getenv("PATH"),
-		"FRESHAYES_GITHUB_API_URL=" + hub.server.URL,
-		"GITHUB_REPOSITORY=example/freshayes",
+		"MINAO_GITHUB_API_URL=" + hub.server.URL,
+		"GITHUB_REPOSITORY=example/minao",
 		"GH_TOKEN=ghp_ci_secret_canary_123456",
 		"GITHUB_TOKEN=ghp_ci_secret_canary_123456",
 		"GITHUB_ACTOR=octocat",
@@ -428,7 +428,7 @@ func newCIHarnessWithRepo(t *testing.T, repo *ciRepoFixture, envNames ...string)
 		},
 		ActionPlanner: func(in ActionPlanInput) (ActionPlan, error) {
 			return ActionPlan{
-				Prompt: "/code-review:code-review example/freshayes/pull/" + in.PRNumber,
+				Prompt: "/code-review:code-review example/minao/pull/" + in.PRNumber,
 				Args:   "--disallowedTools 'ScheduleWakeup' --model " + in.Model + " --effort " + in.Effort + " --max-turns 12 --settings '{\"disableAllHooks\":true}'",
 			}, nil
 		},
@@ -480,13 +480,13 @@ func (h *ciHarness) writeEvent(name string, payload any) string {
 }
 
 func (h *ciHarness) prEvent(action string, draft bool) string {
-	headRepo := "example/freshayes"
+	headRepo := "example/minao"
 	if h.hub.isCross {
 		headRepo = h.hub.headRepo
 	}
 	return h.writeEvent("pr-"+action+map[bool]string{true: "-draft", false: ""}[draft], map[string]any{
 		"action":     action,
-		"repository": map[string]any{"full_name": "example/freshayes"},
+		"repository": map[string]any{"full_name": "example/minao"},
 		"pull_request": map[string]any{
 			"number": 42,
 			"title":  "Synthetic PR",
@@ -497,7 +497,7 @@ func (h *ciHarness) prEvent(action string, draft bool) string {
 			},
 			"base": map[string]any{
 				"sha": h.hub.baseSHA, "ref": "main",
-				"repo": map[string]any{"full_name": "example/freshayes"},
+				"repo": map[string]any{"full_name": "example/minao"},
 			},
 		},
 	})
@@ -511,7 +511,7 @@ func (h *ciHarness) dispatchEvent(inputs map[string]any) string {
 		inputs["pr_number"] = "42"
 	}
 	return h.writeEvent("dispatch", map[string]any{
-		"repository": map[string]any{"full_name": "example/freshayes"},
+		"repository": map[string]any{"full_name": "example/minao"},
 		"inputs":     inputs,
 	})
 }
@@ -838,7 +838,7 @@ func TestDelayedSHAChangeFailsBeforeModelOrPublication(t *testing.T) {
 
 func TestSecretFreeForkBehavior(t *testing.T) {
 	h := newCIHarness(t, false)
-	h.hub.setFork("fork/freshayes", true)
+	h.hub.setFork("fork/minao", true)
 	eventPath := h.prEvent("opened", false)
 	prepared, err := h.prepare("pull_request", eventPath)
 	if err != nil {
@@ -915,10 +915,10 @@ func TestOperatorHumanRequestsOnlyOnDispatch(t *testing.T) {
 		h := newCIHarness(t, false)
 		eventPath := h.writeEvent("comment", map[string]any{
 			"action":     "created",
-			"repository": map[string]any{"full_name": "example/freshayes"},
+			"repository": map[string]any{"full_name": "example/minao"},
 			"issue": map[string]any{
 				"number":       42,
-				"pull_request": map[string]any{"url": "https://api.github.com/repos/example/freshayes/pulls/42"},
+				"pull_request": map[string]any{"url": "https://api.github.com/repos/example/minao/pulls/42"},
 			},
 			"comment": map[string]any{
 				"body":               "/review --reviewer @bob",
@@ -1175,7 +1175,7 @@ func TestPrepareLoadsEnvProviderModelEffortAndOptions(t *testing.T) {
 	h.runner.opts.Environ = append(h.runner.opts.Environ,
 		"PR_REVIEW_PROVIDER=deepseek",
 		"PR_REVIEW_MODEL=deepseek/deepseek-chat",
-		"FRESHAYES_EFFORT=high",
+		"MINAO_EFFORT=high",
 		`PR_REVIEW_MODEL_OPTIONS={"deepseek/deepseek-chat":{"deepseek":{"body":{"temperature":0.2}}}}`,
 	)
 	eventPath := h.dispatchEvent(map[string]any{})
@@ -1343,7 +1343,7 @@ func TestGateAndDebounceReadEventsAsData(t *testing.T) {
 	debounce, err := h.runner.Debounce(context.Background(), DebounceRequest{
 		EventName:  "pull_request",
 		EventPath:  h.prEvent("synchronize", false),
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		RunID:      "999",
 	})
 	if err != nil {

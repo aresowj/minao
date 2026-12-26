@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 var (
@@ -40,7 +40,7 @@ func TestMain(m *testing.M) {
 func ensureStub(t *testing.T) string {
 	t.Helper()
 	stubOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "freshayes-codex-stub-")
+		dir, err := os.MkdirTemp("", "minao-codex-stub-")
 		if err != nil {
 			stubErr = err
 			return
@@ -586,7 +586,7 @@ func TestExecuteIsolatesContextAndSepratesStderr(t *testing.T) {
 			t.Fatalf("fix/unsafe flag %s present in %v", forbidden, record.Args)
 		}
 	}
-	if record.OutputLastMessage == "" || !strings.HasPrefix(record.OutputLastMessage, record.Cwd) && !strings.Contains(record.OutputLastMessage, "freshayes-") {
+	if record.OutputLastMessage == "" || !strings.HasPrefix(record.OutputLastMessage, record.Cwd) && !strings.Contains(record.OutputLastMessage, "minao-") {
 		t.Fatalf("output-last-message path = %q", record.OutputLastMessage)
 	}
 
@@ -639,7 +639,7 @@ func TestExecuteIsolatesContextAndSepratesStderr(t *testing.T) {
 		t.Fatalf("child PATH should include private bin and runner PATH: %q", childPath)
 	}
 	privateBin := childPathDirs[0]
-	if !strings.Contains(privateBin, "freshayes-") || !strings.HasSuffix(filepath.ToSlash(privateBin), "/bin") {
+	if !strings.Contains(privateBin, "minao-") || !strings.HasSuffix(filepath.ToSlash(privateBin), "/bin") {
 		t.Fatalf("child PATH should start with private bin dir: %q", childPath)
 	}
 	if childPathDirs[1] != hostPath {

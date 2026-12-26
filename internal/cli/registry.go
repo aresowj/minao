@@ -9,13 +9,13 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/aresowj/freshayes/internal/backend/claude"
-	"github.com/aresowj/freshayes/internal/backend/codex"
-	"github.com/aresowj/freshayes/internal/backend/openai"
-	"github.com/aresowj/freshayes/internal/backend/opencode"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/backend/claude"
+	"github.com/aresowj/minao/internal/backend/codex"
+	"github.com/aresowj/minao/internal/backend/openai"
+	"github.com/aresowj/minao/internal/backend/opencode"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // Handler runs one registered CLI command.
@@ -162,7 +162,7 @@ type backendSettings struct {
 func (a *App) backendSettings() (backendSettings, error) {
 	var bs backendSettings
 	bs.binaries = make(map[string]string)
-	fresh, freshSet, err := a.envBoolOptional("FRESHAYES_FRESH_OPENCODE")
+	fresh, freshSet, err := a.envBoolOptional("MINAO_FRESH_OPENCODE")
 	if err != nil {
 		return bs, err
 	}
@@ -174,16 +174,16 @@ func (a *App) backendSettings() (backendSettings, error) {
 		}
 	}
 	bs.freshOpenCode = fresh
-	if bs.allowProfileAuth, err = a.envBoolDefault("FRESHAYES_ALLOW_PROFILE_AUTH", false); err != nil {
+	if bs.allowProfileAuth, err = a.envBoolDefault("MINAO_ALLOW_PROFILE_AUTH", false); err != nil {
 		return bs, err
 	}
-	if bs.installSkills, err = a.envBoolDefault("FRESHAYES_INSTALL_SKILLS", false); err != nil {
+	if bs.installSkills, err = a.envBoolDefault("MINAO_INSTALL_SKILLS", false); err != nil {
 		return bs, err
 	}
 	for harness, envName := range map[string]string{
-		"claude":   "FRESHAYES_CLAUDE_BINARY",
-		"opencode": "FRESHAYES_OPENCODE_BINARY",
-		"codex":    "FRESHAYES_CODEX_BINARY",
+		"claude":   "MINAO_CLAUDE_BINARY",
+		"opencode": "MINAO_OPENCODE_BINARY",
+		"codex":    "MINAO_CODEX_BINARY",
 	} {
 		if value := strings.TrimSpace(a.Getenv(envName)); value != "" {
 			bs.binaries[harness] = value

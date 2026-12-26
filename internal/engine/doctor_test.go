@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func TestDoctorDiscoveryOnlyReportsAllProvidersWithoutLiveProbes(t *testing.T) {

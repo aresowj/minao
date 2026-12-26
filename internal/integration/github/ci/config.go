@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	rt "github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	rt "github.com/aresowj/minao/internal/runtime"
 )
 
 func (r *Runner) loadConfig(ctx context.Context, policyRoot, workspaceDir string, explicit provider.Settings) (provider.Config, error) {
@@ -42,7 +42,7 @@ func (r *Runner) loadConfig(ctx context.Context, policyRoot, workspaceDir string
 		TrustedRoot:        policyRoot,
 		TrustProjectConfig: false,
 		CI:                 true,
-		ConfigDir:          filepath.Join(policyRoot, ".freshayes"),
+		ConfigDir:          filepath.Join(policyRoot, ".minao"),
 		Explicit:           explicit,
 	})
 	if err != nil {
@@ -55,8 +55,8 @@ func (r *Runner) loadConfig(ctx context.Context, policyRoot, workspaceDir string
 }
 
 func (r *Runner) githubClient() (*intake.Client, error) {
-	baseURL := strings.TrimSpace(firstNonEmpty(r.env("FRESHAYES_GITHUB_API_URL"), r.env("GITHUB_API_URL")))
-	token := strings.TrimSpace(firstNonEmpty(r.env("FRESHAYES_GITHUB_TOKEN"), r.env("GH_TOKEN"), r.env("GITHUB_TOKEN")))
+	baseURL := strings.TrimSpace(firstNonEmpty(r.env("MINAO_GITHUB_API_URL"), r.env("GITHUB_API_URL")))
+	token := strings.TrimSpace(firstNonEmpty(r.env("MINAO_GITHUB_TOKEN"), r.env("GH_TOKEN"), r.env("GITHUB_TOKEN")))
 	return intake.NewClient(intake.ClientOptions{
 		BaseURL:    baseURL,
 		Token:      token,
@@ -73,7 +73,7 @@ func (r *Runner) discovery() provider.Discovery {
 
 func (r *Runner) backendEnvSecrets() []string {
 	// Secret values are read only to redact diagnostics and to verify state.
-	names := []string{"GITHUB_TOKEN", "GH_TOKEN", "FRESHAYES_GITHUB_TOKEN"}
+	names := []string{"GITHUB_TOKEN", "GH_TOKEN", "MINAO_GITHUB_TOKEN"}
 	reg := r.opts.Registry
 	if reg == nil && r.opts.Config != nil {
 		reg = r.opts.Config.Registry
@@ -131,7 +131,7 @@ func (r *Runner) newObserver() review.Observer {
 		if len(line) > 512 {
 			line = line[:509] + "..."
 		}
-		fmt.Fprintf(r.opts.Stderr, "freshayes ci: %s\n", line)
+		fmt.Fprintf(r.opts.Stderr, "minao ci: %s\n", line)
 	})
 }
 
@@ -201,7 +201,7 @@ func (r *Runner) intEnv(name string, fallback int) int {
 
 func (r *Runner) envSettings(base provider.Settings) (provider.Settings, error) {
 	if len(base.ModelOptions) == 0 {
-		raw := firstNonEmpty(r.env("FRESHAYES_MODEL_OPTIONS"), r.env("PR_REVIEW_MODEL_OPTIONS"))
+		raw := firstNonEmpty(r.env("MINAO_MODEL_OPTIONS"), r.env("PR_REVIEW_MODEL_OPTIONS"))
 		if strings.TrimSpace(raw) != "" {
 			options, err := provider.ParseModelOptions(raw)
 			if err != nil {
@@ -211,11 +211,11 @@ func (r *Runner) envSettings(base provider.Settings) (provider.Settings, error) 
 		}
 	}
 	if strings.TrimSpace(base.Provider) == "" && strings.TrimSpace(base.Model) == "" {
-		base.Provider = strings.TrimSpace(firstNonEmpty(r.env("FRESHAYES_PROVIDER"), r.env("PR_REVIEW_PROVIDER")))
-		base.Model = strings.TrimSpace(firstNonEmpty(r.env("FRESHAYES_MODEL"), r.env("PR_REVIEW_MODEL")))
+		base.Provider = strings.TrimSpace(firstNonEmpty(r.env("MINAO_PROVIDER"), r.env("PR_REVIEW_PROVIDER")))
+		base.Model = strings.TrimSpace(firstNonEmpty(r.env("MINAO_MODEL"), r.env("PR_REVIEW_MODEL")))
 	}
 	if strings.TrimSpace(base.Effort) == "" {
-		base.Effort = strings.TrimSpace(r.env("FRESHAYES_EFFORT"))
+		base.Effort = strings.TrimSpace(r.env("MINAO_EFFORT"))
 	}
 	return base, nil
 }

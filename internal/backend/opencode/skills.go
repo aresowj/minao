@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/brand"
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/runtime"
 )
 
 const (
@@ -344,7 +344,7 @@ func InstallPinnedSkills(ctx context.Context, options SkillInstallOptions, manif
 		return SkillInstallResult{}, review.WrapError(review.ClassInternal, op, err)
 	}
 
-	tempRoot, err := os.MkdirTemp(options.TempParent, "freshayes-skills-")
+	tempRoot, err := os.MkdirTemp(options.TempParent, "minao-skills-")
 	if err != nil {
 		return SkillInstallResult{}, review.WrapError(review.ClassInternal, op, err)
 	}

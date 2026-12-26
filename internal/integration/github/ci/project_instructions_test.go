@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/backend/claude"
-	composer "github.com/aresowj/freshayes/internal/prompt"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/backend/claude"
+	composer "github.com/aresowj/minao/internal/prompt"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func TestCITrustedInstructions(t *testing.T) {
@@ -25,8 +25,8 @@ func TestCITrustedInstructions(t *testing.T) {
 				})
 				return ActionPlan{Prompt: built.ClaudePrompt, Args: built.ClaudeArgs}, err
 			}
-			writeCIFile(t, filepath.Join(h.policyRoot, ".freshayes", "instructions.md"), "Trusted policy canary")
-			writeCIFile(t, filepath.Join(h.repo.dir, ".freshayes", "instructions.md"), "Workspace canary")
+			writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "instructions.md"), "Trusted policy canary")
+			writeCIFile(t, filepath.Join(h.repo.dir, ".minao", "instructions.md"), "Workspace canary")
 			prepared, err := h.prepare("workflow_dispatch", h.dispatchEvent(map[string]any{"provider": provider}))
 			if err != nil {
 				t.Fatal(err)

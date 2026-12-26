@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	gitinput "github.com/aresowj/freshayes/internal/input/git"
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/output"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/workspace"
+	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/workspace"
 )
 
 type parityDiscovery struct {
@@ -331,7 +331,7 @@ func TestStatusMarkupCompatibility(t *testing.T) {
 	}
 	meta := publish.RunMetadata{
 		Provider: "deepseek", Harness: "opencode", Model: "deepseek/deepseek-flash", Effort: "default",
-		WorkflowRunURL: "https://github.com/example/freshayes/actions/runs/1",
+		WorkflowRunURL: "https://github.com/example/minao/actions/runs/1",
 	}
 	cases := []struct {
 		name     string
@@ -470,7 +470,7 @@ func parityGitEnv() []string {
 
 func parityGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	full := []string{"-c", "user.name=FreshAyes Parity", "-c", "user.email=parity@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"}
+	full := []string{"-c", "user.name=Minao Parity", "-c", "user.email=parity@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"}
 	full = append(full, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = dir
@@ -598,7 +598,7 @@ func buildBaseMergeScopeRepo(t *testing.T, in ScopeInput, conflict, mergeOnly bo
 	if conflict {
 		stamp = parityCommit(t, dir, map[string]string{"src/a.ts": "from feat\n"}, "feat: edit a")
 	}
-	merge := exec.Command("git", "-c", "user.name=FreshAyes Parity", "-c", "user.email=parity@example.invalid", "merge", "-q", "--no-edit", "main-next")
+	merge := exec.Command("git", "-c", "user.name=Minao Parity", "-c", "user.email=parity@example.invalid", "merge", "-q", "--no-edit", "main-next")
 	merge.Dir = dir
 	merge.Env = parityGitEnv()
 	out, mergeErr := merge.CombinedOutput()

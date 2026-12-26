@@ -18,7 +18,7 @@ func TestConsumerInstall(t *testing.T) {
 	}
 	workflow := readParityFile(t, "examples/github/on-demand-pr-review.yml")
 	_, step, ok := strings.Cut(workflow, "- &install\n")
-	if !ok || strings.Count(workflow, "- *install\n") != 2 || strings.Count(workflow, "secrets.FRESHAYES_RELEASE_TOKEN") != 1 {
+	if !ok || strings.Count(workflow, "- *install\n") != 2 || strings.Count(workflow, "secrets.MINAO_RELEASE_TOKEN") != 1 {
 		t.Fatal("expected a shared install step with a scoped release token")
 	}
 	_, body, ok := strings.Cut(step, "run: |\n")
@@ -38,15 +38,15 @@ func TestConsumerInstall(t *testing.T) {
 	}
 	write("gh", `#!/bin/bash
 set -eu
-[[ "$GH_TOKEN" == test && "$*" == "release download v1.2.3 --repo aresowj/freshayes --pattern freshayes_1.2.3_linux_$ARCH.tar.gz" ]]
+[[ "$GH_TOKEN" == test && "$*" == "release download v1.2.3 --repo aresowj/minao --pattern minao_1.2.3_linux_$ARCH.tar.gz" ]]
 cp "$FIXTURE/bundle.tar.gz" "$7"
 `)
-	write("freshayes", `#!/bin/bash
+	write("minao", `#!/bin/bash
 [[ -z "$GH_TOKEN" && "$1" == --version ]] || exit 1
-echo "freshayes $BINARY_VERSION"
+echo "minao $BINARY_VERSION"
 `)
 	write("actions/claude/action.yml", "name: fixture")
-	archive := exec.Command("tar", "-czf", "bundle.tar.gz", "freshayes", "actions/claude/action.yml")
+	archive := exec.Command("tar", "-czf", "bundle.tar.gz", "minao", "actions/claude/action.yml")
 	archive.Dir = fixture
 	if out, err := archive.CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
@@ -84,7 +84,7 @@ echo "freshayes $BINARY_VERSION"
 			if out, err := cmd.CombinedOutput(); (err == nil) != tc.success {
 				t.Fatalf("install: %v: %s", err, out)
 			}
-			for _, path := range []string{"freshayes", "actions/claude/action.yml"} {
+			for _, path := range []string{"minao", "actions/claude/action.yml"} {
 				if _, err := os.Stat(filepath.Join(cmd.Dir, path)); (err == nil) != tc.extracted {
 					t.Errorf("unexpected extraction for %s: %v", path, err)
 				}

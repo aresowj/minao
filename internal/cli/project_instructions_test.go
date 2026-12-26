@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func TestReviewProjectInstructionsRequireLocalTrust(t *testing.T) {
@@ -13,7 +13,7 @@ func TestReviewProjectInstructionsRequireLocalTrust(t *testing.T) {
 	opts.Discovery = allAuthDiscovery(t)
 	path := filepath.Join(opts.WorkDir, "sample.go")
 	writeCLIFile(t, path, "package sample\n")
-	writeCLIFile(t, filepath.Join(opts.WorkDir, ".freshayes", "instructions.md"), "Project instruction canary")
+	writeCLIFile(t, filepath.Join(opts.WorkDir, ".minao", "instructions.md"), "Project instruction canary")
 	for _, trust := range []bool{false, true} {
 		opts.TrustProjectConfig = trust
 		backend := &testBackend{id: "opencode"}

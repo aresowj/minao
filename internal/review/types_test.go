@@ -86,7 +86,7 @@ func TestZeroValuesAreSafeAndRejectIncompleteInput(t *testing.T) {
 func TestJSONExamples(t *testing.T) {
 	const requestJSON = `{
 		"id": "review-42",
-		"repository": "aresowj/freshayes",
+		"repository": "aresowj/minao",
 		"subject": "pull/42",
 		"title": "Add review pipeline",
 		"instructions": "Focus on data races and unsafe file access.",

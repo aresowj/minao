@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 type fakeCapture struct {
@@ -39,7 +39,7 @@ type fakeCapture struct {
 }
 
 func TestMain(m *testing.M) {
-	if os.Getenv("FRESHAYES_FAKE_HELPER") == "auto" {
+	if os.Getenv("MINAO_FAKE_HELPER") == "auto" {
 		os.Exit(runFakeHelper())
 	}
 	os.Exit(m.Run())
@@ -328,8 +328,8 @@ func testSource(extra ...string) []string {
 
 func helperCredentials(capturePath string, extra ...string) map[string]string {
 	credentials := map[string]string{
-		"FRESHAYES_FAKE_HELPER": "auto",
-		"FAKE_CAPTURE":          capturePath,
+		"MINAO_FAKE_HELPER": "auto",
+		"FAKE_CAPTURE":      capturePath,
 	}
 	for i := 0; i+1 < len(extra); i += 2 {
 		credentials[extra[i]] = extra[i+1]
@@ -560,7 +560,7 @@ func TestExecuteSuccessStagesIsolatedEnvironmentAttachmentsAndConfig(t *testing.
 	if strings.Contains(strings.Join(run.Args, " "), request.Instructions) {
 		t.Fatal("review instructions exposed in command arguments")
 	}
-	for _, expected := range []string{"Review carefully and report findings.", "+ added line", "one source skipped", "a.png", "b.jpg", gitBase, "FRESHAYES_UNTRUSTED_MATERIAL"} {
+	for _, expected := range []string{"Review carefully and report findings.", "+ added line", "one source skipped", "a.png", "b.jpg", gitBase, "MINAO_UNTRUSTED_MATERIAL"} {
 		if !strings.Contains(prompt, expected) {
 			t.Errorf("prompt missing %q: %s", expected, prompt)
 		}

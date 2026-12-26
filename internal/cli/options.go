@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/output"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // Version is set by GoReleaser via -ldflags -X for release builds.

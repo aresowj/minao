@@ -1,4 +1,4 @@
-// Command freshayes is the standalone FreshAyes review CLI.
+// Command minao is the standalone Minao review CLI.
 package main
 
 import (
@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/aresowj/freshayes/internal/brand"
-	"github.com/aresowj/freshayes/internal/cli"
+	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/cli"
 )
 
 func main() {

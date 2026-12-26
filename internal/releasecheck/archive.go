@@ -1,4 +1,4 @@
-// Package releasecheck verifies FreshAyes GoReleaser archives, checksums, and
+// Package releasecheck verifies Minao GoReleaser archives, checksums, and
 // release metadata without contacting the network.
 package releasecheck
 
@@ -29,7 +29,7 @@ import (
 
 const (
 	// ProjectName is the machine-facing release project and binary name.
-	ProjectName = "freshayes"
+	ProjectName = "minao"
 	// ChecksumsName is the release checksum manifest asset name.
 	ChecksumsName = "checksums.txt"
 	// MetadataName is the release metadata manifest asset name.
@@ -138,7 +138,7 @@ type archiveMember struct {
 	content []byte
 }
 
-// ParseArchiveName validates and parses freshayes_<version>_<os>_<arch>.<ext>.
+// ParseArchiveName validates and parses minao_<version>_<os>_<arch>.<ext>.
 func ParseArchiveName(name string) (version, goos, goarch, format string, err error) {
 	var rest string
 	switch {
@@ -279,7 +279,7 @@ func verifyMemberContents(archiveName string, contents map[string][]byte) error 
 	}{
 		{member: TrustedActionMember, markers: []string{"using: composite", "inputs:"}},
 		{member: ConsumerTemplateMember, markers: []string{"name: On-Demand PR Review", "workflow_dispatch:"}},
-		{member: ReadmeMember, markers: []string{"# freshayes"}},
+		{member: ReadmeMember, markers: []string{"# Minao"}},
 	}
 	for _, check := range checks {
 		content := contents[check.member]
@@ -629,7 +629,7 @@ func SmokeArchive(ctx context.Context, archivePath, expectedVersion string) erro
 		return fmt.Errorf("archive %s has empty executable %q", archive.Name, binaryName)
 	}
 
-	tempDir, err := os.MkdirTemp("", "freshayes-releasecheck-*")
+	tempDir, err := os.MkdirTemp("", "minao-releasecheck-*")
 	if err != nil {
 		return fmt.Errorf("create smoke temp directory: %w", err)
 	}

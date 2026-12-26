@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 //go:embed assets/base.md
@@ -58,7 +58,7 @@ const outputContract = `## Output Contract
   findings or incomplete evidence.
 - Do not add a second standalone verdict line anywhere in the output.
 - If structured findings are included, place exactly one fenced code block
-  tagged freshayes-review in the response. Its body is a JSON object with
+  tagged minao-review in the response. Its body is a JSON object with
   optional verdict, summary, limitations, and markdown fields, plus a findings
   array whose objects use severity, location (path, optional start_line and
   end_line), description, and optional recommendation. Omit a finding rather
@@ -254,7 +254,7 @@ func buildUntrustedMaterial(input Input) string {
 }
 
 func untrustedMarker(body string) string {
-	marker := "FRESHAYES_UNTRUSTED_MATERIAL"
+	marker := "MINAO_UNTRUSTED_MATERIAL"
 	for strings.Contains(body, marker) {
 		marker += "_X"
 	}

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/intake"
 )
 
 func readParityFile(t *testing.T, rel string) string {
@@ -43,23 +43,23 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		"    permissions:\n      contents: write\n      issues: write\n      pull-requests: write\n      id-token: write",
 		"    permissions:\n      actions: read\n      contents: read",
 		"ref: ${{ github.event.repository.default_branch }}",
-		"path: .freshayes-trusted",
+		"path: .minao-trusted",
 		"persist-credentials: false",
-		"${RUNNER_TEMP}/freshayes-trusted.XXXXXXXX",
-		`mv -- "${GITHUB_WORKSPACE}/.freshayes-trusted" "${TRUSTED_ROOT}/checkout"`,
-		"GH_TOKEN: ${{ secrets.FRESHAYES_RELEASE_TOKEN }}",
+		"${RUNNER_TEMP}/minao-trusted.XXXXXXXX",
+		`mv -- "${GITHUB_WORKSPACE}/.minao-trusted" "${TRUSTED_ROOT}/checkout"`,
+		"GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN }}",
 		"working-directory: ${{ steps.trusted.outputs.dir }}",
 		"&& !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository",
 		"if: github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)",
-		`"$FRESHAYES_BIN" ci debounce --github-output`,
-		`"$FRESHAYES_BIN" ci gate --github-output`,
-		`"$FRESHAYES_BIN" ci gate --resolve-head --github-output`,
-		`"$FRESHAYES_BIN" ci prepare`,
-		`"$FRESHAYES_BIN" ci execute`,
-		`"$FRESHAYES_BIN" ci resume`,
-		`"$FRESHAYES_BIN" ci finalize`,
-		"--state-dir \"$FRESHAYES_STATE_DIR\"",
-		"--trusted-root \"${FRESHAYES_BIN%/*}\"",
+		`"$MINAO_BIN" ci debounce --github-output`,
+		`"$MINAO_BIN" ci gate --github-output`,
+		`"$MINAO_BIN" ci gate --resolve-head --github-output`,
+		`"$MINAO_BIN" ci prepare`,
+		`"$MINAO_BIN" ci execute`,
+		`"$MINAO_BIN" ci resume`,
+		`"$MINAO_BIN" ci finalize`,
+		"--state-dir \"$MINAO_STATE_DIR\"",
+		"--trusted-root \"${MINAO_BIN%/*}\"",
 		"--policy-root \"$TRUSTED_DIR\"",
 		"--workspace \"$GITHUB_WORKSPACE\"",
 		"--job-status \"$status\"",
@@ -67,8 +67,8 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		"name: Restore git hooks config",
 		"rm -rf -- \"$TRUSTED_DIR\"",
 		"actions/claude",
-		".github/actions/freshayes-claude",
-		"uses: ./.github/actions/freshayes-claude",
+		".github/actions/minao-claude",
+		"uses: ./.github/actions/minao-claude",
 		"auth-mode: ${{ steps.prepare.outputs.auth_mode }}",
 		"CLAUDE_CODE_OAUTH_TOKEN:",
 		"ANTHROPIC_FEDERATION_RULE_ID:",
@@ -79,8 +79,8 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		"PR_REVIEW_PROVIDER:",
 		"PR_REVIEW_MODEL:",
 		"PR_REVIEW_MODEL_OPTIONS:",
-		"FRESHAYES_FRESH_OPENCODE: \"true\"",
-		"FRESHAYES_INSTALL_SKILLS: \"true\"",
+		"MINAO_FRESH_OPENCODE: \"true\"",
+		"MINAO_INSTALL_SKILLS: \"true\"",
 	}
 	for _, want := range checks {
 		if !strings.Contains(yml, want) {
@@ -170,7 +170,7 @@ func TestCatalogFixturesStayStandaloneAndSynthetic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if b.Events.SyntheticRepository != "example/freshayes" {
+	if b.Events.SyntheticRepository != "example/minao" {
 		t.Fatalf("synthetic repository = %q", b.Events.SyntheticRepository)
 	}
 	// Every declared workflow supported by the reference workflow has trigger

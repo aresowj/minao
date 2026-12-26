@@ -1,13 +1,13 @@
 version: 2
 
-project_name: freshayes
+project_name: minao
 
 dist: dist
 
 builds:
-  - id: freshayes
-    main: ./cmd/freshayes
-    binary: freshayes
+  - id: minao
+    main: ./cmd/minao
+    binary: minao
     env:
       - CGO_ENABLED=0
     goos:
@@ -20,13 +20,13 @@ builds:
     flags:
       - -trimpath
     ldflags:
-      - -s -w -X github.com/aresowj/freshayes/internal/cli.Version={{ .Version }}
+      - -s -w -X github.com/aresowj/minao/internal/cli.Version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
-  - id: freshayes
+  - id: minao
     ids:
-      - freshayes
+      - minao
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     formats:
       - tar.gz
@@ -69,13 +69,13 @@ changelog:
 release:
   github:
     owner: aresowj
-    name: freshayes
+    name: minao
   draft: true
   replace_existing_draft: true
   prerelease: auto
   include_meta: true
   header: |
-    Private FreshAyes release `{{ .Tag }}` (version `{{ .Version }}`, commit `{{ .Commit }}`).
+    Private Minao release `{{ .Tag }}` (version `{{ .Version }}`, commit `{{ .Commit }}`).
   footer: |
     Download and independently verify `checksums.txt` before using any archive.
-    This release is private to `aresowj/freshayes`; it does not publish packages or update downstream repositories.
+    This release is private to `aresowj/minao`; it does not publish packages or update downstream repositories.

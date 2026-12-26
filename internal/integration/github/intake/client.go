@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/brand"
+	"github.com/aresowj/minao/internal/brand"
 )
 
 const (

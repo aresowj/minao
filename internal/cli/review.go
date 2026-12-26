@@ -14,18 +14,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/brand"
-	"github.com/aresowj/freshayes/internal/engine"
-	gitinput "github.com/aresowj/freshayes/internal/input/git"
-	"github.com/aresowj/freshayes/internal/input/material"
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/output"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	rt "github.com/aresowj/freshayes/internal/runtime"
-	"github.com/aresowj/freshayes/internal/workspace"
+	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/engine"
+	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/input/material"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	rt "github.com/aresowj/minao/internal/runtime"
+	"github.com/aresowj/minao/internal/workspace"
 )
 
 type runFix struct {
@@ -476,8 +476,8 @@ func (a *App) now() time.Time {
 }
 
 func (a *App) githubClient() (*intake.Client, error) {
-	baseURL := strings.TrimSpace(a.firstEnv("FRESHAYES_GITHUB_API_URL", "GITHUB_API_URL"))
-	token := strings.TrimSpace(a.firstEnv("FRESHAYES_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"))
+	baseURL := strings.TrimSpace(a.firstEnv("MINAO_GITHUB_API_URL", "GITHUB_API_URL"))
+	token := strings.TrimSpace(a.firstEnv("MINAO_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"))
 	client, err := intake.NewClient(intake.ClientOptions{
 		BaseURL:    baseURL,
 		Token:      token,

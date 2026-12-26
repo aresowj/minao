@@ -4,23 +4,23 @@ package brand
 
 const (
 	// Name is the machine-facing product and executable name.
-	Name = "freshayes"
+	Name = "minao"
 	// DisplayName is the user-facing product name.
-	DisplayName = "FreshAyes"
+	DisplayName = "Minao"
 	// Tagline is the short product description.
 	Tagline = "Independent reviews from AI and humans."
 	// ModulePath is the Go module path for the project.
-	ModulePath = "github.com/aresowj/freshayes"
+	ModulePath = "github.com/aresowj/minao"
 
 	// EnvPrefix prefixes project-specific environment variables.
-	EnvPrefix = "FRESHAYES_"
+	EnvPrefix = "MINAO_"
 
 	// ConfigDirName is the per-user configuration directory segment.
-	ConfigDirName = "freshayes"
+	ConfigDirName = "minao"
 	// StateDirName is the per-user state directory segment.
-	StateDirName = "freshayes"
+	StateDirName = "minao"
 	// CacheDirName is the per-user cache directory segment.
-	CacheDirName = "freshayes"
+	CacheDirName = "minao"
 	// ConfigFileName is the default configuration file name.
 	ConfigFileName = "config.json"
 	// AssetsDirName is the default directory for replaceable brand assets.

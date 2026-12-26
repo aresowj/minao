@@ -13,15 +13,15 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const (
 	// StateVersion is the versioned schema of serialized CI phase state.
-	StateVersion = "freshayes.ci.phase/v1"
+	StateVersion = "minao.ci.phase/v1"
 
 	// StateFileName and StatusHandleFileName are the two durable files kept
 	// inside a per-run state directory. State contains no credentials.
@@ -239,7 +239,7 @@ func SaveState(path string, state *PhaseState) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return review.WrapError(review.ClassInternal, "ci.state", err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".freshayes-state-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".minao-state-*.tmp")
 	if err != nil {
 		return review.WrapError(review.ClassInternal, "ci.state", err)
 	}

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/runtime"
 )
 
 // SnapshotOptions configures an isolated read-only workspace snapshot.

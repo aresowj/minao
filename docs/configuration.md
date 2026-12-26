@@ -1,6 +1,6 @@
-# FreshAyes configuration and provider registry
+# Minao configuration and provider registry
 
-FreshAyes ships its provider, harness, and generic pinned skill defaults as
+Minao ships its provider, harness, and generic pinned skill defaults as
 embedded JSON assets in `internal/provider/assets/`. Configuration only selects
 from or extends that data; target repositories cannot supply executable
 settings, binaries, endpoints, or policy changes.
@@ -10,9 +10,9 @@ settings, binaries, endpoints, or policy changes.
 Configuration is loaded in descending precedence:
 
 1. **Explicit CLI settings** (`provider`, `model`, `effort`, `modelOptions`)
-2. **Trusted project config**: `<root>/.freshayes/config.json`
-3. **Personal config**: `os.UserConfigDir()/freshayes/config.json` and
-   `os.UserConfigDir()/freshayes/providers.json`
+2. **Trusted project config**: `<root>/.minao/config.json`
+3. **Personal config**: `os.UserConfigDir()/minao/config.json` and
+   `os.UserConfigDir()/minao/providers.json`
 4. **Embedded defaults** (`assets/providers.json` and `assets/skills.json`)
 
 Fields merge individually: non-empty `provider`, `model`, and `effort` override
@@ -25,22 +25,22 @@ key, so a higher layer replaces only the entries it names.
 Project trust is explicit:
 
 - Locally, `LoadOptions.TrustProjectConfig` must be true before
-  `<ProjectRoot>/.freshayes/config.json` is read. Without trust that file is
+  `<ProjectRoot>/.minao/config.json` is read. Without trust that file is
   ignored (even if malformed or hostile).
 - `LoadOptions.TrustedRoot` is an explicitly trusted config root.
 - In CI (`LoadOptions.CI`), `TrustedRoot` is **required** and must resolve to a
   directory outside `ProjectRoot`. Config is read only from
-  `<TrustedRoot>/.freshayes/config.json`; the PR checkout's config is ignored
+  `<TrustedRoot>/.minao/config.json`; the PR checkout's config is ignored
   even when `TrustProjectConfig` is set.
 
-The same trust rules apply to optional `.freshayes/instructions.md`. For local
-reviews, set `FRESHAYES_TRUST_PROJECT_CONFIG=true` only in a checkout you
-trust, or use `FRESHAYES_TRUSTED_ROOT` to point at a separate policy directory.
+The same trust rules apply to optional `.minao/instructions.md`. For local
+reviews, set `MINAO_TRUST_PROJECT_CONFIG=true` only in a checkout you
+trust, or use `MINAO_TRUSTED_ROOT` to point at a separate policy directory.
 In GitHub CI, put the file under `--policy-root` on the trusted checkout.
 The standard review engine and Claude Action include it as trusted guidance
 alongside the review intent. PR titles remain untrusted review material.
 
-Use UTF-8 text without NUL bytes, up to 64 KiB. Neither `.freshayes` nor
+Use UTF-8 text without NUL bytes, up to 64 KiB. Neither `.minao` nor
 `instructions.md` may be a symlink. Keep secrets out of this file because
 its contents go to the selected reviewer.
 
@@ -209,7 +209,7 @@ Remote endpoints must use HTTPS; plain HTTP is accepted only for `localhost`,
 
 ## Configuration files
 
-`config.json` (personal or trusted project `.freshayes/config.json`):
+`config.json` (personal or trusted project `.minao/config.json`):
 
 ```json
 {
@@ -237,7 +237,7 @@ Configuration files are bounded to 1 MiB and parsed strictly.
 
 `ModelOptions` maps a full model selector (or bare model ID) to per-provider
 overrides. In `config.json` the field is `modelOptions`; the CLI can parse the
-explicit `FRESHAYES_MODEL_OPTIONS` JSON string with `ParseModelOptions`.
+explicit `MINAO_MODEL_OPTIONS` JSON string with `ParseModelOptions`.
 
 - A value with none of `settings`, `headers`, or `body` is shorthand request
   `body` (legacy behavior).

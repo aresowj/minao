@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	gitinput "github.com/aresowj/freshayes/internal/input/git"
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/workspace"
+	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/workspace"
 )
 
 // Prepare resolves the trigger, head, scope, provider route, auto-fix grant,
@@ -262,7 +262,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		ExplicitModel:    trigger.ModelOverride,
 		RepoProvider:     cfg.Settings.Provider,
 		RepoModel:        cfg.Settings.Model,
-		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("FRESHAYES_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
+		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
 	}, r.discovery())
 	if err != nil {
 		class := review.ClassInvalidRequest
@@ -396,7 +396,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	state.EffortOverride = effortOverride
 	state.AuthMode = authMode
 	state.Request = review.ReviewRequest{
-		ID:           fmt.Sprintf("freshayes-pr-%d-%s", pr.Number, state.HeadSHA[:12]),
+		ID:           fmt.Sprintf("minao-pr-%d-%s", pr.Number, state.HeadSHA[:12]),
 		Repository:   repo,
 		Subject:      fmt.Sprintf("pull request #%d", pr.Number),
 		Instructions: defaultReviewInstructions(pr.Number),

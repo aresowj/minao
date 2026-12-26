@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/policy"
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/runtime"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/runtime"
 )
 
 func requireGit(t *testing.T) {
@@ -46,7 +46,7 @@ func gitEnvironment() []string {
 }
 
 func gitTry(dir string, args ...string) (string, error) {
-	full := []string{"-c", "user.name=FreshAyes Test", "-c", "user.email=test@example.com"}
+	full := []string{"-c", "user.name=Minao Test", "-c", "user.email=test@example.com"}
 	full = append(full, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = dir
@@ -436,7 +436,7 @@ func TestResolveAutofixGhCommand(t *testing.T) {
 	grant, err := ResolveAutofix(context.Background(), AutofixOptions{
 		RepoDir:  f.dir,
 		PRNumber: "42",
-		Repo:     "example/freshayes",
+		Repo:     "example/minao",
 		Env:      env,
 		Timeout:  15 * time.Second,
 	})
@@ -450,7 +450,7 @@ func TestResolveAutofixGhCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgs := "pr view 42 --repo example/freshayes --json headRefName,baseRefName,headRefOid,isCrossRepository"
+	wantArgs := "pr view 42 --repo example/minao --json headRefName,baseRefName,headRefOid,isCrossRepository"
 	if strings.TrimSpace(string(logged)) != wantArgs {
 		t.Fatalf("gh args = %q, want %q", strings.TrimSpace(string(logged)), wantArgs)
 	}

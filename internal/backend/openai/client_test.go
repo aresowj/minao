@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func mustNewBackend(t *testing.T, cfg Config) *Backend {
@@ -166,11 +166,11 @@ func TestDoctorIsLocalOnly(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Setenv("FRESHAYES_TEST_OPENAI_KEY", "test-secret-key")
+	t.Setenv("MINAO_TEST_OPENAI_KEY", "test-secret-key")
 	backend := mustNewBackend(t, Config{
 		BaseURL:   server.URL + "/v1",
 		Model:     "local/review-model",
-		APIKeyEnv: "FRESHAYES_TEST_OPENAI_KEY",
+		APIKeyEnv: "MINAO_TEST_OPENAI_KEY",
 	})
 	if err := backend.Doctor(context.Background(), review.Model{}); err != nil {
 		t.Fatalf("Doctor() error = %v", err)
@@ -201,9 +201,9 @@ func TestDoctorIsLocalOnly(t *testing.T) {
 	missing := mustNewBackend(t, Config{
 		BaseURL:   server.URL + "/v1",
 		Model:     "local/review-model",
-		APIKeyEnv: "FRESHAYES_MISSING_TEST_KEY",
+		APIKeyEnv: "MINAO_MISSING_TEST_KEY",
 	})
-	t.Setenv("FRESHAYES_MISSING_TEST_KEY", "")
+	t.Setenv("MINAO_MISSING_TEST_KEY", "")
 	if err := missing.Doctor(context.Background(), review.Model{}); !errors.Is(err, ErrMissingCredential) {
 		t.Errorf("missing credential Doctor() error = %v", err)
 	} else if review.ErrorClassOf(err) != review.ClassUnavailable {
@@ -219,7 +219,7 @@ func TestExecuteHappyPathPayloadAndObserver(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret := "test-secret-key-123"
-	t.Setenv("FRESHAYES_TEST_OPENAI_KEY", secret)
+	t.Setenv("MINAO_TEST_OPENAI_KEY", secret)
 
 	var captured []byte
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -269,7 +269,7 @@ func TestExecuteHappyPathPayloadAndObserver(t *testing.T) {
 		ID:        "local-http",
 		BaseURL:   server.URL + "/v1/",
 		Model:     "local/review-model",
-		APIKeyEnv: "FRESHAYES_TEST_OPENAI_KEY",
+		APIKeyEnv: "MINAO_TEST_OPENAI_KEY",
 	})
 	result, err := backend.Execute(context.Background(), request, observer)
 	if err != nil {
@@ -334,7 +334,7 @@ func TestExecuteWithoutAPIKeySendsNoAuthorization(t *testing.T) {
 
 func TestHTTPStatusClassificationAndRedaction(t *testing.T) {
 	secret := "sk-test-secret-key"
-	t.Setenv("FRESHAYES_TEST_OPENAI_KEY", secret)
+	t.Setenv("MINAO_TEST_OPENAI_KEY", secret)
 
 	tests := []struct {
 		name      string
@@ -462,7 +462,7 @@ func TestHTTPStatusClassificationAndRedaction(t *testing.T) {
 			backend := mustNewBackend(t, Config{
 				BaseURL:   server.URL + "/v1",
 				Model:     "local/review-model",
-				APIKeyEnv: "FRESHAYES_TEST_OPENAI_KEY",
+				APIKeyEnv: "MINAO_TEST_OPENAI_KEY",
 			})
 			result, err := backend.Execute(context.Background(), simpleRequest(), nil)
 			if err == nil {
@@ -685,7 +685,7 @@ func TestExecuteTransportAndRedirects(t *testing.T) {
 
 	t.Run("cross-host redirect blocked", func(t *testing.T) {
 		secret := "redirect-secret"
-		t.Setenv("FRESHAYES_TEST_OPENAI_KEY", secret)
+		t.Setenv("MINAO_TEST_OPENAI_KEY", secret)
 		var targetHits int32
 		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&targetHits, 1)
@@ -699,7 +699,7 @@ func TestExecuteTransportAndRedirects(t *testing.T) {
 		backend := mustNewBackend(t, Config{
 			BaseURL:   redirector.URL + "/v1",
 			Model:     "local/review-model",
-			APIKeyEnv: "FRESHAYES_TEST_OPENAI_KEY",
+			APIKeyEnv: "MINAO_TEST_OPENAI_KEY",
 		})
 		_, err := backend.Execute(context.Background(), simpleRequest(), nil)
 		if !errors.Is(err, ErrUnsafeRedirect) {
@@ -718,7 +718,7 @@ func TestExecuteTransportAndRedirects(t *testing.T) {
 
 	t.Run("same-origin redirect allowed", func(t *testing.T) {
 		secret := "same-origin-secret"
-		t.Setenv("FRESHAYES_TEST_OPENAI_KEY", secret)
+		t.Setenv("MINAO_TEST_OPENAI_KEY", secret)
 		var secondAuth string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -741,7 +741,7 @@ func TestExecuteTransportAndRedirects(t *testing.T) {
 		backend := mustNewBackend(t, Config{
 			BaseURL:   server.URL + "/v1",
 			Model:     "local/review-model",
-			APIKeyEnv: "FRESHAYES_TEST_OPENAI_KEY",
+			APIKeyEnv: "MINAO_TEST_OPENAI_KEY",
 		})
 		result, err := backend.Execute(context.Background(), simpleRequest(), nil)
 		if err != nil {
@@ -783,8 +783,8 @@ func TestExecuteRejectsInvalidRequestsBeforeNetwork(t *testing.T) {
 	}))
 	defer server.Close()
 
-	t.Setenv("FRESHAYES_TEST_OPENAI_KEY", "")
-	t.Setenv("FRESHAYES_TEST_BAD_KEY", "bad\nkey")
+	t.Setenv("MINAO_TEST_OPENAI_KEY", "")
+	t.Setenv("MINAO_TEST_BAD_KEY", "bad\nkey")
 
 	tests := []struct {
 		name    string
@@ -798,7 +798,7 @@ func TestExecuteRejectsInvalidRequestsBeforeNetwork(t *testing.T) {
 			config: Config{
 				BaseURL:   server.URL + "/v1",
 				Model:     "local/review-model",
-				APIKeyEnv: "FRESHAYES_TEST_OPENAI_KEY",
+				APIKeyEnv: "MINAO_TEST_OPENAI_KEY",
 			},
 			request: simpleRequest,
 			wantErr: ErrMissingCredential,
@@ -809,7 +809,7 @@ func TestExecuteRejectsInvalidRequestsBeforeNetwork(t *testing.T) {
 			config: Config{
 				BaseURL:   server.URL + "/v1",
 				Model:     "local/review-model",
-				APIKeyEnv: "FRESHAYES_TEST_BAD_KEY",
+				APIKeyEnv: "MINAO_TEST_BAD_KEY",
 			},
 			request: simpleRequest,
 			wantErr: ErrMissingCredential,

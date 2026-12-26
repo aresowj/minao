@@ -1,8 +1,8 @@
 package engine
 
 import (
-	"github.com/aresowj/freshayes/internal/prompt"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/prompt"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func (e *Engine) composePrompt(request review.ReviewRequest, material review.ReviewContext) (prompt.Composition, error) {

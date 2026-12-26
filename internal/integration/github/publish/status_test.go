@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const testHeadSHA = "3333333333333333333333333333333333333333"
@@ -61,7 +61,7 @@ func TestRenderStatusLifecycleAndVerdictLine(t *testing.T) {
 		Harness:        "opencode",
 		Model:          "deepseek-v4.1-flash",
 		Effort:         "high",
-		WorkflowRunURL: "https://github.com/example/freshayes/actions/runs/1",
+		WorkflowRunURL: "https://github.com/example/minao/actions/runs/1",
 	}
 	cases := []struct {
 		name     string
@@ -75,7 +75,7 @@ func TestRenderStatusLifecycleAndVerdictLine(t *testing.T) {
 			contains: []string{
 				"🤖 **AI PR Review in progress...**",
 				"- **Provider / Harness / Model / Effort:** `deepseek` / `opencode` / `deepseek-v4.1-flash` / `high`",
-				"- **Workflow Run:** https://github.com/example/freshayes/actions/runs/1",
+				"- **Workflow Run:** https://github.com/example/minao/actions/runs/1",
 				"_This comment tracks run status; completed findings will be submitted as a PR review._",
 			},
 		},
@@ -124,7 +124,7 @@ func TestRenderStatusLifecycleAndVerdictLine(t *testing.T) {
 				"- **Review verdict:** REQUEST_CHANGES",
 				"- **Submitted review event:** COMMENT (submission failed)",
 				"- **Reason:** PR head moved",
-				"- **Workflow Run:** https://github.com/example/freshayes/actions/runs/1",
+				"- **Workflow Run:** https://github.com/example/minao/actions/runs/1",
 			},
 		},
 		{
@@ -139,7 +139,7 @@ func TestRenderStatusLifecycleAndVerdictLine(t *testing.T) {
 		{
 			name:     "timed out",
 			report:   StatusReport{Kind: StatusTimedOut, Metadata: meta},
-			contains: []string{"❌ **AI PR Review Failed or Timed Out**", "- **Workflow Run:** https://github.com/example/freshayes/actions/runs/1"},
+			contains: []string{"❌ **AI PR Review Failed or Timed Out**", "- **Workflow Run:** https://github.com/example/minao/actions/runs/1"},
 		},
 		{
 			name:     "interrupted",
@@ -217,13 +217,13 @@ func TestStatusTruncationAndStampAfterTruncation(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/example/freshayes/issues/42/comments":
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/example/minao/issues/42/comments":
 			atomic.AddInt32(&posts, 1)
 			mu.Lock()
 			captured = bodyFieldForHandler(raw)
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"id":777}`))
-		case r.Method == http.MethodPatch && r.URL.Path == "/repos/example/freshayes/issues/comments/777":
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/example/minao/issues/comments/777":
 			atomic.AddInt32(&patches, 1)
 			mu.Lock()
 			captured = bodyFieldForHandler(raw)
@@ -237,7 +237,7 @@ func TestStatusTruncationAndStampAfterTruncation(t *testing.T) {
 	client := newPublishTestClient(t, server, 0)
 	writer, err := NewStatusWriter(StatusWriterOptions{
 		Client:     client,
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 		Metadata:   RunMetadata{Provider: "p", Harness: "h", Model: "m", Effort: "e"},
 	})
@@ -304,10 +304,10 @@ func TestStatusWriterMaintainsOneCommentAcrossLifecycle(t *testing.T) {
 			t.Errorf("Authorization = %q", got)
 		}
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/repos/example/freshayes/issues/42/comments":
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/example/minao/issues/42/comments":
 			atomic.AddInt32(&creates, 1)
 			_, _ = w.Write([]byte(`{"id":987654}`))
-		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/example/freshayes/issues/comments/"):
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/repos/example/minao/issues/comments/"):
 			atomic.AddInt32(&patches, 1)
 			mu.Lock()
 			patchPaths = append(patchPaths, r.URL.Path)
@@ -321,7 +321,7 @@ func TestStatusWriterMaintainsOneCommentAcrossLifecycle(t *testing.T) {
 	client := newPublishTestClient(t, server, 0)
 	writer, err := NewStatusWriter(StatusWriterOptions{
 		Client:     client,
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 		Metadata:   RunMetadata{Provider: "deepseek", Harness: "opencode", Model: "flash", Effort: "high"},
 		MaxBytes:   MaxStatusBytes,
@@ -353,7 +353,7 @@ func TestStatusWriterMaintainsOneCommentAcrossLifecycle(t *testing.T) {
 		t.Fatalf("creates=%d patches=%d, want 1 create and 2 patches", creates, patches)
 	}
 	for _, path := range patchPaths {
-		if path != "/repos/example/freshayes/issues/comments/987654" {
+		if path != "/repos/example/minao/issues/comments/987654" {
 			t.Fatalf("patched unexpected comment path %q", path)
 		}
 	}
@@ -366,7 +366,7 @@ func TestStatusWriterMaintainsOneCommentAcrossLifecycle(t *testing.T) {
 	// Resuming from the persisted handle patches instead of creating a second comment.
 	resumed, err := NewStatusWriter(StatusWriterOptions{
 		Client:     client,
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 		Handle:     handle,
 	})
@@ -399,7 +399,7 @@ func TestStatusWriterDoesNotReplayAmbiguousCreate(t *testing.T) {
 	client := newPublishTestClient(t, server, 3)
 	writer, err := NewStatusWriter(StatusWriterOptions{
 		Client:     client,
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 	})
 	if err != nil {
@@ -435,7 +435,7 @@ func TestStatusWriterDoesNotReplayAmbiguousCreate(t *testing.T) {
 	defer malformed.Close()
 	w2, err := NewStatusWriter(StatusWriterOptions{
 		Client:     newPublishTestClient(t, malformed, 0),
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 	})
 	if err != nil {
@@ -460,7 +460,7 @@ func TestStatusWriterPatchRetriesSameComment(t *testing.T) {
 			http.Error(w, "unexpected create", http.StatusInternalServerError)
 			return
 		}
-		if r.URL.Path != "/repos/example/freshayes/issues/comments/55" {
+		if r.URL.Path != "/repos/example/minao/issues/comments/55" {
 			t.Errorf("path = %s", r.URL.Path)
 		}
 		n := atomic.AddInt32(&attempts, 1)
@@ -473,7 +473,7 @@ func TestStatusWriterPatchRetriesSameComment(t *testing.T) {
 	defer server.Close()
 	writer, err := NewStatusWriter(StatusWriterOptions{
 		Client:     newPublishTestClient(t, server, 3),
-		Repository: "example/freshayes",
+		Repository: "example/minao",
 		PRNumber:   42,
 		Handle:     StatusHandle{CommentID: 55, Provider: "p", Harness: "h", Model: "m", Effort: "e"},
 	})
@@ -499,19 +499,19 @@ func TestStatusWriterValidationAndHandlePersistence(t *testing.T) {
 	defer server.Close()
 	client := newPublishTestClient(t, server, 0)
 
-	if _, err := NewStatusWriter(StatusWriterOptions{Repository: "example/freshayes", PRNumber: 1}); err == nil {
+	if _, err := NewStatusWriter(StatusWriterOptions{Repository: "example/minao", PRNumber: 1}); err == nil {
 		t.Fatal("nil client must fail")
 	}
 	if _, err := NewStatusWriter(StatusWriterOptions{Client: client, Repository: "bad", PRNumber: 1}); err == nil {
 		t.Fatal("invalid repository must fail")
 	}
-	if _, err := NewStatusWriter(StatusWriterOptions{Client: client, Repository: "example/freshayes"}); err == nil {
+	if _, err := NewStatusWriter(StatusWriterOptions{Client: client, Repository: "example/minao"}); err == nil {
 		t.Fatal("zero PR number must fail")
 	}
-	if _, err := NewStatusWriter(StatusWriterOptions{Client: client, Repository: "example/freshayes", PRNumber: 1, Handle: StatusHandle{CommentID: -1}}); err == nil {
+	if _, err := NewStatusWriter(StatusWriterOptions{Client: client, Repository: "example/minao", PRNumber: 1, Handle: StatusHandle{CommentID: -1}}); err == nil {
 		t.Fatal("negative comment id must fail")
 	}
-	if _, err := NewStatusWriter(StatusWriterOptions{Client: client, Repository: "example/freshayes", PRNumber: 1, MaxBytes: -1}); err == nil {
+	if _, err := NewStatusWriter(StatusWriterOptions{Client: client, Repository: "example/minao", PRNumber: 1, MaxBytes: -1}); err == nil {
 		t.Fatal("negative max bytes must fail")
 	}
 

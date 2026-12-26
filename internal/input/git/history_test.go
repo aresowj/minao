@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 type testRepo struct {

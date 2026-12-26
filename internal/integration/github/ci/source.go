@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	gitinput "github.com/aresowj/freshayes/internal/input/git"
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/provider"
-	"github.com/aresowj/freshayes/internal/review"
-	"github.com/aresowj/freshayes/internal/workspace"
+	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/workspace"
 )
 
 func (r *Runner) backendResolver(cfg provider.Config, reg *provider.Registry, state *PhaseState, fix *FixAuthorization) func(provider.ResolvedProvider) (review.Backend, error) {

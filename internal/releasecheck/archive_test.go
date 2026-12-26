@@ -32,8 +32,8 @@ var fixtureTime = time.Unix(1700000000, 0).UTC()
 
 func fixtureMembers(goos string) []fixtureMember {
 	return []fixtureMember{
-		{Name: BinaryName(goos), Mode: 0o755, Content: []byte("fake freshayes executable\n")},
-		{Name: ReadmeMember, Mode: 0o644, Content: []byte("# freshayes\n\nFixture README.\n")},
+		{Name: BinaryName(goos), Mode: 0o755, Content: []byte("fake minao executable\n")},
+		{Name: ReadmeMember, Mode: 0o644, Content: []byte("# Minao\n\nFixture README.\n")},
 		{Name: TrustedActionMember, Mode: 0o644, Content: []byte("name: Run Claude review\ninputs:\n  auth-mode:\nruns:\n  using: composite\n")},
 		{Name: ConsumerTemplateMember, Mode: 0o644, Content: []byte("name: On-Demand PR Review\non:\n  workflow_dispatch:\njobs:\n")},
 	}
@@ -147,12 +147,12 @@ func fileSHA256(t *testing.T, filePath string) string {
 
 func TestArchiveNamesAndMembers(t *testing.T) {
 	wantNames := map[Target]string{
-		{OS: "linux", Arch: "amd64"}:   "freshayes_1.2.3_linux_amd64.tar.gz",
-		{OS: "linux", Arch: "arm64"}:   "freshayes_1.2.3_linux_arm64.tar.gz",
-		{OS: "darwin", Arch: "amd64"}:  "freshayes_1.2.3_darwin_amd64.tar.gz",
-		{OS: "darwin", Arch: "arm64"}:  "freshayes_1.2.3_darwin_arm64.tar.gz",
-		{OS: "windows", Arch: "amd64"}: "freshayes_1.2.3_windows_amd64.zip",
-		{OS: "windows", Arch: "arm64"}: "freshayes_1.2.3_windows_arm64.zip",
+		{OS: "linux", Arch: "amd64"}:   "minao_1.2.3_linux_amd64.tar.gz",
+		{OS: "linux", Arch: "arm64"}:   "minao_1.2.3_linux_arm64.tar.gz",
+		{OS: "darwin", Arch: "amd64"}:  "minao_1.2.3_darwin_amd64.tar.gz",
+		{OS: "darwin", Arch: "arm64"}:  "minao_1.2.3_darwin_arm64.tar.gz",
+		{OS: "windows", Arch: "amd64"}: "minao_1.2.3_windows_amd64.zip",
+		{OS: "windows", Arch: "arm64"}: "minao_1.2.3_windows_arm64.zip",
 	}
 	targets := SupportedTargets()
 	if len(targets) != len(wantNames) {
@@ -173,24 +173,24 @@ func TestArchiveNamesAndMembers(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		"freshayes_1.2.3_windows_amd64.tar.gz",
-		"freshayes_1.2.3_linux_amd64.zip",
-		"freshayes_v1.2.3_linux_amd64.tar.gz",
-		"freshayes_1.2.3_linux_386.tar.gz",
+		"minao_1.2.3_windows_amd64.tar.gz",
+		"minao_1.2.3_linux_amd64.zip",
+		"minao_v1.2.3_linux_amd64.tar.gz",
+		"minao_1.2.3_linux_386.tar.gz",
 		"other_1.2.3_linux_amd64.tar.gz",
-		"freshayes_1.2.3_linux_amd64.rar",
-		"freshayes_1.2.3_linux_amd64_.tar.gz",
-		"freshayes_1.2.3_../amb_lin.tar.gz",
+		"minao_1.2.3_linux_amd64.rar",
+		"minao_1.2.3_linux_amd64_.tar.gz",
+		"minao_1.2.3_../amb_lin.tar.gz",
 	} {
 		if _, _, _, _, err := ParseArchiveName(bad); err == nil {
 			t.Errorf("ParseArchiveName(%q) succeeded; want error", bad)
 		}
 	}
 
-	if got := BinaryName("windows"); got != "freshayes.exe" {
+	if got := BinaryName("windows"); got != "minao.exe" {
 		t.Errorf("BinaryName(windows) = %q", got)
 	}
-	if got := BinaryName("linux"); got != "freshayes" {
+	if got := BinaryName("linux"); got != "minao" {
 		t.Errorf("BinaryName(linux) = %q", got)
 	}
 	linuxMembers := RequiredMembers("linux")
@@ -335,7 +335,7 @@ func TestVerifyArchiveRejectsInvalidArchives(t *testing.T) {
 	})
 
 	t.Run("missing archive", func(t *testing.T) {
-		if _, err := VerifyArchive(filepath.Join(t.TempDir(), "freshayes_1.2.3_linux_amd64.tar.gz")); err == nil {
+		if _, err := VerifyArchive(filepath.Join(t.TempDir(), "minao_1.2.3_linux_amd64.tar.gz")); err == nil {
 			t.Fatal("VerifyArchive succeeded for a missing file")
 		}
 	})
@@ -656,7 +656,7 @@ func TestSmokeArchiveRealBinary(t *testing.T) {
 	}
 	flags, _, _ = strings.Cut(flags, "\n")
 	flags = strings.ReplaceAll(strings.TrimSpace(flags), "{{ .Version }}", smokeVersion)
-	build := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags", flags, "-o", binaryPath, "./cmd/freshayes")
+	build := exec.CommandContext(ctx, goBin, "build", "-trimpath", "-ldflags", flags, "-o", binaryPath, "./cmd/minao")
 	build.Dir = root
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOWORK=off")
 	if output, err := build.CombinedOutput(); err != nil {
@@ -689,22 +689,22 @@ func TestSmokeArchiveRealBinary(t *testing.T) {
 }
 
 func TestReleaseDistribution(t *testing.T) {
-	distDir := strings.TrimSpace(os.Getenv("FRESHAYES_DIST_DIR"))
-	required := os.Getenv("FRESHAYES_VERIFY_RELEASE") == "1"
+	distDir := strings.TrimSpace(os.Getenv("MINAO_DIST_DIR"))
+	required := os.Getenv("MINAO_VERIFY_RELEASE") == "1"
 	if distDir == "" {
 		if required {
-			t.Fatal("FRESHAYES_DIST_DIR is required when FRESHAYES_VERIFY_RELEASE=1")
+			t.Fatal("MINAO_DIST_DIR is required when MINAO_VERIFY_RELEASE=1")
 		}
-		t.Skip("set FRESHAYES_DIST_DIR to verify a GoReleaser dist directory")
+		t.Skip("set MINAO_DIST_DIR to verify a GoReleaser dist directory")
 	}
-	version := strings.TrimPrefix(strings.TrimSpace(os.Getenv("FRESHAYES_RELEASE_VERSION")), "v")
+	version := strings.TrimPrefix(strings.TrimSpace(os.Getenv("MINAO_RELEASE_VERSION")), "v")
 	if version == "" {
-		t.Fatal("FRESHAYES_RELEASE_VERSION is required with FRESHAYES_DIST_DIR")
+		t.Fatal("MINAO_RELEASE_VERSION is required with MINAO_DIST_DIR")
 	}
-	tag := strings.TrimSpace(os.Getenv("FRESHAYES_RELEASE_TAG"))
-	commit := strings.TrimSpace(os.Getenv("FRESHAYES_RELEASE_COMMIT"))
+	tag := strings.TrimSpace(os.Getenv("MINAO_RELEASE_TAG"))
+	commit := strings.TrimSpace(os.Getenv("MINAO_RELEASE_COMMIT"))
 	if required && commit == "" {
-		t.Fatal("FRESHAYES_RELEASE_COMMIT is required when FRESHAYES_VERIFY_RELEASE=1")
+		t.Fatal("MINAO_RELEASE_COMMIT is required when MINAO_VERIFY_RELEASE=1")
 	}
 	if _, err := VerifyDist(distDir, Expectation{Version: version, Tag: tag, Commit: commit}); err != nil {
 		t.Fatal(err)
@@ -712,17 +712,17 @@ func TestReleaseDistribution(t *testing.T) {
 }
 
 func TestNativeArchiveSmoke(t *testing.T) {
-	archivePath := strings.TrimSpace(os.Getenv("FRESHAYES_SMOKE_ARCHIVE"))
-	required := os.Getenv("FRESHAYES_VERIFY_RELEASE") == "1"
+	archivePath := strings.TrimSpace(os.Getenv("MINAO_SMOKE_ARCHIVE"))
+	required := os.Getenv("MINAO_VERIFY_RELEASE") == "1"
 	if archivePath == "" {
 		if required {
-			t.Fatal("FRESHAYES_SMOKE_ARCHIVE is required when FRESHAYES_VERIFY_RELEASE=1")
+			t.Fatal("MINAO_SMOKE_ARCHIVE is required when MINAO_VERIFY_RELEASE=1")
 		}
-		t.Skip("set FRESHAYES_SMOKE_ARCHIVE to smoke a native release archive")
+		t.Skip("set MINAO_SMOKE_ARCHIVE to smoke a native release archive")
 	}
-	version := strings.TrimSpace(os.Getenv("FRESHAYES_SMOKE_VERSION"))
+	version := strings.TrimSpace(os.Getenv("MINAO_SMOKE_VERSION"))
 	if version == "" {
-		t.Fatal("FRESHAYES_SMOKE_VERSION is required with FRESHAYES_SMOKE_ARCHIVE")
+		t.Fatal("MINAO_SMOKE_VERSION is required with MINAO_SMOKE_ARCHIVE")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -747,10 +747,10 @@ func TestReadMemberBytesMissing(t *testing.T) {
 	if _, err := readMemberBytes(archivePath, "tar.gz", "missing"); err == nil {
 		t.Fatal("readMemberBytes succeeded for missing member")
 	}
-	if _, err := readMemberBytes(archivePath, "rar", "freshayes"); err == nil {
+	if _, err := readMemberBytes(archivePath, "rar", "minao"); err == nil {
 		t.Fatal("readMemberBytes succeeded for unsupported format")
 	}
-	if _, err := VerifyArchive(filepath.Join(dir, "freshayes_1.2.3_linux_amd64.zip")); err == nil {
+	if _, err := VerifyArchive(filepath.Join(dir, "minao_1.2.3_linux_amd64.zip")); err == nil {
 		t.Fatal("VerifyArchive succeeded for wrong format name")
 	}
 }

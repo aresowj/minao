@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/integration/github/ci"
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/output"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/ci"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func parityRepoRoot(t *testing.T) string {
@@ -32,28 +32,28 @@ func parityRepoRoot(t *testing.T) string {
 	return root
 }
 
-func buildFreshayesCLI(t *testing.T) string {
+func buildMinaoCLI(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go tool is unavailable for building the CLI fixture")
 	}
 	root := parityRepoRoot(t)
-	name := "freshayes"
+	name := "minao"
 	if goruntime.GOOS == "windows" {
 		name += ".exe"
 	}
 	bin := filepath.Join(t.TempDir(), name)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", bin, "./cmd/freshayes")
+	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", bin, "./cmd/minao")
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("build freshayes timed out: %v", ctx.Err())
+		t.Fatalf("build minao timed out: %v", ctx.Err())
 	}
 	if err != nil {
-		t.Fatalf("go build freshayes: %v\n%s", err, out)
+		t.Fatalf("go build minao: %v\n%s", err, out)
 	}
 	return bin
 }
@@ -69,9 +69,9 @@ func parityCLIEnv(t *testing.T) []string {
 		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
 		"XDG_DATA_HOME=" + filepath.Join(home, "data"),
 		"XDG_CACHE_HOME=" + filepath.Join(home, "cache"),
-		"FRESHAYES_CONFIG_DIR=" + filepath.Join(home, "freshayes-config"),
-		"FRESHAYES_TRUST_PROJECT_CONFIG=false",
-		"GITHUB_REPOSITORY=example/freshayes",
+		"MINAO_CONFIG_DIR=" + filepath.Join(home, "minao-config"),
+		"MINAO_TRUST_PROJECT_CONFIG=false",
+		"GITHUB_REPOSITORY=example/minao",
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_SYSTEM=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
@@ -84,7 +84,7 @@ func parityCLIEnv(t *testing.T) []string {
 	return env
 }
 
-func runFreshayesCLI(t *testing.T, bin string, env []string, args ...string) (int, string, string) {
+func runMinaoCLI(t *testing.T, bin string, env []string, args ...string) (int, string, string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -96,14 +96,14 @@ func runFreshayesCLI(t *testing.T, bin string, env []string, args ...string) (in
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("freshayes %v timed out: %v", args, ctx.Err())
+		t.Fatalf("minao %v timed out: %v", args, ctx.Err())
 	}
 	code := 0
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			code = ee.ExitCode()
 		} else {
-			t.Fatalf("freshayes %v failed to start: %v", args, err)
+			t.Fatalf("minao %v failed to start: %v", args, err)
 		}
 	}
 	return code, stdout.String(), stderr.String()
@@ -112,14 +112,14 @@ func runFreshayesCLI(t *testing.T, bin string, env []string, args ...string) (in
 func triggerWebhookPayload(tp TriggerPayload) map[string]any {
 	payload := map[string]any{
 		"action":     tp.Action,
-		"repository": map[string]any{"full_name": "example/freshayes"},
+		"repository": map[string]any{"full_name": "example/minao"},
 		"sender":     map[string]any{"login": tp.Actor},
 	}
 	switch tp.EventName {
 	case "issue_comment":
 		issue := map[string]any{"number": tp.PRNumber}
 		if tp.IsPR {
-			issue["pull_request"] = map[string]any{"url": "https://github.com/example/freshayes/pull/42"}
+			issue["pull_request"] = map[string]any{"url": "https://github.com/example/minao/pull/42"}
 		}
 		payload["issue"] = issue
 		login := tp.Actor
@@ -146,7 +146,7 @@ func triggerWebhookPayload(tp TriggerPayload) map[string]any {
 }
 
 func TestCLISyntheticProcessGateFixtures(t *testing.T) {
-	bin := buildFreshayesCLI(t)
+	bin := buildMinaoCLI(t)
 	b, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -164,7 +164,7 @@ func TestCLISyntheticProcessGateFixtures(t *testing.T) {
 			if err := os.WriteFile(eventPath, payload, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			code, stdout, stderr := runFreshayesCLI(t, bin, env,
+			code, stdout, stderr := runMinaoCLI(t, bin, env,
 				"ci", "gate",
 				"--event-name", tp.EventName,
 				"--event-path", eventPath,
@@ -196,7 +196,7 @@ func TestCLISyntheticProcessGateFixtures(t *testing.T) {
 		t.Fatal(err)
 	}
 	outputPath := filepath.Join(t.TempDir(), "github-output")
-	code, stdout, stderr := runFreshayesCLI(t, bin, env,
+	code, stdout, stderr := runMinaoCLI(t, bin, env,
 		"ci", "gate", "--event-name", tp.EventName, "--event-path", eventPath,
 		"--run-id", tp.RunID, "--github-output="+outputPath)
 	if code != 0 || stdout != "" {
@@ -230,12 +230,12 @@ func TestCLISyntheticProcessGateFixtures(t *testing.T) {
 		{"unknown flag", []string{"ci", "gate", "--bogus"}},
 		{"missing event name", []string{"ci", "gate", "--event-path", badJSON}},
 		{"invalid pr", []string{"ci", "gate", "--event-name", "workflow_dispatch", "--event-path", badJSON, "--pr", "nope"}},
-		// Legacy S review-event CLI is consumer-only; freshayes rejects the
+		// Legacy S review-event CLI is consumer-only; minao rejects the
 		// unknown subcommand as an invalid request rather than approving.
 		{"legacy review-event absent", []string{"review-event", "--file", badJSON}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			code, stdout, stderr := runFreshayesCLI(t, bin, env, tc.args...)
+			code, stdout, stderr := runMinaoCLI(t, bin, env, tc.args...)
 			if code != 2 {
 				t.Fatalf("%v exit = %d, want 2 (stdout=%q stderr=%q)", tc.args, code, stdout, stderr)
 			}
@@ -249,7 +249,7 @@ func TestCLISyntheticProcessGateFixtures(t *testing.T) {
 	}
 
 	// Providers JSON executes the offline registry through the CLI process.
-	code, stdout, stderr = runFreshayesCLI(t, bin, env, "providers", "--json")
+	code, stdout, stderr = runMinaoCLI(t, bin, env, "providers", "--json")
 	if code != 0 || stderr != "" {
 		t.Fatalf("providers --json exit=%d stderr=%q", code, stderr)
 	}
@@ -330,7 +330,7 @@ func inputEventForVerdict(v review.Verdict) string {
 }
 
 func locateAgentsRepo() string {
-	for _, envName := range []string{"FRESHAYES_AGENTS_REPO", "AGENTS_REPO"} {
+	for _, envName := range []string{"MINAO_AGENTS_REPO", "AGENTS_REPO"} {
 		if value := strings.TrimSpace(os.Getenv(envName)); value != "" {
 			if _, err := os.Stat(filepath.Join(value, "scripts", "orchestrate-prs.mjs")); err == nil {
 				return value

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func validFinding() review.Finding {
@@ -305,7 +305,7 @@ func TestParseResponseStructuredFindingsRejectMissingLocations(t *testing.T) {
 
 func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 	original := "# Review\n\nSomething noteworthy.\n\n" +
-		"```freshayes-review\n" +
+		"```minao-review\n" +
 		`{"summary":"Structured summary","findings":[{"severity":"low","location":{"path":"doc.md","start_line":3},"description":"Wrong example."}]}` +
 		"\n```\n\nReview verdict: COMMENT\n"
 	result, err := ParseResponse(original, ParseOptions{})
@@ -326,7 +326,7 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 	}
 
 	t.Run("tilde fence", func(t *testing.T) {
-		input := "Review verdict: COMMENT\n~~~freshayes-review\n" +
+		input := "Review verdict: COMMENT\n~~~minao-review\n" +
 			`{"summary":"Tilde summary","findings":[{"severity":"low","location":{"path":"doc.md"},"description":"Tilde finding."}]}` +
 			"\n~~~\n"
 		got, err := ParseResponse(input, ParseOptions{})
@@ -342,7 +342,7 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 	})
 
 	t.Run("backtick fence does not close tilde block", func(t *testing.T) {
-		input := "Review verdict: COMMENT\n~~~freshayes-review\n" +
+		input := "Review verdict: COMMENT\n~~~minao-review\n" +
 			`{"summary":"Must stay inside"}` +
 			"\n```\n~~~\n"
 		_, err := ParseResponse(input, ParseOptions{})
@@ -352,10 +352,10 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 	})
 
 	malformed := []string{
-		"Review verdict: COMMENT\n```freshayes-review\n{bad json}\n```\n",
-		"Review verdict: COMMENT\n```freshayes-review\n{\"findings\":[{\"severity\":\"high\",\"description\":\"no path\"}]}\n```\n",
-		"Review verdict: COMMENT\n```freshayes-review\n{\"verdict\":\"pass\"}\n```\n```freshayes-review\n{}\n```\n",
-		"Review verdict: COMMENT\n```freshayes-review\n{}\n",
+		"Review verdict: COMMENT\n```minao-review\n{bad json}\n```\n",
+		"Review verdict: COMMENT\n```minao-review\n{\"findings\":[{\"severity\":\"high\",\"description\":\"no path\"}]}\n```\n",
+		"Review verdict: COMMENT\n```minao-review\n{\"verdict\":\"pass\"}\n```\n```minao-review\n{}\n```\n",
+		"Review verdict: COMMENT\n```minao-review\n{}\n",
 	}
 	for _, input := range malformed {
 		if _, err := ParseResponse(input, ParseOptions{}); !errors.Is(err, ErrMalformedResponse) {
@@ -365,7 +365,7 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 }
 
 func TestParseResponseStructuredBlockConflictsWithVerdictLine(t *testing.T) {
-	input := "Some review.\n\n```freshayes-review\n{\"verdict\":\"pass\"}\n```\n\nReview verdict: COMMENT\n"
+	input := "Some review.\n\n```minao-review\n{\"verdict\":\"pass\"}\n```\n\nReview verdict: COMMENT\n"
 	var diagnostics bytes.Buffer
 	result, err := ParseResponse(input, ParseOptions{Diagnostics: &diagnostics})
 	if err != nil {
@@ -402,7 +402,7 @@ func TestParseResponseDiagnosticsAreNotFindings(t *testing.T) {
 }
 
 func TestParseResponseIgnoresTaggedBlockInsideOtherFence(t *testing.T) {
-	input := "Review verdict: COMMENT\n\n~~~text\n```freshayes-review\n{\"verdict\":\"pass\"}\n```\n~~~\n"
+	input := "Review verdict: COMMENT\n\n~~~text\n```minao-review\n{\"verdict\":\"pass\"}\n```\n~~~\n"
 	result, err := ParseResponse(input, ParseOptions{})
 	if err != nil {
 		t.Fatal(err)

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/freshayes/internal/integration/github/intake"
-	"github.com/aresowj/freshayes/internal/integration/github/publish"
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/integration/github/publish"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // Finalize writes a terminal status when needed, restores workspace hooks,
@@ -19,7 +19,7 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	jobStatusInput := strings.ToLower(strings.TrimSpace(firstNonEmpty(req.JobStatus, r.env("FRESHAYES_CI_JOB_STATUS"), "failure")))
+	jobStatusInput := strings.ToLower(strings.TrimSpace(firstNonEmpty(req.JobStatus, r.env("MINAO_CI_JOB_STATUS"), "failure")))
 	switch jobStatusInput {
 	case "success", "failure", "failed", "cancelled", "canceled", "timeout", "timed_out", "skipped":
 	default:
@@ -56,7 +56,7 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 						_ = writer.Finalize(ctx, publish.StatusReport{
 							Kind:     publish.StatusFailed,
 							Reason:   "review state was unavailable",
-							ExitCode: r.intEnv("FRESHAYES_CI_EXIT_CODE", 3),
+							ExitCode: r.intEnv("MINAO_CI_EXIT_CODE", 3),
 						}, "")
 					}
 				}

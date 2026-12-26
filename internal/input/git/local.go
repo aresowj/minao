@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/aresowj/freshayes/internal/review"
+	"github.com/aresowj/minao/internal/review"
 )
 
 // LocalMode selects which local Git state a LocalSource collects.
@@ -218,7 +218,7 @@ func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string
 		return ChangeSet{}, err
 	}
 
-	tmpDir, err := os.MkdirTemp("", "freshayes-git-index-")
+	tmpDir, err := os.MkdirTemp("", "minao-git-index-")
 	if err != nil {
 		return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
 	}

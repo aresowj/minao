@@ -78,6 +78,6 @@ Manifest `version: 1`; each skill pins an exact 40-character commit SHA and a re
 
 ## Synthetic substitution and ownership notes
 
-- Private legacy identifiers (repository owner/name, branch-specific examples, and private prompt prose) were replaced with synthetic values such as `example/freshayes`, PR `#42`, 40-hex commit fixture IDs, and `octocat`/`mallory` actors.
+- Private legacy identifiers (repository owner/name, branch-specific examples, and private prompt prose) were replaced with synthetic values such as `example/minao`, PR `#42`, 40-hex commit fixture IDs, and `octocat`/`mallory` actors.
 - The parity validator rejects strings containing legacy-private identifiers, credential-shaped literals, non-synthetic URLs, and live network command invocations.
 - Brand, asset, and path locations remain owned by FA-01 (`internal/brand`, `internal/review`). Provider/skill manifest implementation lands in FA-04/FA-10; prompts and result parsing in FA-06/FA-09; git scope in FA-07; GitHub intake in FA-08. This PR only freezes their behavioral baseline.
