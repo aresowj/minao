@@ -182,8 +182,10 @@ the consumer repository's Actions settings before enabling the workflow.
 
 Only runner architectures in use need a digest. Each job downloads its archive,
 checks the configured pin before extraction, and checks the binary version.
-The release credential is scoped to installation. Fork pull request events
-skip these jobs. The review job reads consumer policy from the default branch
+The release credential is scoped to installation. The workflow skips pull request
+events from forks and those triggered by Dependabot before requesting the
+token. Operators can still dispatch a review manually.
+The review job reads consumer policy from the default branch
 and uses the Claude action from the verified archive. Update the version and
 pins together when upgrading or rolling back. Source builds report `dev`.
 GoReleaser injects the release version at link time.

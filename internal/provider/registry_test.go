@@ -211,15 +211,26 @@ func TestEmbeddedSkillsDefaults(t *testing.T) {
 		if strings.Contains(lower, "expo") || strings.Contains(lower, "react-native") {
 			t.Errorf("Expo-specific pin leaked into generic defaults: %+v", skill)
 		}
-		if len(skill.Commit) != 40 {
-			t.Errorf("skill %q commit is not a 40-char SHA: %q", skill.Name, skill.Commit)
+		if len(skill.Commit) != 40 && len(skill.Commit) != 64 {
+			t.Errorf("skill %q commit is not a full SHA: %q", skill.Name, skill.Commit)
 		}
 	}
 	if strings.Contains(strings.ToLower(string(defaultSkillsJSON)), "expo") {
 		t.Fatal("embedded skills asset must not contain Expo pins")
 	}
 
+	sha256Skill := manifest.Skills[0]
+	sha256Skill.Commit = strings.Repeat("b", 64)
+	if err := sha256Skill.Validate(); err != nil {
+		t.Fatalf("valid SHA-256 skill pin rejected: %v", err)
+	}
 	badSkill := manifest.Skills[0]
+	for _, pin := range []string{strings.Repeat("B", 64), strings.Repeat("a", 63), strings.Repeat("g", 64), strings.Repeat("a", 65)} {
+		badSkill.Commit = pin
+		if err := badSkill.Validate(); err == nil {
+			t.Errorf("accepted invalid pin %q", pin)
+		}
+	}
 	badSkill.Commit = "main"
 	if err := badSkill.Validate(); err == nil {
 		t.Fatal("non-SHA commit accepted")

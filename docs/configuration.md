@@ -292,7 +292,7 @@ no forced fresh-OpenCode isolation).
 
 `assets/skills.json` pins only generic review skills:
 `pr-review-toolkit`, `code-review-and-quality`, `security-review`, and
-`gha-security-review`. Each entry pins an `owner/repo`, a 40-character lowercase
+`gha-security-review`. Each entry pins an `owner/repo`, a 40- or 64-character lowercase
 commit SHA, a relative path, and an entrypoint. Validation rejects mutable
 refs, absolute paths, parent traversal, and duplicate names. Expo/React Native
 specific pins stay in the source repository and are not embedded here.

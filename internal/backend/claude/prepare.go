@@ -34,17 +34,18 @@ type PromptArgs struct {
 // PrepareInput is the typed port of the environment consumed by the legacy
 // buildClaudePromptAndArgs function.
 type PrepareInput struct {
-	PRNumber         string
-	AutoFix          bool
-	ReviewMode       string
-	LastReviewedSHA  string
-	ReviewHead       string
-	ReviewBase       string
-	Model            string
-	Effort           string
-	GitHubRepository string
-	GitHubWorkspace  string
-	Home             string
+	ProjectInstructions string
+	PRNumber            string
+	AutoFix             bool
+	ReviewMode          string
+	LastReviewedSHA     string
+	ReviewHead          string
+	ReviewBase          string
+	Model               string
+	Effort              string
+	GitHubRepository    string
+	GitHubWorkspace     string
+	Home                string
 }
 
 // PrepareEnvNames lists the environment variables read by the legacy prepare
@@ -154,7 +155,12 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 			prompt += fmt.Sprintf(" The base branch was merged into this PR since %s, so `git log %s..%s` also lists the base branch's own commits. Those belong to other PRs: do not review or report findings on them. The PR's own changes since the last review are exactly `git diff %s..%s` (%s is a local commit: %s with that merge applied); conflict resolutions in the merge commit are in scope.", in.LastReviewedSHA, in.LastReviewedSHA, in.ReviewHead, in.ReviewBase, in.ReviewHead, in.ReviewBase, in.LastReviewedSHA)
 		}
 	}
-	prompt += " End with exactly one standalone line, choosing exactly one of these values: Review verdict: APPROVE; Review verdict: COMMENT; Review verdict: REQUEST_CHANGES. APPROVE only when there are no actionable findings; REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking findings. The runner uses this line to choose the GitHub review event."
+	if policy := strings.TrimSpace(in.ProjectInstructions); policy != "" {
+		prompt += "\n\n## Trusted Project Instructions\n\n" + policy + "\n\n## Output Contract\n\n"
+	} else {
+		prompt += " "
+	}
+	prompt += "End with exactly one standalone line, choosing exactly one of these values: Review verdict: APPROVE; Review verdict: COMMENT; Review verdict: REQUEST_CHANGES. APPROVE only when there are no actionable findings; REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking findings. The runner uses this line to choose the GitHub review event."
 
 	args := buildClaudeArgsString(in)
 	return PromptArgs{ClaudePrompt: prompt, ClaudeArgs: args}, nil

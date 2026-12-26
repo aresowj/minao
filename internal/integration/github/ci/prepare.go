@@ -399,7 +399,6 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		ID:           fmt.Sprintf("freshayes-pr-%d-%s", pr.Number, state.HeadSHA[:12]),
 		Repository:   repo,
 		Subject:      fmt.Sprintf("pull request #%d", pr.Number),
-		Title:        pr.Title,
 		Instructions: defaultReviewInstructions(pr.Number),
 		Metadata: map[string]string{
 			"input_mode": "pr",
@@ -427,27 +426,24 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.action", errors.New("Claude action planner is not configured"))
 		}
 		plan, planErr := r.opts.ActionPlanner(ActionPlanInput{
-			PRNumber:         strconv.Itoa(pr.Number),
-			AutoFix:          state.AutoFix,
-			ReviewMode:       state.Scope.Mode,
-			LastReviewedSHA:  state.Scope.LastReviewedSHA,
-			ReviewHead:       state.HeadSHA,
-			ReviewBase:       state.Scope.BaseSHA,
-			Model:            state.Model,
-			Effort:           state.Effort,
-			GitHubRepository: repo,
-			GitHubWorkspace:  workspaceDir,
-			Home:             r.opts.Home,
+			ProjectInstructions: cfg.ProjectInstructions,
+			PRNumber:            strconv.Itoa(pr.Number),
+			AutoFix:             state.AutoFix,
+			ReviewMode:          state.Scope.Mode,
+			LastReviewedSHA:     state.Scope.LastReviewedSHA,
+			ReviewHead:          state.HeadSHA,
+			ReviewBase:          state.Scope.BaseSHA,
+			Model:               state.Model,
+			Effort:              state.Effort,
+			GitHubRepository:    repo,
+			GitHubWorkspace:     workspaceDir,
+			Home:                r.opts.Home,
 		})
 		if planErr != nil {
 			if restoreHooksOnError {
 				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
 			}
 			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.action", planErr)
-		}
-		// The action runs outside the normal engine prompt composer.
-		if cfg.ProjectInstructions != "" {
-			plan.Prompt += "\n\n## Trusted Project Instructions\n\n" + cfg.ProjectInstructions
 		}
 		prepareResult.ClaudePrompt = plan.Prompt
 		prepareResult.ClaudeArgs = plan.Args

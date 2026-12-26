@@ -69,17 +69,18 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 	if string(scope.Mode) != state.Scope.Mode || scope.BaseSHA != state.Scope.BaseSHA || scope.HeadSHA != state.Scope.HeadSHA || scope.Skip != state.Scope.Skip {
 		return nil, nil, review.WrapError(review.ClassUnavailable, "ci.scope", errors.New("review scope no longer matches prepared phase state"))
 	}
-	source := &ciScopeSource{scope: scope, workspace: snapshot.Dir()}
+	source := &ciScopeSource{scope: scope, title: state.Title, workspace: snapshot.Dir()}
 	ok = true
 	return snapshot, source, nil
 }
 
 type ciScopeSource struct {
+	title     string
 	scope     gitinput.ScopeResult
 	workspace string
 }
 
-func (s *ciScopeSource) Collect(ctx context.Context, req review.ReviewRequest) (review.ReviewContext, error) {
+func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (review.ReviewContext, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return review.ReviewContext{}, wrapContext("ci.source", err)
@@ -103,8 +104,9 @@ func (s *ciScopeSource) Collect(ctx context.Context, req review.ReviewRequest) (
 	if s.scope.Changes.Diff != "" {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: s.scope.Changes.Diff})
 	}
-	if strings.TrimSpace(req.Title) != "" {
-		collected.Text = append(collected.Text, review.LabeledText{Label: "pr:title", Text: req.Title})
+	// Keep the title in context for backends that receive only text blocks.
+	if strings.TrimSpace(s.title) != "" {
+		collected.Text = append(collected.Text, review.LabeledText{Label: "pr:title", Text: s.title})
 	}
 	if err := collected.Validate(); err != nil {
 		return review.ReviewContext{}, err

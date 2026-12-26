@@ -214,8 +214,8 @@ func (s Skill) Validate() error {
 	if !repoNameRE.MatchString(s.Repo) {
 		return fmt.Errorf("skill %q has an invalid repo", s.Name)
 	}
-	if !commitSHA.MatchString(s.Commit) {
-		return fmt.Errorf("skill %q must pin a full 40-character commit SHA", s.Name)
+	if !review.ValidPinnedCommit(s.Commit) {
+		return fmt.Errorf("skill %q must pin a full 40- or 64-character lowercase commit SHA", s.Name)
 	}
 	if err := validateRelativeAssetPath(s.Path); err != nil {
 		return fmt.Errorf("skill %q path: %w", s.Name, err)
@@ -237,7 +237,6 @@ var (
 	profileKeyRE        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	skillNameRE         = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 	repoNameRE          = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	commitSHA           = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	allowedMediaTypes   = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true}
 	allowedAssociations = map[string]bool{"OWNER": true, "MEMBER": true, "COLLABORATOR": true}
 	sensitiveHeaders    = map[string]bool{

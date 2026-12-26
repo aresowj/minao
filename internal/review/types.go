@@ -473,6 +473,11 @@ func invalid(op, format string, args ...any) error {
 	}
 }
 
+// ValidPinnedCommit requires a full lowercase SHA-1 or SHA-256 object ID.
+func ValidPinnedCommit(value string) bool {
+	return validCommitSHA(value) && strings.ToLower(value) == value
+}
+
 func validCommitSHA(value string) bool {
 	if len(value) != 40 && len(value) != 64 {
 		return false

@@ -41,17 +41,18 @@ type FixAuthorization struct {
 // ActionPlanInput is the secret-free input for building Claude composite
 // action prompt and argument outputs.
 type ActionPlanInput struct {
-	PRNumber         string
-	AutoFix          bool
-	ReviewMode       string
-	LastReviewedSHA  string
-	ReviewHead       string
-	ReviewBase       string
-	Model            string
-	Effort           string
-	GitHubRepository string
-	GitHubWorkspace  string
-	Home             string
+	ProjectInstructions string
+	PRNumber            string
+	AutoFix             bool
+	ReviewMode          string
+	LastReviewedSHA     string
+	ReviewHead          string
+	ReviewBase          string
+	Model               string
+	Effort              string
+	GitHubRepository    string
+	GitHubWorkspace     string
+	Home                string
 }
 
 // ActionPlan is the prompt/args contract consumed by the bundled Claude

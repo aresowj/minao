@@ -43,7 +43,6 @@ const (
 var (
 	skillNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 	skillRepoRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-	skillSHA    = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // Skill is one approved, commit-pinned piece of skill metadata. No contents
@@ -73,8 +72,8 @@ func (s Skill) Validate() error {
 	if !skillRepoRE.MatchString(s.Repo) || len(s.Repo) > 256 {
 		return fmt.Errorf("skill %q has an invalid repo", s.Name)
 	}
-	if !skillSHA.MatchString(s.Commit) {
-		return fmt.Errorf("skill %q must pin a full 40-char commit SHA", s.Name)
+	if !review.ValidPinnedCommit(s.Commit) {
+		return fmt.Errorf("skill %q must pin a full 40- or 64-character lowercase commit SHA", s.Name)
 	}
 	if err := validateSkillRelativePath(s.Path); err != nil {
 		return fmt.Errorf("skill %q path: %w", s.Name, err)
