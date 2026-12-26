@@ -68,11 +68,11 @@ jobs:
             echo "ERROR: release tag must point to a commit on main (status=$status behind=$behind)." >&2
             exit 1
           fi
-          permission="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq '.permission')"
-          case "$permission" in
+          role="$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq '.role_name')"
+          case "$role" in
             admin|maintain) ;;
             *)
-              echo "ERROR: actor '$ACTOR' lacks release authorization (permission=$permission)." >&2
+              echo "ERROR: actor '$ACTOR' lacks release authorization (role=$role)." >&2
               exit 1
               ;;
           esac
@@ -110,6 +110,7 @@ jobs:
         shell: bash
         env:
           GORELEASER_VERSION: v2.20.7
+          GOTOOLCHAIN: auto
         run: |
           set -euo pipefail
           go install "github.com/goreleaser/goreleaser/v2@${GORELEASER_VERSION}"
