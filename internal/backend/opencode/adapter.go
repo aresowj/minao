@@ -1017,6 +1017,12 @@ func (b *Backend) ensureBinary(ctx context.Context, env *runtime.Environment, al
 		})
 		if err != nil {
 			cleanupOnFailure()
+			if result.TimedOut || errors.Is(err, context.DeadlineExceeded) || review.ErrorClassOf(err) == review.ClassTimeout {
+				return "", review.WrapError(review.ClassTimeout, op, fmt.Errorf("%w: %w", ErrFailover, err))
+			}
+			if result.Canceled || errors.Is(err, context.Canceled) || review.ErrorClassOf(err) == review.ClassCanceled {
+				return "", review.WrapError(review.ClassCanceled, op, err)
+			}
 			detail := sanitizeDiagnostic(env.Redactor(), result.Stderr, 20, 2048)
 			if detail != "" {
 				return "", review.WrapError(review.ClassUnavailable, op, fmt.Errorf("%w: install %s failed: %s", ErrInstall, spec, detail))

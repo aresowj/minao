@@ -217,6 +217,10 @@ func runFakeNPM() int {
 		fmt.Fprintln(os.Stderr, "npm install failed for test")
 		return 1
 	}
+	if os.Getenv("FAKE_NPM_BEHAVIOR") == "sleep" {
+		time.Sleep(30 * time.Second)
+		return 0
+	}
 	prefix := os.Getenv("npm_config_prefix")
 	if prefix == "" {
 		fmt.Fprintln(os.Stderr, "npm_config_prefix is required")
@@ -1010,6 +1014,89 @@ func TestFreshInstallFailureCleansPrefixAndReportsInstallError(t *testing.T) {
 	}
 	if runs := capturesByKind(captures, "run"); len(runs) != 0 {
 		t.Fatalf("opencode ran despite install failure: %#v", runs)
+	}
+}
+
+func TestFreshInstallTimeoutAndCancellationAreClassifiedAndCleaned(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		timeout    bool
+		wantClass  review.ErrorClass
+		wantCtxErr error
+		failover   bool
+	}{
+		{name: "timeout", timeout: true, wantClass: review.ClassTimeout, wantCtxErr: context.DeadlineExceeded, failover: true},
+		{name: "cancel", timeout: false, wantClass: review.ClassCanceled, wantCtxErr: context.Canceled, failover: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capturePath := filepath.Join(t.TempDir(), "captures.jsonl")
+			fakeBin := filepath.Join(t.TempDir(), "fake-bin")
+			npmPath := stageTestExecutable(t, fakeBin, "npm")
+			backend, err := New(Config{
+				Fresh:       true,
+				Source:      testSource(),
+				Credentials: helperCredentials(capturePath, "FAKE_NPM_BEHAVIOR", "sleep"),
+				TempParent:  t.TempDir(),
+				NpmBinary:   npmPath,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			var (
+				ctx  context.Context
+				done chan error
+			)
+			if tc.timeout {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(context.Background(), 150*time.Millisecond)
+				defer cancel()
+				_, err = backend.Execute(ctx, testRequest(""), nil)
+			} else {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(context.Background())
+				defer cancel()
+				done = make(chan error, 1)
+				go func() {
+					_, executeErr := backend.Execute(ctx, testRequest(""), nil)
+					done <- executeErr
+				}()
+				deadline := time.Now().Add(3 * time.Second)
+				for len(capturesByKind(readCaptures(t, capturePath), "npm")) == 0 && time.Now().Before(deadline) {
+					time.Sleep(10 * time.Millisecond)
+				}
+				cancel()
+				select {
+				case err = <-done:
+				case <-time.After(5 * time.Second):
+					t.Fatal("Execute did not return after cancellation")
+				}
+			}
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if review.ErrorClassOf(err) != tc.wantClass {
+				t.Fatalf("class = %q, want %q (err=%v)", review.ErrorClassOf(err), tc.wantClass, err)
+			}
+			if !errors.Is(err, tc.wantCtxErr) {
+				t.Fatalf("error does not wrap %v: %v", tc.wantCtxErr, err)
+			}
+			if FailoverEligible(err) != tc.failover {
+				t.Fatalf("FailoverEligible = %v, want %v", FailoverEligible(err), tc.failover)
+			}
+			captures := readCaptures(t, capturePath)
+			npmRuns := capturesByKind(captures, "npm")
+			if len(npmRuns) != 1 {
+				t.Fatalf("npm runs = %d", len(npmRuns))
+			}
+			if prefix := npmRuns[0].Env["npm_config_prefix"]; prefix != "" {
+				if _, err := os.Stat(prefix); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("failed per-run prefix must be removed: %v", err)
+				}
+			}
+			if runs := capturesByKind(captures, "run"); len(runs) != 0 {
+				t.Fatalf("opencode ran despite install failure: %#v", runs)
+			}
+		})
 	}
 }
 
