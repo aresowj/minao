@@ -92,6 +92,15 @@ func TestClaudeFakeProcess(t *testing.T) {
 	case "bad-json":
 		_, _ = os.Stdout.WriteString("{not json\n")
 		os.Exit(0)
+	case "profile-auth":
+		home := os.Getenv("HOME")
+		config, configErr := os.ReadFile(filepath.Join(home, ".claude.json"))
+		creds, credsErr := os.ReadFile(filepath.Join(home, ".claude", ".credentials.json"))
+		if configErr != nil || credsErr != nil || !strings.Contains(string(config), "oauthAccount") || !strings.Contains(string(creds), "claudeAiOauth") {
+			os.Exit(91)
+		}
+		writeJSON(ResultRecord{Type: "result", Subtype: "success", IsError: false, Result: "Profile auth staged.\nReview verdict: COMMENT"})
+		os.Exit(0)
 	case "sleep":
 		time.Sleep(10 * time.Second)
 		os.Exit(0)
@@ -566,6 +575,162 @@ func TestPrepareNegativeCapabilityChecks(t *testing.T) {
 		}
 	})
 	_ = req
+}
+
+func TestDoctorAndPrepareShareBinaryResolution(t *testing.T) {
+	model := review.Model{ID: "opus", Effort: "high"}
+	writeTool := func(t *testing.T, dir string) string {
+		t.Helper()
+		path := filepath.Join(dir, "claude")
+		if runtime.GOOS == "windows" {
+			path += ".exe"
+		}
+		if err := os.WriteFile(path, []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	for _, tc := range []struct {
+		name string
+		opts func(toolDir string) Options
+	}{
+		{
+			name: "ToolDirs",
+			opts: func(toolDir string) Options {
+				return Options{ToolDirs: []string{toolDir}}
+			},
+		},
+		{
+			name: "PathEnv",
+			opts: func(toolDir string) Options {
+				return Options{PathEnv: toolDir}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			toolDir := t.TempDir()
+			wantBinary := writeTool(t, toolDir)
+			opts := tc.opts(toolDir)
+			opts.Binary = "claude"
+			opts.Home = t.TempDir()
+			opts.TempParent = t.TempDir()
+			opts.SourceEnv = []string{}
+			opts.Credentials = map[string]string{"ANTHROPIC_API_KEY": "sk-ant-test"}
+			adapter, err := New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := adapter.Doctor(context.Background(), model); err != nil {
+				t.Fatalf("Doctor: %v", err)
+			}
+			prepared, err := adapter.Prepare(context.Background(), baseRequest())
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			defer prepared.Close()
+			if prepared.Binary != wantBinary {
+				t.Fatalf("prepared binary = %q, want %q", prepared.Binary, wantBinary)
+			}
+		})
+	}
+}
+
+func TestPrepareProfileAuthStagesUnderChildHome(t *testing.T) {
+	parent := t.TempDir()
+	realHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(realHome, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	configSecret := "sk-ant-profile-config-secret"
+	credSecret := "sk-ant-profile-creds-secret"
+	if err := os.WriteFile(filepath.Join(realHome, ".claude.json"), []byte(`{"oauthAccount":{"accessToken":"`+configSecret+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realHome, ".claude", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"`+credSecret+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := New(Options{
+		Binary:           dummyExecutable(t),
+		Home:             realHome,
+		TempParent:       parent,
+		SourceEnv:        []string{},
+		AllowProfileAuth: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := adapter.Prepare(context.Background(), baseRequest())
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	defer prepared.Close()
+	childHome := prepared.Env.Home()
+	if childHome == "" || childHome == realHome {
+		t.Fatalf("child HOME = %q, want private home", childHome)
+	}
+	for _, candidate := range []struct {
+		rel  string
+		want string
+	}{
+		{".claude.json", "oauthAccount"},
+		{filepath.Join(".claude", ".credentials.json"), "claudeAiOauth"},
+	} {
+		data, err := os.ReadFile(filepath.Join(childHome, candidate.rel))
+		if err != nil {
+			t.Fatalf("read staged %s under child HOME: %v", candidate.rel, err)
+		}
+		if !strings.Contains(string(data), candidate.want) {
+			t.Errorf("staged %s = %q, want %q", candidate.rel, data, candidate.want)
+		}
+		if _, err := os.Stat(filepath.Join(prepared.Env.RootPath(), candidate.rel)); err == nil {
+			t.Errorf("auth file %s was staged at private root instead of child HOME", candidate.rel)
+		}
+	}
+	redacted := prepared.Redactor().Redact(configSecret + " " + credSecret)
+	if strings.Contains(redacted, configSecret) || strings.Contains(redacted, credSecret) {
+		t.Fatalf("profile secrets were not registered with the redactor: %q", redacted)
+	}
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	assertDirEmpty(t, parent)
+}
+
+func TestExecuteProfileAuthStagesUnderChildHome(t *testing.T) {
+	binary := fakeClaudeBinary(t)
+	parent := t.TempDir()
+	realHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(realHome, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realHome, ".claude.json"), []byte(`{"oauthAccount":{"accessToken":"sk-ant-profile-config-secret"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realHome, ".claude", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"sk-ant-profile-creds-secret"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	adapter, err := New(Options{
+		Binary:           binary,
+		Home:             realHome,
+		TempParent:       parent,
+		SourceEnv:        []string{},
+		AllowProfileAuth: true,
+		ExtraEnv: map[string]string{
+			"FRESHAYES_CLAUDE_FAKE": "1",
+			"FRESHAYES_CLAUDE_MODE": "profile-auth",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := adapter.Execute(context.Background(), baseRequest(), nil)
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictComment {
+		t.Fatalf("profile auth result = %+v", result)
+	}
+	assertDirEmpty(t, parent)
 }
 
 func hasAnyPrefix(values []string, prefix string) bool {

@@ -210,42 +210,56 @@ func ClassifyFailure(rec ResultRecord) (FailureKind, bool) {
 	return FailureExecution, false
 }
 
+var orderedListPrefixRe = regexp.MustCompile(`^\d+[.)]\s+`)
+
 // ParseVerdict extracts the single standalone Review verdict from review
-// markdown. It accepts the same decorated lines as the legacy review-event
-// parser. Missing, invalid, or conflicting verdicts return COMMENT and false.
+// markdown. Markdown quote, list, and formatting decorators around the whole
+// line are stripped, but the entire cleaned line must be a verdict line so
+// prose that mentions "Review verdict:" never approves. Missing, invalid, or
+// conflicting verdicts return COMMENT and false.
 func ParseVerdict(markdown string) (review.Verdict, bool) {
 	normalized := strings.ReplaceAll(markdown, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 	var found []review.Verdict
 	for _, line := range strings.Split(normalized, "\n") {
-		cleaned := strings.TrimSpace(line)
-		cleaned = strings.TrimLeft(cleaned, " \t>+-*_~`")
-		idx := strings.Index(cleaned, "Review verdict:")
-		if idx < 0 {
-			continue
-		}
-		rest := strings.TrimSpace(cleaned[idx+len("Review verdict:"):])
-		rest = strings.TrimLeft(rest, " \t*_~`")
-		end := 0
-		for end < len(rest) {
-			c := rest[end]
-			if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' {
-				end++
-				continue
-			}
-			break
-		}
-		switch rest[:end] {
-		case "APPROVE":
-			found = append(found, review.VerdictPass)
-		case "COMMENT":
-			found = append(found, review.VerdictComment)
-		case "REQUEST_CHANGES":
-			found = append(found, review.VerdictChangesRequested)
+		verdict, ok := parseVerdictLine(line)
+		if ok {
+			found = append(found, verdict)
 		}
 	}
 	if len(found) == 1 {
 		return found[0], true
 	}
 	return review.VerdictComment, false
+}
+
+func parseVerdictLine(line string) (review.Verdict, bool) {
+	cleaned := strings.TrimSpace(line)
+	for {
+		next := strings.TrimSpace(strings.TrimLeft(cleaned, " \t>+-*_~`#"))
+		if orderedListPrefixRe.MatchString(next) {
+			next = strings.TrimSpace(orderedListPrefixRe.ReplaceAllString(next, ""))
+		}
+		if next == cleaned {
+			break
+		}
+		cleaned = next
+	}
+	cleaned = strings.TrimRight(cleaned, " \t>+-*_~`#.")
+	const prefix = "Review verdict:"
+	if !strings.HasPrefix(cleaned, prefix) {
+		return "", false
+	}
+	value := strings.TrimSpace(strings.TrimPrefix(cleaned, prefix))
+	value = strings.Trim(value, " \t*_~`")
+	switch value {
+	case "APPROVE":
+		return review.VerdictPass, true
+	case "COMMENT":
+		return review.VerdictComment, true
+	case "REQUEST_CHANGES":
+		return review.VerdictChangesRequested, true
+	default:
+		return "", false
+	}
 }

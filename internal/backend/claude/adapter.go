@@ -291,6 +291,25 @@ func (a *Adapter) pathEnv() string {
 	return ""
 }
 
+// binarySearchPath combines explicit ToolDirs with the configured PATH so
+// Doctor and Prepare resolve the same Claude executable.
+func (a *Adapter) binarySearchPath() string {
+	var dirs []string
+	if a != nil {
+		for _, dir := range a.opts.ToolDirs {
+			if strings.TrimSpace(dir) != "" {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	dirs = append(dirs, runtime.SplitPathList(a.pathEnv())...)
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
+func (a *Adapter) resolveBinary() (string, error) {
+	return runtime.ResolveBinary(a.realHome(), a.binarySearchPath(), a.binaryName())
+}
+
 func lookupEnv(env []string, key string) (string, bool) {
 	for i := len(env) - 1; i >= 0; i-- {
 		k, v, ok := strings.Cut(env[i], "=")
@@ -352,7 +371,7 @@ func (a *Adapter) Doctor(ctx context.Context, model review.Model) error {
 	if err := a.Capabilities().Validate(); err != nil {
 		return err
 	}
-	if _, err := runtime.ResolveBinary(a.realHome(), a.pathEnv(), a.binaryName()); err != nil {
+	if _, err := a.resolveBinary(); err != nil {
 		return review.WrapError(review.ClassUnavailable, op, fmt.Errorf("claude binary %q not found: %w", a.binaryName(), err))
 	}
 	if !a.hasAuth() {
@@ -522,8 +541,7 @@ func (a *Adapter) Prepare(ctx context.Context, request review.ExecutionRequest) 
 		}
 	}
 
-	pathValue, _ := env.Lookup("PATH")
-	binaryPath, err := runtime.ResolveBinary(a.realHome(), pathValue, a.binaryName())
+	binaryPath, err := a.resolveBinary()
 	if err != nil {
 		return cleanup(review.WrapError(review.ClassUnavailable, op, fmt.Errorf("claude binary %q not found: %w", a.binaryName(), err)))
 	}
@@ -732,8 +750,8 @@ func seedProfileAuth(env *runtime.Environment, home string) error {
 		source string
 		target string
 	}{
-		{filepath.Join(home, ".claude.json"), ".claude.json"},
-		{filepath.Join(home, ".claude", ".credentials.json"), filepath.Join(".claude", ".credentials.json")},
+		{filepath.Join(home, ".claude.json"), filepath.Join("home", ".claude.json")},
+		{filepath.Join(home, ".claude", ".credentials.json"), filepath.Join("home", ".claude", ".credentials.json")},
 	}
 	for _, candidate := range candidates {
 		info, err := os.Stat(candidate.source)

@@ -374,11 +374,11 @@ func TestSplitShellWordsRoundTripsQuotedRules(t *testing.T) {
 }
 
 func TestClaudeActionBridgePinsRemoteActionAndContract(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "actions", "claude", "action.yml"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "actions", "claude", "action.yml"))
 	if err != nil {
 		t.Fatalf("read action.yml: %v", err)
 	}
-	yml := string(data)
+	yml := strings.ReplaceAll(string(data), "\r\n", "\n")
 	pinned := regexp.MustCompile(`(?m)^\s+uses: anthropics/claude-code-action@[0-9a-f]{40} # v[0-9.]+$`)
 	if got := len(pinned.FindAllString(yml, -1)); got != 2 {
 		t.Fatalf("expected two SHA-pinned Claude action steps, found %d", got)

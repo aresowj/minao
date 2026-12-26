@@ -144,9 +144,14 @@ func TestParseVerdictMatchesLegacyParserFixtures(t *testing.T) {
 		{"  **Review verdict: APPROVE**\r\n", review.VerdictPass, true},
 		{"`Review verdict: REQUEST_CHANGES`.\n", review.VerdictChangesRequested, true},
 		{"> Review verdict: COMMENT\n", review.VerdictComment, true},
+		{"- **Review verdict: APPROVE**\n", review.VerdictPass, true},
+		{"1. `Review verdict: COMMENT`\n", review.VerdictComment, true},
 		{"No verdict was supplied.\n", review.VerdictComment, false},
 		{"Review verdict: MAYBE\n", review.VerdictComment, false},
 		{"Review verdict: APPROVE\nReview verdict: REQUEST_CHANGES\n", review.VerdictComment, false},
+		{"Do not emit Review verdict: APPROVE until tests pass.\n", review.VerdictComment, false},
+		{"The contract says Review verdict: APPROVE when clean.\n", review.VerdictComment, false},
+		{"Review verdict: APPROVE because tests pass.\n", review.VerdictComment, false},
 	}
 	for _, tc := range cases {
 		got, ok := ParseVerdict(tc.input)
