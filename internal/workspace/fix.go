@@ -549,8 +549,12 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	if err != nil || hooksPath != hooks.HooksPath() {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("git hook isolation was modified; refusing to push"))
 	}
+	authCmd := s.cmd
+	if s.pushToken != "" {
+		authCmd.env = gitAuthEnvironment(authCmd.env, s.pushToken)
+	}
 	headRef := "refs/remotes/origin/" + grant.HeadRef
-	fetchResult, err := s.cmd.git(ctx, s.dir, "fetch", "--no-tags", "origin", "+refs/heads/"+grant.HeadRef+":"+headRef)
+	fetchResult, err := authCmd.git(ctx, s.dir, "fetch", "--no-tags", "origin", "+refs/heads/"+grant.HeadRef+":"+headRef)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return ctxErr
@@ -572,7 +576,7 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	if target == baseTarget {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("refusing to push to the base branch"))
 	}
-	pushResult, err := s.cmd.git(ctx, s.dir, "push", "origin", target+":"+target)
+	pushResult, err := authCmd.git(ctx, s.dir, "push", "origin", target+":"+target)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return ctxErr

@@ -290,6 +290,7 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		HeadOID:             pr.HeadSHA,
 		BaseOID:             pr.BaseSHA,
 		OriginURL:           safeOriginURL(originURL),
+		PushToken:           strings.TrimSpace(a.firstEnv("MINAO_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")),
 		TempParent:          a.opts.TempParent,
 		ScrubOpenCodeConfig: true,
 	})

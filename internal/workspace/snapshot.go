@@ -32,6 +32,10 @@ type SnapshotOptions struct {
 	TempParent string
 	// OriginURL optionally replaces the clone's origin remote URL.
 	OriginURL string
+	// PushToken optionally authenticates the guarded fetch/push path via a
+	// transient git config environment variable. It is never written into the
+	// snapshot or workspace git config.
+	PushToken string
 	// ScrubOpenCodeConfig removes target-authored OpenCode project config while
 	// keeping git status clean.
 	ScrubOpenCodeConfig bool
@@ -47,20 +51,21 @@ type SnapshotOptions struct {
 // Snapshot is a private, read-only-by-default Git checkout at an immutable
 // commit. Close restores git hooks and removes the private root.
 type Snapshot struct {
-	mu       sync.Mutex
-	root     *runtime.TempRoot
-	dir      string
-	env      []string
-	cmd      commandSpec
-	headOID  string
-	baseOID  string
-	headRef  string
-	baseRef  string
-	hooks    *HookIsolation
-	closed   bool
-	manager  *Manager
-	fixState fixState
-	last     ChangeSet
+	mu        sync.Mutex
+	root      *runtime.TempRoot
+	dir       string
+	env       []string
+	cmd       commandSpec
+	headOID   string
+	baseOID   string
+	headRef   string
+	baseRef   string
+	hooks     *HookIsolation
+	pushToken string
+	closed    bool
+	manager   *Manager
+	fixState  fixState
+	last      ChangeSet
 }
 
 type fixState struct {
@@ -167,13 +172,14 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		return nil, err
 	}
 	snapshot := &Snapshot{
-		root:    root,
-		dir:     workDir,
-		env:     env,
-		cmd:     cmd,
-		headOID: opts.HeadOID,
-		baseOID: opts.BaseOID,
-		hooks:   hooks,
+		root:      root,
+		dir:       workDir,
+		env:       env,
+		cmd:       cmd,
+		headOID:   opts.HeadOID,
+		baseOID:   opts.BaseOID,
+		hooks:     hooks,
+		pushToken: strings.TrimSpace(opts.PushToken),
 	}
 	if opts.ScrubOpenCodeConfig {
 		if err := snapshot.ScrubOpenCodeProjectConfig(ctx); err != nil {

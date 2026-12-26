@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -63,6 +64,31 @@ func (c commandSpec) gitOutput(ctx context.Context, dir string, args ...string) 
 		return "", err
 	}
 	return strings.TrimSpace(string(result.Stdout)), nil
+}
+
+// gitAuthEnvironment returns a copy of env with a transient GitHub HTTP
+// extraheader for the guarded fetch/push path. The token is never persisted in
+// repository or global git config, so the untrusted review checkout cannot read
+// it from .git/config.
+func gitAuthEnvironment(env []string, token string) []string {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return append([]string(nil), env...)
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	filtered := make([]string, 0, len(env)+3)
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && (key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_KEY_0" || key == "GIT_CONFIG_VALUE_0") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return append(filtered,
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+auth,
+	)
 }
 
 func wrapContextError(op string, ctx context.Context) error {
