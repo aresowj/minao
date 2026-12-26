@@ -181,14 +181,16 @@ workflow.
 | Variable `MINAO_SHA256_AMD64` | Independently verified 64-digit hex digest of the Linux amd64 archive for X64 runners |
 | Variable `MINAO_SHA256_ARM64` | Corresponding Linux arm64 digest for ARM64 runners |
 
-Only runner architectures in use need a digest. Each job downloads its archive,
-checks the configured pin before extraction, and checks the binary version.
-The release credential is scoped to installation. The workflow skips pull
-request events from forks and those triggered by Dependabot, as well as
-unauthorized or non-`/review` issue comments, before requesting the token.
-Closed pull requests still join the PR concurrency group to cancel an in-flight
-review, without installing the bundle or requesting the token. Operators can
-still dispatch a review manually.
+Only runner architectures in use need a digest. Jobs that run the install step
+download the archive, check the configured pin before extraction, and check the
+binary version; the closed-event gate path skips the install. The release
+credential is scoped to installation. The workflow skips pull request events
+from forks and those triggered by Dependabot, as well as unauthorized,
+bot-authored, or non-`/review` issue comments, before requesting the token. A
+trusted `/review` comment on a fork PR still downloads the bundle, then Minao's
+prepare phase skips the fork secret-free. Closed pull requests run a
+lightweight cancellation job in the PR concurrency group without installing the
+bundle or requesting the token. Operators can still dispatch a review manually.
 The review job reads consumer policy from the default branch
 and uses the Claude action from the verified archive. Update the version and
 pins together when upgrading or rolling back. Source builds report `dev`.
