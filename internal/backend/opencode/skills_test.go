@@ -287,6 +287,42 @@ func TestInstallPinnedSkillsRejectsUnsafeArchives(t *testing.T) {
 	}
 }
 
+func TestInstallPinnedSkillsSkipsUnsupportedEntriesOutsideSkillPath(t *testing.T) {
+	commit := strings.Repeat("f", 40)
+	archive := rawSkillTarball(t, func(tw *tar.Writer) {
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-src/.opencode/skills", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../skills/"})
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-src/CLAUDE.md", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "AGENTS.md"})
+		body := "---\nname: demo\ndescription: Demo\n---\n# Demo Skill\n"
+		_ = tw.WriteHeader(&tar.Header{Name: "repo-src/skills/demo/SKILL.md", Mode: 0o644, Size: int64(len(body)), Typeflag: tar.TypeReg})
+		_, _ = tw.Write([]byte(body))
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(archive)
+	}))
+	defer server.Close()
+	parent := t.TempDir()
+	workspace := filepath.Join(parent, "workspace")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := InstallPinnedSkills(context.Background(), SkillInstallOptions{
+		Worktree:   workspace,
+		CacheDir:   filepath.Join(parent, "cache"),
+		BaseURL:    server.URL,
+		TempParent: parent,
+	}, SkillManifest{Version: 1, Skills: []Skill{{Name: "demo", Repo: "example/skills", Commit: commit, Path: "skills/demo", Entrypoint: "SKILL.md"}}})
+	if err != nil {
+		t.Fatalf("InstallPinnedSkills: %v", err)
+	}
+	if len(result.Installed) != 1 || len(result.Skipped) != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+	skillDir := filepath.Join(workspace, ".opencode", "skills", "demo")
+	if _, err := os.Stat(filepath.Join(skillDir, "SKILL.md")); err != nil {
+		t.Fatalf("skill entrypoint missing: %v", err)
+	}
+}
+
 func TestInstallPinnedSkillsEntrypointAndTrackedRemoval(t *testing.T) {
 	commit := strings.Repeat("e", 40)
 	archive := skillTarball(t, map[string]string{
