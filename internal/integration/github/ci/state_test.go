@@ -18,6 +18,7 @@ const stateTestBase = "1111111111111111111111111111111111111111"
 
 func sampleState(t *testing.T, stateDir string) PhaseState {
 	t.Helper()
+	root := t.TempDir()
 	return PhaseState{
 		Version:        StateVersion,
 		Phase:          PhasePrepared,
@@ -51,9 +52,9 @@ func sampleState(t *testing.T, stateDir string) PhaseState {
 			Title:        "Synthetic PR",
 			Instructions: "Review pull request #42.",
 		},
-		TrustedRoot: "/tmp/trusted",
-		PolicyRoot:  "/tmp/policy",
-		Workspace:   "/tmp/workspace",
+		TrustedRoot: filepath.Join(root, "trusted"),
+		PolicyRoot:  filepath.Join(root, "policy"),
+		Workspace:   filepath.Join(root, "workspace"),
 	}
 }
 
