@@ -48,8 +48,9 @@ Review flags:
 - `--model <id>`: explicit model (no fallback).
 - `--effort <value>`: model effort override.
 - `--format json|markdown`: output format (default `markdown`).
-- `--dry-run`: render a content-free preview and stop before any model call or
-  publication. Cannot be combined with `--publish`.
+- `--dry-run`: render a content-free preview and stop before any model call,
+  authentication requirement, target setup, or publication. Cannot be combined
+  with `--publish` or `--fix`.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
 - `--publish`: explicitly publish a PR review and separate status comment.

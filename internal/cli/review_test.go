@@ -216,6 +216,7 @@ func TestReviewInvalidCombinationsRejectedBeforeIO(t *testing.T) {
 		{"review", inputPath, "--changes"},
 		{"review", "--publish"},
 		{"review", "--pr", "42", "--publish", "--reviewer", "@alice", "--dry-run"},
+		{"review", "--pr", "42", "--fix", "--dry-run"},
 		{"review", "--pr", "42", "--reviewer", "@alice"},
 		{"review", "--pr", "0"},
 		{"review", "--fix", inputPath},
@@ -629,5 +630,102 @@ func TestReviewPRGuardedFixUsesSnapshotAndCleansUp(t *testing.T) {
 	}
 	if _, err := os.Stat(request.Context.Workspace); !os.IsNotExist(err) {
 		t.Fatalf("guarded fix workspace was not cleaned up: %v", err)
+	}
+}
+
+func TestReviewHTTPBackendUsesEffectiveModel(t *testing.T) {
+	t.Setenv("LOCAL_HTTP_KEY", "test-key")
+	cases := []struct {
+		name       string
+		configJSON string
+		env        []string
+	}{
+		{
+			name:       "config-selected model",
+			configJSON: `{"version":1,"provider":"local-http","model":"local-http/override-model"}`,
+		},
+		{
+			name:       "env-selected model",
+			configJSON: `{}`,
+			env:        []string{"FRESHAYES_MODEL=local-http/override-model"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			requests := 0
+			requestedModel := ""
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var payload struct {
+					Model string `json:"model"`
+				}
+				_ = json.Unmarshal(body, &payload)
+				mu.Lock()
+				requests++
+				requestedModel = payload.Model
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n"},"finish_reason":"stop"}]}`)
+			}))
+			defer server.Close()
+
+			configDir := filepath.Join(t.TempDir(), "config")
+			writeCLIFile(t, filepath.Join(configDir, "providers.json"), `{"version":2,"providers":{"local-http":{"harness":"http","model":"local-http/default-model","baseURL":"`+server.URL+`/v1","authEnvVars":["LOCAL_HTTP_KEY"],"candidateEnvVars":["LOCAL_HTTP_KEY"]}}}`)
+			writeCLIFile(t, filepath.Join(configDir, "config.json"), tc.configJSON)
+
+			env := append([]string{"FRESHAYES_CONFIG_DIR=" + configDir}, tc.env...)
+			opts := isolatedOptions(t, env...)
+			opts.Discovery = newTestDiscovery(t, "LOCAL_HTTP_KEY")
+			inputPath := filepath.Join(opts.WorkDir, "sample.go")
+			writeCLIFile(t, inputPath, "package sample\n")
+
+			code, stdout, stderr := runCLIWithOptions(t, opts, "review", inputPath, "--format", "json")
+			if code != ExitSuccess {
+				t.Fatalf("review = %d stderr=%q stdout=%q", code, stderr, stdout)
+			}
+			if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+				t.Fatalf("result = %+v", result)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if requests != 1 || requestedModel != "local-http/override-model" {
+				t.Fatalf("requests=%d model=%q, want 1 request for override model", requests, requestedModel)
+			}
+		})
+	}
+}
+
+func TestReviewFixRejectsNonFixCapableExplicitBackendBeforeSetup(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	}))
+	defer server.Close()
+
+	for _, backendID := range []string{"codex", "http"} {
+		t.Run(backendID, func(t *testing.T) {
+			opts := isolatedOptions(t, "FRESHAYES_GITHUB_API_URL="+server.URL, "GITHUB_REPOSITORY=example/review")
+			opts.Discovery = allAuthDiscovery(t)
+			code, stdout, stderr := runCLIWithOptions(t, opts,
+				"review", "--pr", "42", "--fix", "--backend", backendID,
+				"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+			if code != ExitUnavailable {
+				t.Fatalf("review --fix --backend %s = %d stderr=%q stdout=%q", backendID, code, stderr, stdout)
+			}
+			if !strings.Contains(stderr, "does not support auto-fix") {
+				t.Fatalf("stderr = %q, want unsupported backend diagnostic", stderr)
+			}
+		})
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 0 {
+		t.Fatalf("unsupported --backend triggered %d GitHub requests", requests)
 	}
 }

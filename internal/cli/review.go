@@ -62,6 +62,10 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
+	if err := validateExplicitFixBackend(opts); err != nil {
+		app.fail(err)
+		return exitForError(err)
+	}
 	bs, err := app.backendSettings()
 	if err != nil {
 		app.fail(err)
@@ -95,11 +99,16 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		return ExitSuccess
 	}
 	observer := &progressObserver{w: app.Stderr(), redactor: rt.NewRedactor()}
+	selection := backendSelection{
+		Provider:         cfg.Settings.Provider,
+		Model:            cfg.Settings.Model,
+		RequestedBackend: opts.Backend,
+	}
 	eng, err := engine.New(engine.Options{
 		Registry:    reg,
 		Discovery:   app.Discovery(),
 		Source:      prepared.source,
-		BackendFor:  app.backendFactory(cfg, reg, backendSelection{Provider: opts.Provider, Model: opts.Model, RequestedBackend: opts.Backend}, prepared.fix.state, bs),
+		BackendFor:  app.backendFactory(cfg, reg, selection, prepared.fix.state, bs),
 		Publisher:   prepared.publisher,
 		Diagnostics: app.Stderr(),
 		Observer:    observer,
@@ -296,6 +305,9 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 	fix := runFix{snapshot: snapshot}
 	var extraLimitations []string
 	if opts.Fix {
+		if err := validateExplicitFixBackend(opts); err != nil {
+			return nil, err
+		}
 		selection, err := cfg.Resolve(ctx, provider.Settings{}, a.Discovery(), provider.CheckOptions{FreshOpenCode: bs.freshOpenCode})
 		if err != nil {
 			return nil, review.WrapError(review.ClassUnavailable, "cli.fix", err)
@@ -305,9 +317,8 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 			return nil, review.WrapError(review.ClassUnavailable, "cli.fix", err)
 		}
 		backendID := rp.HarnessName
-		if !policy.BackendFixCapable(backendID) {
-			return nil, review.WrapError(review.ClassUnsupported, "cli.fix",
-				fmt.Errorf("backend %q does not support auto-fix", backendID))
+		if err := validateFixBackend(backendID); err != nil {
+			return nil, err
 		}
 		grant, err := workspace.ResolveAutofix(ctx, workspace.AutofixOptions{
 			RepoDir:  snapshot.Dir(),
@@ -406,6 +417,25 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		fix:       fix,
 		closeFn:   func() { _ = snapshot.Close() },
 	}, nil
+}
+
+func validateExplicitFixBackend(opts ReviewOptions) error {
+	if !opts.Fix {
+		return nil
+	}
+	backendID := strings.TrimSpace(opts.Backend)
+	if backendID == "" {
+		return nil
+	}
+	return validateFixBackend(backendID)
+}
+
+func validateFixBackend(backendID string) error {
+	if !policy.BackendFixCapable(backendID) {
+		return review.WrapError(review.ClassUnsupported, "cli.fix",
+			fmt.Errorf("backend %q does not support auto-fix", backendID))
+	}
+	return nil
 }
 
 func (a *App) buildRequest(opts ReviewOptions, repository, title, subject string, metadata map[string]string) (review.ReviewRequest, error) {

@@ -145,6 +145,9 @@ func (o *ReviewOptions) Validate() error {
 	if o.DryRun && o.Publish {
 		return errors.New("--dry-run cannot be combined with --publish")
 	}
+	if o.DryRun && o.Fix {
+		return errors.New("--dry-run cannot be combined with --fix")
+	}
 	if o.Publish && !o.PRSet {
 		return errors.New("--publish requires --pr from a validated GitHub pull request")
 	}

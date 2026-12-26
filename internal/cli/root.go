@@ -810,7 +810,7 @@ Review flags:
   --model <id>           Explicit model selection (no fallback).
   --effort <value>       Model effort override.
   --format json|markdown Output format (default markdown).
-  --dry-run              Print a safe preview; no model call or publication.
+  --dry-run              Print a safe preview; no model call, auth, or setup.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
   --publish              Explicitly publish the PR review and status comment.
   --reviewer <@user|@org/team> Explicit human reviewer; repeatable; requires --publish.

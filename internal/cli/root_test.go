@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -256,10 +257,35 @@ func TestConfigShowRedactsValues(t *testing.T) {
 	}
 }
 
+func stageDoctorBinaries(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	names := []string{"claude", "opencode"}
+	if runtime.GOOS == "windows" {
+		for _, name := range names {
+			for _, ext := range []string{".exe", ".cmd"} {
+				path := filepath.Join(dir, name+ext)
+				if err := os.WriteFile(path, []byte("@echo off\r\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return dir
+	}
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 func TestDoctorJSONReportsAllProvidersWithFakeBackends(t *testing.T) {
 	claudeBackend := &testBackend{id: "claude"}
 	opencodeBackend := &testBackend{id: "opencode"}
 	opts := isolatedOptions(t)
+	opts.PathEnv = stageDoctorBinaries(t)
 	opts.Discovery = allAuthDiscovery(t)
 	opts.Backends = map[string]review.Backend{
 		"claude":   claudeBackend,
