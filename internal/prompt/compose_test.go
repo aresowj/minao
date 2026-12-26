@@ -123,10 +123,13 @@ func TestComposeWithoutGitOrOptionalLayers(t *testing.T) {
 			t.Errorf("prompt unexpectedly contains %q", unwanted)
 		}
 	}
-	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract"} {
+	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract", "Return the review as Markdown only", "Do not include a fenced minao-review JSON"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("prompt missing %q", want)
 		}
+	}
+	if strings.Contains(out, "place exactly one fenced code block") {
+		t.Error("default output contract must not request an optional structured JSON block")
 	}
 }
 
