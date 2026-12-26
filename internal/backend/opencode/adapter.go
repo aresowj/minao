@@ -531,6 +531,13 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 			Limitations: append([]string(nil), skillLimitations...),
 		}, review.WrapError(review.ClassIncomplete, op, errors.New("opencode review output was truncated"))
 	}
+	if strings.TrimSpace(string(result.Stdout)) == "" {
+		return review.ExecutionResult{
+			Status:      review.StatusFailed,
+			Reason:      "opencode returned no review output",
+			Limitations: append([]string(nil), skillLimitations...),
+		}, review.WrapError(review.ClassIncomplete, op, errors.New("opencode returned no review output (the run may have hit its step budget before producing a final response)"))
+	}
 
 	review.NotifyObserver(observer, review.Progress{Stage: "opencode.complete", Message: "OpenCode review finished", Backend: b.id, Model: request.Model.String()})
 	return review.ExecutionResult{
