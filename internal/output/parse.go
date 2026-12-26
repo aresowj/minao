@@ -123,7 +123,7 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 		if err != nil {
 			return review.ExecutionResult{}, malformed("invalid JSON envelope: %v", err)
 		}
-		if err := validateEnvelopeFindings(env); err != nil {
+		if err := validateEnvelopeFindings(&env); err != nil {
 			return review.ExecutionResult{}, err
 		}
 		result := review.ExecutionResult{
@@ -157,7 +157,7 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 	if err != nil {
 		return review.ExecutionResult{}, malformed("invalid minao-review block: %v", err)
 	}
-	if err := validateEnvelopeFindings(env); err != nil {
+	if err := validateEnvelopeFindings(&env); err != nil {
 		return review.ExecutionResult{}, err
 	}
 	result.Summary = env.Summary
@@ -232,9 +232,10 @@ func decodeEnvelope(data []byte) (Envelope, error) {
 	return env, nil
 }
 
-func validateEnvelopeFindings(env Envelope) error {
-	for i, finding := range env.Findings {
-		if err := finding.Validate(); err != nil {
+func validateEnvelopeFindings(env *Envelope) error {
+	for i := range env.Findings {
+		env.Findings[i].Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(env.Findings[i].Severity))))
+		if err := env.Findings[i].Validate(); err != nil {
 			return malformed("findings[%d]: %v", i, err)
 		}
 	}

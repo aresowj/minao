@@ -396,7 +396,7 @@ func InstallPinnedSkills(ctx context.Context, options SkillInstallOptions, manif
 			if err := os.MkdirAll(extractDir, 0o700); err != nil {
 				return "", err
 			}
-			if err := extractSkillTarball(tarballPath, extractDir, maxExtract, maxFiles); err != nil {
+			if err := extractSkillTarball(tarballPath, extractDir, skill.Path, maxExtract, maxFiles); err != nil {
 				_ = os.RemoveAll(extractDir)
 				return "", err
 			}
@@ -523,7 +523,8 @@ func fetchSkillTarball(ctx context.Context, client *http.Client, baseURL string,
 	return nil
 }
 
-func extractSkillTarball(tarballPath, destination string, maxBytes int64, maxFiles int) error {
+func extractSkillTarball(tarballPath, destination, selectedPath string, maxBytes int64, maxFiles int) error {
+	selected := path.Clean(strings.TrimPrefix(strings.TrimSpace(selectedPath), "./"))
 	file, err := os.Open(tarballPath)
 	if err != nil {
 		return err
@@ -615,6 +616,13 @@ func extractSkillTarball(tarballPath, destination string, maxBytes int64, maxFil
 			totalBytes += written
 			files++
 		default:
+			// Repositories often contain symlinks outside the selected skill
+			// directory (for example .opencode/skills or CLAUDE.md). Those
+			// entries are never extracted or copied; reject unsupported entries
+			// only when they fall inside the skill tree being installed.
+			if selected != "" && rel != selected && !strings.HasPrefix(rel, selected+"/") {
+				continue
+			}
 			return fmt.Errorf("archive contains unsupported entry type %q", header.Typeflag)
 		}
 	}
