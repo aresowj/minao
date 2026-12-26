@@ -98,8 +98,10 @@ codex exec --json --sandbox read-only --skip-git-repo-check \
   `project_doc_max_bytes = 0` (project rules/`AGENTS.md` disabled), and an
   empty `[mcp_servers]` table. Host `config.toml`, project `.codex` config,
   rules, MCP servers, plugins, and sessions are never copied or loaded.
-- The child PATH contains only the empty private bin directory; host tool
-  directories and runner PATH entries are not forwarded.
+- The child `PATH` starts with the empty private bin directory followed by
+  filtered native runner `PATH` entries (WSL interop directories are dropped),
+  so wrapper- or version-manager-installed `codex` binaries can still find
+  their runtime.
 - `HOME`, `TMPDIR`, Git config, and shell/profile settings come from the
   private environment. The workspace is an empty private directory with no
   `.git`, `.codex`, or `AGENTS.md`.

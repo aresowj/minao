@@ -524,7 +524,8 @@ func TestExecuteIsolatesContextAndSepratesStderr(t *testing.T) {
 	builder := newTestOptions(t, stub)
 	hostHome := builder.home
 	hostPath := t.TempDir()
-	builder.source = testSource(hostHome, hostPath,
+	hostPathEnv := strings.Join([]string{hostPath, "/mnt/c/Windows"}, string(os.PathListSeparator))
+	builder.source = testSource(hostHome, hostPathEnv,
 		"OPENAI_API_KEY=sk-selected-secret-123456",
 		"DEEPSEEK_API_KEY=unselected-secret-value",
 		"CODEX_API_KEY=other-selected-secret",
@@ -633,11 +634,19 @@ func TestExecuteIsolatesContextAndSepratesStderr(t *testing.T) {
 		t.Fatal("unselected CODEX_API_KEY leaked into child env")
 	}
 	childPath, _ := envValue(record.Env, "PATH")
-	if strings.Contains(childPath, hostPath) || strings.Contains(childPath, string(filepath.Separator)+"usr"+string(filepath.Separator)) {
-		t.Fatalf("child PATH was not restricted: %q", childPath)
+	childPathDirs := filepath.SplitList(childPath)
+	if len(childPathDirs) < 2 {
+		t.Fatalf("child PATH should include private bin and runner PATH: %q", childPath)
 	}
-	if !strings.Contains(childPath, "freshayes-") || !strings.HasSuffix(filepath.ToSlash(childPath), "/bin") {
-		t.Fatalf("child PATH should point at private bin dir: %q", childPath)
+	privateBin := childPathDirs[0]
+	if !strings.Contains(privateBin, "freshayes-") || !strings.HasSuffix(filepath.ToSlash(privateBin), "/bin") {
+		t.Fatalf("child PATH should start with private bin dir: %q", childPath)
+	}
+	if childPathDirs[1] != hostPath {
+		t.Fatalf("child PATH should retain runner PATH entry %q: %q", hostPath, childPath)
+	}
+	if strings.Contains(childPath, "/mnt/c/Windows") {
+		t.Fatalf("WSL interop path leaked into child PATH: %q", childPath)
 	}
 	if _, ok := envValue(record.Env, "CODEX_HOME"); ok {
 		t.Fatal("host CODEX_HOME should not be present")
@@ -672,7 +681,10 @@ func TestExecuteIsolatesContextAndSepratesStderr(t *testing.T) {
 
 func TestExecuteWithoutGitRepository(t *testing.T) {
 	stub := newStub(t)
-	parent := t.TempDir()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp parent: %v", err)
+	}
 	builder := newTestOptions(t, stub)
 	builder.tempParent = parent
 	backend := builder.backend()
@@ -691,7 +703,11 @@ func TestExecuteWithoutGitRepository(t *testing.T) {
 	if record.CwdHasGit {
 		t.Fatalf("workspace %q contains .git", record.Cwd)
 	}
-	if !strings.HasPrefix(record.Cwd, parent) {
+	cwd := record.Cwd
+	if resolved, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = resolved
+	}
+	if !strings.HasPrefix(cwd, parent) {
 		t.Fatalf("workspace %q not under private temp parent %q", record.Cwd, parent)
 	}
 }

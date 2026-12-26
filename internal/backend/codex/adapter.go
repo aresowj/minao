@@ -885,9 +885,6 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 }
 
 func (b *Backend) buildBaseEnvironment() (*rt.Environment, error) {
-	// Remove PATH from the source so the child sees only its private empty bin
-	// directory, while discovery keeps using the host PATH captured in New.
-	source := withoutPath(b.source)
 	credentials := make(map[string]string, len(b.auth.Credentials))
 	for name, value := range b.auth.Credentials {
 		credentials[name] = value
@@ -895,7 +892,7 @@ func (b *Backend) buildBaseEnvironment() (*rt.Environment, error) {
 	env, err := rt.BuildEnvironment(rt.EnvironmentOptions{
 		TempParent:  b.tempParent,
 		Home:        b.home,
-		Source:      source,
+		Source:      b.source,
 		Forward:     append([]string(nil), b.auth.EnvNames...),
 		Credentials: credentials,
 		Extra: map[string]string{
@@ -1234,21 +1231,6 @@ func valueOr[T int | int64 | time.Duration](value, fallback T) T {
 		return fallback
 	}
 	return value
-}
-
-func withoutPath(source []string) []string {
-	out := make([]string, 0, len(source))
-	for _, entry := range source {
-		key, _, ok := strings.Cut(entry, "=")
-		if !ok || strings.HasPrefix(entry, "=") {
-			continue
-		}
-		if strings.EqualFold(key, "PATH") {
-			continue
-		}
-		out = append(out, entry)
-	}
-	return out
 }
 
 func envLookup(env []string, key string) (string, bool) {
