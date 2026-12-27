@@ -532,6 +532,23 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 		if !containsToken(noMergeAllowed, "Bash(git diff aaaa..bbbb)") {
 			t.Fatalf("no-merge incremental allowlist missing exact diff rule: %v", noMergeAllowed)
 		}
+		noBase := in
+		noBase.ReviewBase = ""
+		noBaseGot, err := BuildClaudePromptAndArgs(noBase)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs empty base: %v", err)
+		}
+		if !strings.Contains(noBaseGot.ClaudePrompt, "git diff aaaa..bbbb") {
+			t.Fatalf("empty-base incremental prompt missing exact diff command: %q", noBaseGot.ClaudePrompt)
+		}
+		noBaseTokens, err := SplitShellWords(noBaseGot.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords empty base: %v", err)
+		}
+		noBaseAllowed := tokensForFlag(t, noBaseTokens, "--allowedTools", "--disallowedTools")
+		if !containsToken(noBaseAllowed, "Bash(git diff aaaa..bbbb)") {
+			t.Fatalf("empty-base incremental allowlist missing exact diff rule: %v", noBaseAllowed)
+		}
 		tokens, err := SplitShellWords(got.ClaudeArgs)
 		if err != nil {
 			t.Fatalf("SplitShellWords: %v", err)
