@@ -285,3 +285,92 @@ func TestBuildConfigContentJSONAndRedaction(t *testing.T) {
 		t.Fatal("RedactHarnessConfig mutated its input")
 	}
 }
+
+func TestBuildConfigShellModesLocal(t *testing.T) {
+	base := ConfigOptions{DiffBase: "abc1234", DiffTip: "def5678"}
+	readOnly := base
+	readOnly.ShellMode = "read-only"
+	defaultConfig, err := BuildConfig(base)
+	if err != nil {
+		t.Fatalf("BuildConfig default: %v", err)
+	}
+	readOnlyConfig, err := BuildConfig(readOnly)
+	if err != nil {
+		t.Fatalf("BuildConfig read-only: %v", err)
+	}
+	if !reflect.DeepEqual(defaultConfig.Permissions, readOnlyConfig.Permissions) {
+		t.Fatal("read-only shell mode changed default OpenCode permissions")
+	}
+
+	allowlist := base
+	allowlist.ShellMode = "allowlist"
+	allowlist.AllowedShellCommands = []string{" go test * ", "npm run lint"}
+	allowConfig, err := BuildConfig(allowlist)
+	if err != nil {
+		t.Fatalf("BuildConfig allowlist: %v", err)
+	}
+	rules := allowConfig.Permissions
+	shellDeny := ruleIndex(rules, "shell", "*", "deny")
+	if shellDeny < 0 {
+		t.Fatal("allowlist must keep shell * deny")
+	}
+	lastAllowed := -1
+	for _, command := range []string{"go test *", "npm run lint"} {
+		idx := ruleIndex(rules, "shell", command, "allow")
+		if idx <= shellDeny {
+			t.Errorf("allowlisted %q index %d must follow shell deny %d", command, idx, shellDeny)
+		}
+		lastAllowed = idx
+	}
+	for _, denied := range []string{"git *--no-index*", "git *--output*", "git *--ext-diff*"} {
+		idx := ruleIndex(rules, "shell", denied, "deny")
+		if idx <= lastAllowed {
+			t.Errorf("dangerous deny %q index %d must follow allowlist rules", denied, idx)
+		}
+	}
+	if ruleIndex(rules, "shell", "git diff abc1234..def5678*", "allow") < 0 {
+		t.Fatal("allowlist must keep pinned diff rule")
+	}
+	if ruleIndex(rules, "question", "*", "deny") < 0 || ruleIndex(rules, "subagent", "*", "deny") < 0 {
+		t.Fatal("allowlist must keep question and subagent denies")
+	}
+
+	full := base
+	full.ShellMode = "full"
+	fullConfig, err := BuildConfig(full)
+	if err != nil {
+		t.Fatalf("BuildConfig full: %v", err)
+	}
+	fullRules := fullConfig.Permissions
+	if ruleIndex(fullRules, "shell", "*", "allow") < 0 {
+		t.Fatal("full mode must allow shell *")
+	}
+	if ruleIndex(fullRules, "shell", "*", "deny") >= 0 {
+		t.Fatal("full mode must omit shell * deny")
+	}
+	for _, rule := range fullRules {
+		if rule.Action == "shell" && rule.Effect == "deny" {
+			t.Errorf("full mode must not include shell denies: %+v", rule)
+		}
+	}
+	if ruleIndex(fullRules, "read", "*.env", "deny") < 0 || ruleIndex(fullRules, "read", "*.env.*", "deny") < 0 ||
+		ruleIndex(fullRules, "read", "*.env.example", "allow") < 0 {
+		t.Fatal("full mode must keep dotenv read rules")
+	}
+	if ruleIndex(fullRules, "external_directory", "*", "deny") < 0 ||
+		ruleIndex(fullRules, "question", "*", "deny") < 0 ||
+		ruleIndex(fullRules, "subagent", "*", "deny") < 0 {
+		t.Fatal("full mode must keep external_directory, question, and subagent denies")
+	}
+
+	for _, invalid := range []ConfigOptions{
+		{ShellMode: "unknown"},
+		{ShellMode: "allowlist"},
+		{ShellMode: "read-only", AllowedShellCommands: []string{"go test *"}},
+		{ShellMode: "allowlist", AllowedShellCommands: []string{"*"}},
+	} {
+		if _, err := BuildConfig(invalid); err == nil || !errors.Is(err, review.ErrInvalidRequest) {
+			t.Fatalf("BuildConfig(%+v) error = %v, want invalid request", invalid, err)
+		}
+	}
+}

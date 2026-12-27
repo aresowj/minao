@@ -3,7 +3,9 @@
 `cmd/minao` is the standalone command-line entry point. It composes
 the input sources, backends, location/publisher adapters, and review engine
 behind one review pipeline. Defaults are read-only, non-publishing, and one
-selected backend. No daemon, database, dynamic plugin loader, or MCP server
+selected backend. Trusted CLI/config permissions may widen review shell access
+from the read-only default, but untrusted repository configuration can never
+widen permissions. No daemon, database, dynamic plugin loader, or MCP server
 is included.
 
 ## Commands
@@ -49,6 +51,13 @@ Review flags:
   `codex`, or `http`).
 - `--model <id>`: explicit model (no fallback).
 - `--effort <value>`: model effort override.
+- `--shell-mode <read-only|allowlist|full>`: trusted review shell policy
+  (default `read-only`, which keeps the bounded read-only shell rules).
+- `--allow-shell <pattern>` (repeatable): allow one shell command pattern in
+  `allowlist` mode; passing it without `--shell-mode` selects `allowlist`.
+  Entries follow the same validation as `permissions.allowedCommands`
+  (including no `(`, `)`, `:`, or wildcard-only patterns; use `--shell-mode
+  full` for unrestricted shell).
 - `--format json|markdown`: output format (default `markdown`).
 - `--dry-run`: render a content-free preview and stop before any model call,
   authentication requirement, target setup, or publication. Cannot be combined

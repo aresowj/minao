@@ -446,3 +446,162 @@ func TestBuildClaudePromptIncludesProfileFocusAndCriteria(t *testing.T) {
 		last = idx
 	}
 }
+
+func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
+	base := PrepareInput{
+		PRNumber:         "123",
+		GitHubRepository: "owner/repo",
+		Model:            "opus",
+		Effort:           "high",
+		Home:             "/home/runner",
+		GitHubWorkspace:  "/home/runner/work/repo/repo",
+	}
+
+	t.Run("allowlist emits Bash rules", func(t *testing.T) {
+		in := base
+		in.ShellMode = "allowlist"
+		in.AllowedShellCommands = []string{"go test *", "npm run lint"}
+		got, err := BuildClaudePromptAndArgs(in)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs: %v", err)
+		}
+		tokens, err := SplitShellWords(got.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords: %v", err)
+		}
+		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
+		for _, want := range []string{
+			"Read", "Grep", "Glob", "Bash(git status:*)",
+			"Bash(gh pr view:*)", "Bash(gh pr diff:*)",
+			"Bash(go test:*)", "Bash(npm run lint)",
+		} {
+			if !containsToken(allowed, want) {
+				t.Errorf("allowlist allowed missing %q: %v", want, allowed)
+			}
+		}
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if containsToken(allowed, forbidden) {
+				t.Errorf("action allowlist must not grant broad %q: %v", forbidden, allowed)
+			}
+		}
+		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
+		for _, want := range []string{
+			"ScheduleWakeup", "WebFetch", "WebSearch",
+			"Bash(git *--no-index*)", "Bash(git *--output*)", "Bash(git *--ext-diff*)",
+		} {
+			if !containsToken(denied, want) {
+				t.Errorf("allowlist denied missing %q: %v", want, denied)
+			}
+		}
+		if !strings.HasSuffix(got.ClaudeArgs, "--permission-mode dontAsk") {
+			t.Fatalf("allowlist args missing dontAsk: %q", got.ClaudeArgs)
+		}
+	})
+
+	t.Run("incremental allowlist keeps prompted git and gh commands", func(t *testing.T) {
+		in := base
+		in.ReviewMode = "incremental"
+		in.LastReviewedSHA = "aaaa"
+		in.ReviewHead = "bbbb"
+		in.ReviewBase = "cccc"
+		in.ShellMode = "allowlist"
+		in.AllowedShellCommands = []string{"go test *"}
+		got, err := BuildClaudePromptAndArgs(in)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs: %v", err)
+		}
+		for _, want := range []string{"git diff cccc..bbbb", "git log aaaa..bbbb", "gh pr view 123 --json reviews"} {
+			if !strings.Contains(got.ClaudePrompt, want) {
+				t.Fatalf("incremental prompt missing %q: %q", want, got.ClaudePrompt)
+			}
+		}
+		noMerge := in
+		noMerge.ReviewBase = "aaaa"
+		noMergeGot, err := BuildClaudePromptAndArgs(noMerge)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs no-merge: %v", err)
+		}
+		if !strings.Contains(noMergeGot.ClaudePrompt, "git diff aaaa..bbbb") {
+			t.Fatalf("no-merge incremental prompt missing exact diff command: %q", noMergeGot.ClaudePrompt)
+		}
+		noMergeTokens, err := SplitShellWords(noMergeGot.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords no-merge: %v", err)
+		}
+		noMergeAllowed := tokensForFlag(t, noMergeTokens, "--allowedTools", "--disallowedTools")
+		if !containsToken(noMergeAllowed, "Bash(git diff aaaa..bbbb)") {
+			t.Fatalf("no-merge incremental allowlist missing exact diff rule: %v", noMergeAllowed)
+		}
+		noBase := in
+		noBase.ReviewBase = ""
+		noBaseGot, err := BuildClaudePromptAndArgs(noBase)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs empty base: %v", err)
+		}
+		if !strings.Contains(noBaseGot.ClaudePrompt, "git diff aaaa..bbbb") {
+			t.Fatalf("empty-base incremental prompt missing exact diff command: %q", noBaseGot.ClaudePrompt)
+		}
+		noBaseTokens, err := SplitShellWords(noBaseGot.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords empty base: %v", err)
+		}
+		noBaseAllowed := tokensForFlag(t, noBaseTokens, "--allowedTools", "--disallowedTools")
+		if !containsToken(noBaseAllowed, "Bash(git diff aaaa..bbbb)") {
+			t.Fatalf("empty-base incremental allowlist missing exact diff rule: %v", noBaseAllowed)
+		}
+		tokens, err := SplitShellWords(got.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords: %v", err)
+		}
+		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
+		for _, want := range []string{
+			"Bash(git diff cccc..bbbb)", "Bash(git log aaaa..bbbb)",
+			"Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(go test:*)",
+		} {
+			if !containsToken(allowed, want) {
+				t.Errorf("incremental allowlist allowed missing %q: %v", want, allowed)
+			}
+		}
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if containsToken(allowed, forbidden) {
+				t.Errorf("incremental allowlist must not grant broad %q: %v", forbidden, allowed)
+			}
+		}
+		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
+		for _, want := range []string{
+			"Bash(git *--no-index*)", "Bash(git *--output*)", "Bash(git *--ext-diff*)",
+		} {
+			if !containsToken(denied, want) {
+				t.Errorf("incremental allowlist denied missing %q: %v", want, denied)
+			}
+		}
+	})
+
+	t.Run("full allows Bash and lifts git denies", func(t *testing.T) {
+		in := base
+		in.ShellMode = "full"
+		got, err := BuildClaudePromptAndArgs(in)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs: %v", err)
+		}
+		tokens, err := SplitShellWords(got.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords: %v", err)
+		}
+		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
+		if !containsToken(allowed, "Bash") {
+			t.Fatalf("full allowed missing Bash: %v", allowed)
+		}
+		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if containsToken(denied, forbidden) {
+				t.Errorf("full denied must not include %q: %v", forbidden, denied)
+			}
+		}
+		for _, want := range []string{"ScheduleWakeup", "WebFetch", "WebSearch"} {
+			if !containsToken(denied, want) {
+				t.Errorf("full denied missing %q: %v", want, denied)
+			}
+		}
+	})
+}

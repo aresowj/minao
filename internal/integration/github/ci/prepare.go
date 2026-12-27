@@ -434,18 +434,20 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.action", errors.New("Claude action planner is not configured"))
 		}
 		planInput := ActionPlanInput{
-			ProjectInstructions: cfg.ProjectInstructions,
-			PRNumber:            strconv.Itoa(pr.Number),
-			AutoFix:             state.AutoFix,
-			ReviewMode:          state.Scope.Mode,
-			LastReviewedSHA:     state.Scope.LastReviewedSHA,
-			ReviewHead:          state.HeadSHA,
-			ReviewBase:          state.Scope.BaseSHA,
-			Model:               state.Model,
-			Effort:              state.Effort,
-			GitHubRepository:    repo,
-			GitHubWorkspace:     workspaceDir,
-			Home:                r.opts.Home,
+			ProjectInstructions:  cfg.ProjectInstructions,
+			PRNumber:             strconv.Itoa(pr.Number),
+			AutoFix:              state.AutoFix,
+			ReviewMode:           state.Scope.Mode,
+			LastReviewedSHA:      state.Scope.LastReviewedSHA,
+			ReviewHead:           state.HeadSHA,
+			ReviewBase:           state.Scope.BaseSHA,
+			Model:                state.Model,
+			Effort:               state.Effort,
+			GitHubRepository:     repo,
+			GitHubWorkspace:      workspaceDir,
+			Home:                 r.opts.Home,
+			ShellMode:            cfg.Settings.Permissions.Shell,
+			AllowedShellCommands: append([]string(nil), cfg.Settings.Permissions.AllowedCommands...),
 		}
 		if profile != nil {
 			planInput.Focus = profile.Focus

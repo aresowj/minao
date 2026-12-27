@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/aresowj/minao/internal/backend"
+	ci "github.com/aresowj/minao/internal/integration/github/ci"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
@@ -615,5 +616,36 @@ func TestReferenceWorkflowPreservesWContractAndTrustedComposite(t *testing.T) {
 				t.Errorf("%s step missing WIF env %q", step.label, env)
 			}
 		}
+	}
+}
+
+func TestPlanClaudeActionThreadsShellPermissionsLocal(t *testing.T) {
+	plan, err := planClaudeAction(ci.ActionPlanInput{
+		PRNumber:             "42",
+		Model:                "opus",
+		Effort:               "high",
+		ReviewMode:           "full",
+		GitHubRepository:     "example/review",
+		ShellMode:            "allowlist",
+		AllowedShellCommands: []string{"go test *"},
+	})
+	if err != nil {
+		t.Fatalf("planClaudeAction: %v", err)
+	}
+	if !strings.Contains(plan.Args, "'Bash(go test:*)'") || !strings.Contains(plan.Args, "--allowedTools") {
+		t.Fatalf("plan args missing allowlist rule: %q", plan.Args)
+	}
+	full, err := planClaudeAction(ci.ActionPlanInput{
+		PRNumber:         "42",
+		Model:            "opus",
+		Effort:           "high",
+		GitHubRepository: "example/review",
+		ShellMode:        "full",
+	})
+	if err != nil {
+		t.Fatalf("planClaudeAction full: %v", err)
+	}
+	if !strings.Contains(full.Args, "'Bash'") || strings.Contains(full.Args, "Bash(git diff:*)") {
+		t.Fatalf("full plan args = %q", full.Args)
 	}
 }

@@ -16,21 +16,24 @@ func opencodeDefinition() backend.Definition {
 }
 
 func opencodeConfig(rp provider.ResolvedProvider, opts backend.BuildOptions) (opencode.Config, error) {
+	permissions := opts.Config.Settings.Permissions
 	cfg := opencode.Config{
-		ID:                rp.HarnessName,
-		Binary:            binaryFor(opts, rp),
-		Home:              opts.Home,
-		PathEnv:           opts.PathEnv,
-		Source:            opts.SourceEnv,
-		Credentials:       declaredCredentials(opts.LookupEnv, rp.Provider),
-		TempParent:        opts.TempParent,
-		Fresh:             opts.FreshOpenCode,
-		InstallNpmPackage: rp.Harness.InstallNpmPackage,
-		InstallNpmVersion: rp.Harness.InstallNpmVersion,
-		MaxSteps:          rp.Harness.MaxSteps,
-		AutoFix:           opts.FixEnabled,
-		TimeoutSeconds:    rp.Harness.TimeoutSeconds,
-		MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
+		ID:                   rp.HarnessName,
+		Binary:               binaryFor(opts, rp),
+		Home:                 opts.Home,
+		PathEnv:              opts.PathEnv,
+		Source:               opts.SourceEnv,
+		Credentials:          declaredCredentials(opts.LookupEnv, rp.Provider),
+		TempParent:           opts.TempParent,
+		Fresh:                opts.FreshOpenCode,
+		InstallNpmPackage:    rp.Harness.InstallNpmPackage,
+		InstallNpmVersion:    rp.Harness.InstallNpmVersion,
+		MaxSteps:             rp.Harness.MaxSteps,
+		AutoFix:              opts.FixEnabled,
+		ShellMode:            permissions.Shell,
+		AllowedShellCommands: append([]string(nil), permissions.AllowedCommands...),
+		TimeoutSeconds:       rp.Harness.TimeoutSeconds,
+		MaxInputBytes:        int64(rp.Harness.Capabilities.MaxInputBytes),
 	}
 	if len(opts.Config.Settings.ModelOptions) > 0 {
 		cfg.ModelOptions = opts.Config.Settings.ModelOptions

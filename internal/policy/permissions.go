@@ -18,6 +18,12 @@ type OpenCodePermissionOptions struct {
 	// AutoFix enables the guarded fix permission set. The zero value is the
 	// bounded read-only review policy.
 	AutoFix bool
+	// ShellMode is the trusted review shell policy: "" or "read-only"
+	// (default), "allowlist", or "full". It only applies when AutoFix is false.
+	ShellMode string
+	// AllowedShellCommands are the trusted shell allow patterns used when
+	// ShellMode is "allowlist".
+	AllowedShellCommands []string
 	// DiffBase and DiffTip pin the allowed read-only git diff range.
 	DiffBase string
 	DiffTip  string
@@ -32,6 +38,10 @@ type OpenCodePermissionOptions struct {
 // permissive defaults only through the explicit rules generated here.
 func OpenCodePermissions(opts OpenCodePermissionOptions) []PermissionRule {
 	readOnly := !opts.AutoFix
+	shellMode := strings.TrimSpace(opts.ShellMode)
+	if shellMode == "" {
+		shellMode = "read-only"
+	}
 	rules := []PermissionRule{
 		{Action: "read", Resource: "*", Effect: "allow"},
 		{Action: "read", Resource: "*.env", Effect: "deny"},
@@ -49,7 +59,11 @@ func OpenCodePermissions(opts OpenCodePermissionOptions) []PermissionRule {
 		rules = append(rules, PermissionRule{Action: "external_directory", Resource: "*", Effect: "allow"})
 	}
 	if readOnly {
-		rules = append(rules, PermissionRule{Action: "shell", Resource: "*", Effect: "deny"})
+		if shellMode == "full" {
+			rules = append(rules, PermissionRule{Action: "shell", Resource: "*", Effect: "allow"})
+		} else {
+			rules = append(rules, PermissionRule{Action: "shell", Resource: "*", Effect: "deny"})
+		}
 	}
 
 	diffRanges := make([]string, 0, 2)
@@ -86,7 +100,12 @@ func OpenCodePermissions(opts OpenCodePermissionOptions) []PermissionRule {
 		PermissionRule{Action: "shell", Resource: "git ls-files *", Effect: "allow"},
 		PermissionRule{Action: "shell", Resource: "git merge-base *", Effect: "allow"},
 	)
-	if readOnly {
+	if readOnly && shellMode == "allowlist" {
+		for _, command := range opts.AllowedShellCommands {
+			rules = append(rules, PermissionRule{Action: "shell", Resource: strings.TrimSpace(command), Effect: "allow"})
+		}
+	}
+	if readOnly && shellMode != "full" {
 		rules = append(rules,
 			PermissionRule{Action: "shell", Resource: "git *--no-index*", Effect: "deny"},
 			PermissionRule{Action: "shell", Resource: "git *--output*", Effect: "deny"},

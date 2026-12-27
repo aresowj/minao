@@ -34,20 +34,22 @@ type PromptArgs struct {
 // PrepareInput is the typed port of the environment consumed by the legacy
 // buildClaudePromptAndArgs function.
 type PrepareInput struct {
-	ProjectInstructions string
-	Focus               string
-	Criteria            string
-	PRNumber            string
-	AutoFix             bool
-	ReviewMode          string
-	LastReviewedSHA     string
-	ReviewHead          string
-	ReviewBase          string
-	Model               string
-	Effort              string
-	GitHubRepository    string
-	GitHubWorkspace     string
-	Home                string
+	ProjectInstructions  string
+	Focus                string
+	Criteria             string
+	PRNumber             string
+	AutoFix              bool
+	ReviewMode           string
+	LastReviewedSHA      string
+	ReviewHead           string
+	ReviewBase           string
+	Model                string
+	Effort               string
+	GitHubRepository     string
+	GitHubWorkspace      string
+	Home                 string
+	ShellMode            string
+	AllowedShellCommands []string
 }
 
 // PrepareEnvNames lists the environment variables read by the legacy prepare
@@ -142,6 +144,12 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if err := validatePathValue("GITHUB_WORKSPACE", in.GitHubWorkspace); err != nil {
 		return PromptArgs{}, err
 	}
+	shellMode, allowedShellCommands, err := normalizeClaudeShellOptions(in.ShellMode, in.AllowedShellCommands)
+	if err != nil {
+		return PromptArgs{}, err
+	}
+	in.ShellMode = shellMode
+	in.AllowedShellCommands = allowedShellCommands
 
 	prompt := "/code-review:code-review"
 	if in.AutoFix {
@@ -155,6 +163,14 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 		prompt += fmt.Sprintf(" INCREMENTAL REVIEW: this PR was reviewed up to commit %s; the head is now %s. Report new findings only for changes made after %s. Then check each finding of the previous AI review (read it with `gh pr view %s --json reviews`) and state whether it is addressed.", in.LastReviewedSHA, in.ReviewHead, in.LastReviewedSHA, in.PRNumber)
 		if in.ReviewBase != "" && in.ReviewBase != in.LastReviewedSHA {
 			prompt += fmt.Sprintf(" The base branch was merged into this PR since %s, so `git log %s..%s` also lists the base branch's own commits. Those belong to other PRs: do not review or report findings on them. The PR's own changes since the last review are exactly `git diff %s..%s` (%s is a local commit: %s with that merge applied); conflict resolutions in the merge commit are in scope.", in.LastReviewedSHA, in.LastReviewedSHA, in.ReviewHead, in.ReviewBase, in.ReviewHead, in.ReviewBase, in.LastReviewedSHA)
+		} else {
+			diffBase := in.ReviewBase
+			if diffBase == "" {
+				diffBase = in.LastReviewedSHA
+			}
+			if diffBase != "" && in.ReviewHead != "" && diffBase != in.ReviewHead {
+				prompt += fmt.Sprintf(" The PR's own changes since the last review are exactly `git diff %s..%s`.", diffBase, in.ReviewHead)
+			}
 		}
 	}
 	policy := strings.TrimSpace(in.ProjectInstructions)
@@ -195,15 +211,33 @@ func validatePathValue(name, value string) error {
 
 func buildClaudeArgsString(in PrepareInput) string {
 	var parts []string
-	if in.AutoFix {
+	shellMode := strings.TrimSpace(in.ShellMode)
+	widenedReview := !in.AutoFix && (shellMode == "allowlist" || shellMode == "full")
+	switch {
+	case in.AutoFix:
 		parts = append(parts, "--allowedTools")
 		for _, rule := range claudeAllowedRules(true) {
 			parts = append(parts, quoteShell(rule))
 		}
-	}
-	parts = append(parts, "--disallowedTools")
-	for _, rule := range claudeDisallowedRules(in.AutoFix, in.Home, in.GitHubWorkspace) {
-		parts = append(parts, quoteShell(rule))
+		parts = append(parts, "--disallowedTools")
+		for _, rule := range claudeDisallowedRules(true, in.Home, in.GitHubWorkspace) {
+			parts = append(parts, quoteShell(rule))
+		}
+	case widenedReview:
+		allowed, disallowed := claudeActionReviewRules(in)
+		parts = append(parts, "--allowedTools")
+		for _, rule := range allowed {
+			parts = append(parts, quoteShell(rule))
+		}
+		parts = append(parts, "--disallowedTools")
+		for _, rule := range disallowed {
+			parts = append(parts, quoteShell(rule))
+		}
+	default:
+		parts = append(parts, "--disallowedTools")
+		for _, rule := range claudeDisallowedRules(false, in.Home, in.GitHubWorkspace) {
+			parts = append(parts, quoteShell(rule))
+		}
 	}
 	// Model and effort are validated to safe tokens and emitted unquoted, as
 	// in the frozen legacy contract. All rules and the settings JSON are
@@ -214,10 +248,62 @@ func buildClaudeArgsString(in PrepareInput) string {
 		"--max-turns", strconv.Itoa(DefaultMaxTurns),
 		"--settings", quoteShell(claudeSettingsJSON),
 	)
-	if in.AutoFix {
+	if in.AutoFix || widenedReview {
 		parts = append(parts, "--permission-mode", "dontAsk")
 	}
 	return strings.Join(parts, " ")
+}
+
+// claudeActionReviewRules returns the explicit tool allow/deny lists for the
+// Claude action review path. Unlike the local native review helper, the action
+// prompt and /code-review command need gh pr inspection and a few bounded
+// exact git read commands. Allowlist mode never grants broad git diff/log/show
+// rules: exact head/base ranges come from the validated review scope, and
+// dangerous git flags remain denied as defense in depth.
+func claudeActionReviewRules(in PrepareInput) ([]string, []string) {
+	allowed := []string{
+		"Read",
+		"Grep",
+		"Glob",
+		"TodoWrite",
+		"Agent",
+		"Skill",
+		"Bash(git status:*)",
+		"Bash(git rev-parse:*)",
+		"Bash(git merge-base:*)",
+		"Bash(git ls-files:*)",
+		"Bash(gh pr view:*)",
+		"Bash(gh pr diff:*)",
+		"Bash(gh pr list:*)",
+	}
+	disallowed := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
+	switch strings.TrimSpace(in.ShellMode) {
+	case "allowlist":
+		// Allow only the exact bounded commands named by the trusted review
+		// prompt, never broad git diff/log/show patterns that could carry
+		// dangerous flags past textual checks.
+		if in.LastReviewedSHA != "" && in.ReviewHead != "" && in.LastReviewedSHA != in.ReviewHead {
+			allowed = append(allowed, "Bash(git log "+in.LastReviewedSHA+".."+in.ReviewHead+")")
+		}
+		diffBase := in.ReviewBase
+		if diffBase == "" {
+			diffBase = in.LastReviewedSHA
+		}
+		if diffBase != "" && in.ReviewHead != "" && diffBase != in.ReviewHead {
+			allowed = append(allowed, "Bash(git diff "+diffBase+".."+in.ReviewHead+")")
+		}
+		for _, command := range in.AllowedShellCommands {
+			allowed = append(allowed, claudeShellRule(command))
+		}
+		disallowed = append(disallowed,
+			"Bash(git *--no-index*)",
+			"Bash(git *--output*)",
+			"Bash(git *--ext-diff*)",
+		)
+	case "full":
+		allowed = append(allowed, "Bash")
+	}
+	return allowed, disallowed
 }
 
 const claudeSettingsJSON = `{"disableAllHooks":true}`

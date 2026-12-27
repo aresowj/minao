@@ -2,6 +2,7 @@ package policy
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -185,4 +186,90 @@ func containsString(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestOpenCodeShellModesLocal(t *testing.T) {
+	base := OpenCodePermissionOptions{
+		DiffBase:  "abc1234",
+		DiffTip:   "def5678",
+		RangeBase: "bbb2222",
+		RangeHead: "def5678",
+	}
+	defaultRules := OpenCodePermissions(base)
+	readOnly := base
+	readOnly.ShellMode = "read-only"
+	if !reflect.DeepEqual(defaultRules, OpenCodePermissions(readOnly)) {
+		t.Fatal("read-only shell mode changed default permission rules")
+	}
+
+	allowlist := base
+	allowlist.ShellMode = "allowlist"
+	allowlist.AllowedShellCommands = []string{"go test *", "npm run lint"}
+	rules := OpenCodePermissions(allowlist)
+	shellDeny := ruleIndex(rules, "shell", "*", "deny")
+	if shellDeny < 0 {
+		t.Fatal("allowlist mode must keep shell * deny")
+	}
+	for _, command := range allowlist.AllowedShellCommands {
+		idx := ruleIndex(rules, "shell", command, "allow")
+		if idx <= shellDeny {
+			t.Errorf("allowlisted %q at %d must follow shell deny %d", command, idx, shellDeny)
+		}
+		for _, denied := range []string{"git *--no-index*", "git *--output*", "git *--ext-diff*"} {
+			denyIdx := ruleIndex(rules, "shell", denied, "deny")
+			if denyIdx <= idx {
+				t.Errorf("dangerous deny %q at %d must follow allowlisted %q at %d", denied, denyIdx, command, idx)
+			}
+		}
+	}
+	for _, resource := range []string{"git diff abc1234..def5678*", "git diff --stat abc1234..def5678*", "git log *", "git show *"} {
+		if ruleIndex(rules, "shell", resource, "allow") < 0 {
+			t.Errorf("allowlist mode missing pinned read rule %q", resource)
+		}
+	}
+	questionDeny := ruleIndex(rules, "question", "*", "deny")
+	subagentDeny := ruleIndex(rules, "subagent", "*", "deny")
+	if questionDeny < 0 || subagentDeny <= questionDeny {
+		t.Fatalf("allowlist mode denies out of order: question=%d subagent=%d", questionDeny, subagentDeny)
+	}
+	for _, command := range allowlist.AllowedShellCommands {
+		idx := ruleIndex(rules, "shell", command, "allow")
+		if idx >= questionDeny {
+			t.Errorf("allowlisted %q at %d must precede question deny %d", command, idx, questionDeny)
+		}
+	}
+
+	full := base
+	full.ShellMode = "full"
+	fullRules := OpenCodePermissions(full)
+	if ruleIndex(fullRules, "shell", "*", "allow") < 0 {
+		t.Fatal("full mode must allow shell *")
+	}
+	if ruleIndex(fullRules, "shell", "*", "deny") >= 0 {
+		t.Fatal("full mode must omit shell * deny")
+	}
+	for _, rule := range fullRules {
+		if rule.Action == "shell" && rule.Effect == "deny" {
+			t.Errorf("full mode must not include shell denies: %+v", rule)
+		}
+	}
+	if ruleIndex(fullRules, "read", "*.env", "deny") < 0 || ruleIndex(fullRules, "read", "*.env.*", "deny") < 0 ||
+		ruleIndex(fullRules, "read", "*.env.example", "allow") < 0 {
+		t.Fatal("full mode must keep dotenv read rules")
+	}
+	if ruleIndex(fullRules, "external_directory", "*", "deny") < 0 {
+		t.Fatal("full mode must deny external_directory")
+	}
+	if ruleIndex(fullRules, "question", "*", "deny") < 0 {
+		t.Fatal("full mode must deny question")
+	}
+	lastAllow := -1
+	for i, rule := range fullRules {
+		if rule.Effect == "allow" {
+			lastAllow = i
+		}
+	}
+	if idx := ruleIndex(fullRules, "subagent", "*", "deny"); idx < 0 || idx <= lastAllow {
+		t.Fatalf("full mode subagent deny at %d must follow last allow %d", idx, lastAllow)
+	}
 }

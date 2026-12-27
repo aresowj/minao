@@ -274,20 +274,22 @@ func (ciPreparedAction) Close() error { return nil }
 
 func planClaudeAction(in ci.ActionPlanInput) (ci.ActionPlan, error) {
 	prepared, err := claude.BuildClaudePromptAndArgs(claude.PrepareInput{
-		ProjectInstructions: in.ProjectInstructions,
-		Focus:               in.Focus,
-		Criteria:            in.Criteria,
-		PRNumber:            in.PRNumber,
-		AutoFix:             in.AutoFix,
-		ReviewMode:          in.ReviewMode,
-		LastReviewedSHA:     in.LastReviewedSHA,
-		ReviewHead:          in.ReviewHead,
-		ReviewBase:          in.ReviewBase,
-		Model:               in.Model,
-		Effort:              in.Effort,
-		GitHubRepository:    in.GitHubRepository,
-		GitHubWorkspace:     in.GitHubWorkspace,
-		Home:                in.Home,
+		ProjectInstructions:  in.ProjectInstructions,
+		Focus:                in.Focus,
+		Criteria:             in.Criteria,
+		PRNumber:             in.PRNumber,
+		AutoFix:              in.AutoFix,
+		ReviewMode:           in.ReviewMode,
+		LastReviewedSHA:      in.LastReviewedSHA,
+		ReviewHead:           in.ReviewHead,
+		ReviewBase:           in.ReviewBase,
+		Model:                in.Model,
+		Effort:               in.Effort,
+		GitHubRepository:     in.GitHubRepository,
+		GitHubWorkspace:      in.GitHubWorkspace,
+		Home:                 in.Home,
+		ShellMode:            in.ShellMode,
+		AllowedShellCommands: in.AllowedShellCommands,
 	})
 	if err != nil {
 		return ci.ActionPlan{}, err

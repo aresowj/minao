@@ -119,19 +119,21 @@ type Config struct {
 	HTTPClient    *http.Client
 
 	// Review behavior and approved provider overrides.
-	MaxSteps       int
-	ModelOptions   any
-	AutoFix        bool
-	ReviewTitle    string
-	DoctorTitle    string
-	TimeoutSeconds int
-	ProbeTimeout   int
-	MaxInputBytes  int64
-	MaxImageBytes  int64
-	MaxAttachments int
-	Preflight      bool
-	Runner         runtime.Runner
-	GitBinary      string
+	MaxSteps             int
+	ModelOptions         any
+	AutoFix              bool
+	ShellMode            string
+	AllowedShellCommands []string
+	ReviewTitle          string
+	DoctorTitle          string
+	TimeoutSeconds       int
+	ProbeTimeout         int
+	MaxInputBytes        int64
+	MaxImageBytes        int64
+	MaxAttachments       int
+	Preflight            bool
+	Runner               runtime.Runner
+	GitBinary            string
 }
 
 // Backend implements review.Backend for the OpenCode CLI.
@@ -168,6 +170,12 @@ func New(cfg Config) (*Backend, error) {
 	if cfg.GitBinary == "" {
 		cfg.GitBinary = DefaultGitBinary
 	}
+	shellMode, allowedShellCommands, err := normalizeShellOptions(cfg.ShellMode, cfg.AllowedShellCommands)
+	if err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+	}
+	cfg.ShellMode = shellMode
+	cfg.AllowedShellCommands = allowedShellCommands
 	if cfg.MaxSteps == 0 {
 		cfg.MaxSteps = DefaultMaxSteps
 	}
@@ -334,12 +342,14 @@ func (b *Backend) Doctor(ctx context.Context, model review.Model) error {
 		return err
 	}
 	if _, err := BuildConfigContent(ConfigOptions{
-		MaxSteps:     b.cfg.MaxSteps,
-		AutoFix:      b.cfg.AutoFix,
-		Model:        cliModel(model),
-		Provider:     model.Provider,
-		Effort:       model.Effort,
-		ModelOptions: b.cfg.ModelOptions,
+		MaxSteps:             b.cfg.MaxSteps,
+		AutoFix:              b.cfg.AutoFix,
+		ShellMode:            b.cfg.ShellMode,
+		AllowedShellCommands: b.cfg.AllowedShellCommands,
+		Model:                cliModel(model),
+		Provider:             model.Provider,
+		Effort:               model.Effort,
+		ModelOptions:         b.cfg.ModelOptions,
 	}); err != nil {
 		return err
 	}
@@ -617,14 +627,16 @@ func (b *Backend) configContent(request review.ExecutionRequest) (string, error)
 		diffTip = git.HeadSHA
 	}
 	return BuildConfigContent(ConfigOptions{
-		MaxSteps:     b.cfg.MaxSteps,
-		AutoFix:      b.cfg.AutoFix,
-		Model:        cliModel(request.Model),
-		Provider:     request.Model.Provider,
-		Effort:       request.Model.Effort,
-		DiffBase:     diffBase,
-		DiffTip:      diffTip,
-		ModelOptions: b.cfg.ModelOptions,
+		MaxSteps:             b.cfg.MaxSteps,
+		AutoFix:              b.cfg.AutoFix,
+		ShellMode:            b.cfg.ShellMode,
+		AllowedShellCommands: b.cfg.AllowedShellCommands,
+		Model:                cliModel(request.Model),
+		Provider:             request.Model.Provider,
+		Effort:               request.Model.Effort,
+		DiffBase:             diffBase,
+		DiffTip:              diffTip,
+		ModelOptions:         b.cfg.ModelOptions,
 	})
 }
 

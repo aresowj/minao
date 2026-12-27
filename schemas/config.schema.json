@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/aresowj/minao/main/schemas/config.schema.json",
   "title": "Minao configuration",
-  "description": "Versioned Minao config.json documents (and the providers/aliases overlay shape used by personal providers.json). Version 1 keeps legacy selection fields; version 2 adds named trusted review profiles. The embedded provider registry is a separate full registry document.",
+  "description": "Versioned Minao config.json documents (and the providers/aliases overlay shape used by personal providers.json). Version 1 keeps legacy selection fields; version 2 adds named trusted review profiles and trusted review shell permissions. The embedded provider registry is a separate full registry document.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -42,6 +42,9 @@
     "modelOptions": {
       "$ref": "#/$defs/modelOptions"
     },
+    "permissions": {
+      "$ref": "#/$defs/reviewPermissions"
+    },
     "providers": {
       "type": "object",
       "additionalProperties": {
@@ -62,7 +65,8 @@
           "const": 1
         },
         "profile": false,
-        "profiles": false
+        "profiles": false,
+        "permissions": false
       }
     },
     {
@@ -335,6 +339,72 @@
       "else": {
         "description": "Shorthand backend-specific request body object (legacy compatibility)."
       }
+    },
+    "reviewPermissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "shell": {
+          "type": "string",
+          "enum": [
+            "",
+            "read-only",
+            "allowlist",
+            "full"
+          ]
+        },
+        "allowedCommands": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "pattern": "^[^\\x00-\\x1F\\x7F():]+$",
+            "allOf": [
+              {
+                "pattern": "\\S"
+              },
+              {
+                "not": {
+                  "pattern": "^[\\s*]+$"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "shell": {
+                "const": "allowlist"
+              }
+            },
+            "required": [
+              "shell"
+            ]
+          },
+          "then": {
+            "required": [
+              "allowedCommands"
+            ],
+            "properties": {
+              "allowedCommands": {
+                "minItems": 1
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "allowedCommands": {
+                "maxItems": 0
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }
