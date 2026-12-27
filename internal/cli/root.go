@@ -915,6 +915,8 @@ Review flags:
   --backend <id>         Require a specific backend adapter.
   --model <id>           Explicit model selection (no fallback).
   --effort <value>       Model effort override.
+  --shell-mode <mode>    Review shell policy: read-only (default), allowlist, or full.
+  --allow-shell <pattern> Allow one shell command pattern; repeatable; implies allowlist.
   --format json|markdown Output format (default markdown).
   --dry-run              Print a safe preview; no model call, auth, or setup.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).

@@ -9,7 +9,7 @@ settings, binaries, endpoints, or policy changes.
 
 Configuration is loaded in descending precedence:
 
-1. **Explicit CLI settings** (`provider`, `model`, `effort`, `modelOptions`)
+1. **Explicit CLI settings** (`provider`, `model`, `effort`, `modelOptions`, `permissions`)
 2. **Trusted project config**: `<root>/.minao/config.json`
 3. **Personal config**: `os.UserConfigDir()/minao/config.json` and
    `os.UserConfigDir()/minao/providers.json`
@@ -21,7 +21,8 @@ overlay that sets only one clears the lower layer's other field: a
 `provider`-only override falls back to that provider's default model, and a
 `model`-only override infers the provider from the model. `modelOptions` merge
 per selector and per provider key, so a higher layer replaces only the entries
-it names.
+it names. Higher-precedence trusted layers replace `permissions` as a whole
+when specified.
 
 Version 2 config documents also accept named `profiles` and a selected
 `profile`. Profile definitions merge by name as **whole records**: a
@@ -253,8 +254,9 @@ by personal `providers.json`) are described by `schemas/config.schema.json`.
 The embedded `internal/provider/assets/providers.json` file is a full registry
 document described in the Registry schema section above; it is not validated
 by the config schema. Config version 1 keeps its original fields and semantics.
-Version 2 explicitly adds `profile` and `profiles`; any `profile` or `profiles`
-field in a version 1 (or unversioned) document is rejected, even when empty.
+Version 2 explicitly adds `profile`, `profiles`, and `permissions`; any
+`profile`, `profiles`, or `permissions` field in a version 1 (or unversioned)
+document is rejected, even when empty.
 
 `config.json` version 1 (personal or trusted project `.minao/config.json`):
 
@@ -337,6 +339,41 @@ The same precedence and trust rules apply to profiles: an untrusted project
 config (including profiles) is ignored entirely, and CI reads profiles only
 from the separate policy root.
 
+### Review shell permissions (version 2)
+
+Trusted version 2 configuration may set `permissions` to widen shell access for
+review agents. The default is strictly read-only:
+
+```json
+{
+  "version": 2,
+  "permissions": {
+    "shell": "allowlist",
+    "allowedCommands": ["go test *", "npm run lint"]
+  }
+}
+```
+
+- `shell`: `""` or `"read-only"` (default), `"allowlist"`, or `"full"`. Any
+  other value is rejected.
+- `allowedCommands`: required and non-empty only when `shell` is `"allowlist"`,
+  and must be empty/omitted for every other mode. Each entry is trimmed,
+  non-empty, at most 256 characters, at most 64 entries, contains no control
+  characters, and cannot be bare `"*"` (use `"shell": "full"` instead).
+- `shell: "allowlist"` keeps the read-only shell deny and adds one allow rule
+  per entry plus the bounded git read rules and dangerous git flag denies.
+  `shell: "full"` allows shell broadly while keeping `.env` read denies,
+  external-directory denial, and question/subagent denies.
+
+Permissions merge with normal trusted-configuration precedence (explicit CLI
+flags, trusted project `.minao/config.json`, personal `config.json`, then the
+read-only default), and a higher layer replaces the whole `permissions` record
+when specified. Untrusted project `.minao/config.json` is ignored entirely, so
+a reviewed repository can never widen shell permissions; CI reads permissions
+only from its separate trusted policy root. Review profiles cannot declare or
+change permissions. Equivalent CLI overrides are `--shell-mode` and repeatable
+`--allow-shell`.
+
 ### Profile opt-in and compatibility
 
 Profiles are opt-in: defining `profiles` in a version 2 document is validated
@@ -351,7 +388,7 @@ unsafe or untrusted configuration cannot define profiles because untrusted
 project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
-semantics; version 2 adds profiles. Both versions are parsed strictly, reject
+semantics; version 2 adds profiles and review shell permissions. Both versions are parsed strictly, reject
 unknown fields and unsupported versions, and are documented by
 `schemas/config.schema.json`. Additive configuration fields may appear in a
 compatible way, while breaking changes require explicit versioning and

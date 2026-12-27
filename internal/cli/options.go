@@ -93,6 +93,9 @@ type ReviewOptions struct {
 	Backend         string
 	Model           string
 	Effort          string
+	ShellMode       string
+	ShellModeSet    bool
+	AllowShell      []string
 	Format          output.Format
 	Publish         bool
 	Reviewers       []string
@@ -185,7 +188,24 @@ func (o *ReviewOptions) Validate() error {
 	if _, err := output.ParseFormat(string(o.Format)); err != nil {
 		return err
 	}
+	if _, err := o.reviewPermissions(); err != nil {
+		return fmt.Errorf("invalid review shell permissions: %w", err)
+	}
 	return nil
+}
+
+func (o ReviewOptions) reviewPermissions() (provider.ReviewPermissions, error) {
+	if !o.ShellModeSet && strings.TrimSpace(o.ShellMode) == "" && len(o.AllowShell) == 0 {
+		return provider.ReviewPermissions{}, nil
+	}
+	shell := o.ShellMode
+	if strings.TrimSpace(shell) == "" && len(o.AllowShell) > 0 {
+		shell = provider.ReviewShellAllowlist
+	}
+	return provider.NormalizeReviewPermissions(provider.ReviewPermissions{
+		Shell:           shell,
+		AllowedCommands: append([]string(nil), o.AllowShell...),
+	})
 }
 
 // DoctorOptions is the parsed doctor invocation.
@@ -318,6 +338,24 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Effort = value
+		case "shell-mode":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			switch value {
+			case provider.ReviewShellReadOnly, provider.ReviewShellAllowlist, provider.ReviewShellFull:
+			default:
+				return ReviewOptions{}, fmt.Errorf("--shell-mode must be read-only, allowlist, or full")
+			}
+			opts.ShellMode = value
+			opts.ShellModeSet = true
+		case "allow-shell":
+			value, err := flagValue(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.AllowShell = append(opts.AllowShell, value)
 		case "format":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {
@@ -361,6 +399,17 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 		default:
 			return ReviewOptions{}, fmt.Errorf("unknown flag --%s", name)
 		}
+	}
+	if len(opts.AllowShell) > 0 && !opts.ShellModeSet {
+		opts.ShellMode = provider.ReviewShellAllowlist
+	}
+	if opts.ShellModeSet || len(opts.AllowShell) > 0 {
+		permissions, err := opts.reviewPermissions()
+		if err != nil {
+			return ReviewOptions{}, err
+		}
+		opts.ShellMode = permissions.Shell
+		opts.AllowShell = permissions.AllowedCommands
 	}
 	return opts, nil
 }

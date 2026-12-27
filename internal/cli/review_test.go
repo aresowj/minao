@@ -988,3 +988,73 @@ func TestReviewProfileHTTPFallbackBuildsBackendWithRouteModel(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewShellFlagParsingLocal(t *testing.T) {
+	opts, err := parseReviewArgs([]string{
+		"file.txt",
+		"--shell-mode", "allowlist",
+		"--allow-shell", " go test * ",
+		"--allow-shell=npm run lint",
+	})
+	if err != nil {
+		t.Fatalf("parseReviewArgs: %v", err)
+	}
+	if opts.ShellMode != "allowlist" {
+		t.Fatalf("shell mode = %q, want allowlist", opts.ShellMode)
+	}
+	if len(opts.AllowShell) != 2 || opts.AllowShell[0] != "go test *" || opts.AllowShell[1] != "npm run lint" {
+		t.Fatalf("allow shell = %v", opts.AllowShell)
+	}
+	perms, err := opts.reviewPermissions()
+	if err != nil || perms.Shell != "allowlist" || len(perms.AllowedCommands) != 2 {
+		t.Fatalf("reviewPermissions = %+v, %v", perms, err)
+	}
+
+	opts, err = parseReviewArgs([]string{"file.txt", "--allow-shell", "go test *"})
+	if err != nil {
+		t.Fatalf("parseReviewArgs allow-shell only: %v", err)
+	}
+	if opts.ShellMode != "allowlist" {
+		t.Fatalf("allow-shell without --shell-mode = %q, want allowlist", opts.ShellMode)
+	}
+	perms, err = opts.reviewPermissions()
+	if err != nil || perms.Shell != "allowlist" || len(perms.AllowedCommands) != 1 || perms.AllowedCommands[0] != "go test *" {
+		t.Fatalf("inferred allowlist permissions = %+v, %v", perms, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"unknown mode", []string{"file.txt", "--shell-mode", "sandbox"}},
+		{"read-only with allow-shell", []string{"file.txt", "--shell-mode", "read-only", "--allow-shell", "go test *"}},
+		{"full with allow-shell", []string{"file.txt", "--shell-mode", "full", "--allow-shell", "go test *"}},
+		{"allowlist missing commands", []string{"file.txt", "--shell-mode", "allowlist"}},
+		{"bare star", []string{"file.txt", "--shell-mode", "allowlist", "--allow-shell", "*"}},
+		{"empty pattern", []string{"file.txt", "--shell-mode", "allowlist", "--allow-shell", "   "}},
+		{"missing allow-shell value", []string{"file.txt", "--allow-shell"}},
+		{"missing shell-mode value", []string{"file.txt", "--shell-mode"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseReviewArgs(tc.args); err == nil {
+				t.Fatalf("parseReviewArgs(%v) accepted invalid shell flags", tc.args)
+			}
+		})
+	}
+
+	opts, err = parseReviewArgs([]string{"file.txt", "--shell-mode", "read-only"})
+	if err != nil || opts.ShellMode != "read-only" {
+		t.Fatalf("read-only parse = %+v, %v", opts, err)
+	}
+	opts, err = parseReviewArgs([]string{"file.txt", "--shell-mode", "full"})
+	if err != nil || opts.ShellMode != "full" {
+		t.Fatalf("full parse = %+v, %v", opts, err)
+	}
+
+	usage := reviewUsage()
+	for _, want := range []string{"--shell-mode", "--allow-shell"} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("review usage missing %q", want)
+		}
+	}
+}

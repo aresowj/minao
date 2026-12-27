@@ -1323,3 +1323,135 @@ func TestExplicitlyEmptySourceEnvIgnoresHostEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareNativeReviewShellModesLocal(t *testing.T) {
+	prepareNative := func(t *testing.T, opts Options) *PreparedExecution {
+		t.Helper()
+		workspace := t.TempDir()
+		if err := os.Mkdir(filepath.Join(workspace, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		opts.Binary = dummyExecutable(t)
+		opts.TempParent = t.TempDir()
+		adapter, err := New(opts)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		req := baseRequest()
+		req.Context.Git = &review.GitScope{
+			BaseSHA:   strings.Repeat("1", 40),
+			MergeBase: strings.Repeat("2", 40),
+			HeadSHA:   strings.Repeat("3", 40),
+		}
+		req.Context.Workspace = workspace
+		prepared, err := adapter.Prepare(context.Background(), req)
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		return prepared
+	}
+
+	t.Run("default and read-only identical", func(t *testing.T) {
+		defaultPrepared := prepareNative(t, Options{})
+		defer defaultPrepared.Close()
+		readOnlyPrepared := prepareNative(t, Options{ShellMode: "read-only"})
+		defer readOnlyPrepared.Close()
+		if got, want := flagValues(defaultPrepared.Args, "--allowedTools"), flagValues(readOnlyPrepared.Args, "--allowedTools"); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("read-only allowedTools = %v, want %v", want, got)
+		}
+		defaultDenied := flagValues(defaultPrepared.Args, "--disallowedTools")
+		readOnlyDenied := flagValues(readOnlyPrepared.Args, "--disallowedTools")
+		if strings.Join(defaultDenied, ",") != strings.Join(readOnlyDenied, ",") {
+			t.Fatalf("read-only disallowedTools = %v, want %v", readOnlyDenied, defaultDenied)
+		}
+		for _, want := range []string{
+			"ScheduleWakeup", "WebFetch", "WebSearch",
+			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+		} {
+			if !hasArg(readOnlyDenied, want) {
+				t.Errorf("read-only disallowedTools missing %q: %v", want, readOnlyDenied)
+			}
+		}
+	})
+
+	t.Run("allowlist formats Bash rules", func(t *testing.T) {
+		prepared := prepareNative(t, Options{
+			ShellMode:            "allowlist",
+			AllowedShellCommands: []string{"go test   *", "npm run lint"},
+		})
+		defer prepared.Close()
+		allowed := flagValues(prepared.Args, "--allowedTools")
+		for _, want := range []string{
+			"Read", "Grep", "Glob", "Bash(git blame:*)", "Bash(git status:*)",
+			"Bash(go test:*)", "Bash(npm run lint)",
+		} {
+			if !hasArg(allowed, want) {
+				t.Errorf("allowlist allowedTools missing %q: %v", want, allowed)
+			}
+		}
+		if hasArg(allowed, "Bash") {
+			t.Errorf("allowlist must not allow bare Bash: %v", allowed)
+		}
+		denied := flagValues(prepared.Args, "--disallowedTools")
+		for _, want := range []string{
+			"ScheduleWakeup", "WebFetch", "WebSearch",
+			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+		} {
+			if !hasArg(denied, want) {
+				t.Errorf("allowlist disallowedTools missing %q: %v", want, denied)
+			}
+		}
+	})
+
+	t.Run("full allows Bash and lifts git read denies", func(t *testing.T) {
+		prepared := prepareNative(t, Options{ShellMode: "full"})
+		defer prepared.Close()
+		allowed := flagValues(prepared.Args, "--allowedTools")
+		if !hasArg(allowed, "Bash") {
+			t.Fatalf("full allowedTools missing Bash: %v", allowed)
+		}
+		denied := flagValues(prepared.Args, "--disallowedTools")
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if hasArg(denied, forbidden) {
+				t.Errorf("full disallowedTools must not include %q: %v", forbidden, denied)
+			}
+		}
+		for _, want := range []string{"ScheduleWakeup", "WebFetch", "WebSearch"} {
+			if !hasArg(denied, want) {
+				t.Errorf("full disallowedTools missing %q: %v", want, denied)
+			}
+		}
+	})
+
+	t.Run("standalone material stays locked down with full mode", func(t *testing.T) {
+		opts := Options{
+			Binary:     dummyExecutable(t),
+			TempParent: t.TempDir(),
+			ShellMode:  "full",
+		}
+		adapter, err := New(opts)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		prepared, err := adapter.Prepare(context.Background(), baseRequest())
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		defer prepared.Close()
+		if prepared.Mode != ModeHeadlessPrompt {
+			t.Fatalf("mode = %s, want headless_prompt", prepared.Mode)
+		}
+		if hasArg(prepared.Args, "--allowedTools") {
+			t.Errorf("standalone full mode must not expose allowedTools: %v", prepared.Args)
+		}
+		if flag := argValue(t, prepared.Args, "--tools"); flag != "" {
+			t.Errorf("--tools = %q, want empty", flag)
+		}
+		denied := flagValues(prepared.Args, "--disallowedTools")
+		for _, want := range []string{"ScheduleWakeup", "WebFetch", "WebSearch", "Bash"} {
+			if !hasArg(denied, want) {
+				t.Errorf("standalone disallowedTools missing %q: %v", want, denied)
+			}
+		}
+	})
+}

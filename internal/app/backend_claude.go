@@ -16,16 +16,19 @@ func claudeDefinition() backend.Definition {
 }
 
 func claudeOptions(rp provider.ResolvedProvider, opts backend.BuildOptions) claude.Options {
+	permissions := opts.Config.Settings.Permissions
 	claudeOpts := claude.Options{
-		Binary:            binaryFor(opts, rp),
-		Home:              opts.Home,
-		TempParent:        opts.TempParent,
-		SourceEnv:         opts.SourceEnv,
-		PathEnv:           opts.PathEnv,
-		Credentials:       declaredCredentials(opts.LookupEnv, rp.Provider),
-		AllowProfileAuth:  opts.AllowProfileAuth,
-		MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
-		MaxTimeoutSeconds: rp.Harness.Capabilities.MaxTimeoutSeconds,
+		Binary:               binaryFor(opts, rp),
+		Home:                 opts.Home,
+		TempParent:           opts.TempParent,
+		SourceEnv:            opts.SourceEnv,
+		PathEnv:              opts.PathEnv,
+		Credentials:          declaredCredentials(opts.LookupEnv, rp.Provider),
+		AllowProfileAuth:     opts.AllowProfileAuth,
+		MaxInputBytes:        int64(rp.Harness.Capabilities.MaxInputBytes),
+		MaxTimeoutSeconds:    rp.Harness.Capabilities.MaxTimeoutSeconds,
+		ShellMode:            permissions.Shell,
+		AllowedShellCommands: append([]string(nil), permissions.AllowedCommands...),
 	}
 	if opts.FixEnabled {
 		claudeOpts.FixPolicy = claude.FixPolicy{

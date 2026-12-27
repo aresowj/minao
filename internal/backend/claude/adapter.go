@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/review"
@@ -153,6 +154,13 @@ type Options struct {
 	MaxTurns int
 	// FixPolicy is the caller's verified write authorization. Default read-only.
 	FixPolicy FixPolicy
+	// ShellMode is the trusted review shell policy: "" or "read-only"
+	// (default), "allowlist", or "full". It only applies to native review runs
+	// without auto-fix; standalone material review stays locked down.
+	ShellMode string
+	// AllowedShellCommands are the trusted shell allow patterns used when
+	// ShellMode is "allowlist".
+	AllowedShellCommands []string
 }
 
 // Adapter implements review.Backend for the local Claude Code binary.
@@ -170,6 +178,12 @@ func New(opts Options) (*Adapter, error) {
 	opts.Credentials = cloneStringMap(opts.Credentials)
 	opts.ExtraEnv = cloneStringMap(opts.ExtraEnv)
 	opts.SourceEnv = runtime.CloneEnv(opts.SourceEnv)
+	shellMode, allowedShellCommands, err := normalizeClaudeShellOptions(opts.ShellMode, opts.AllowedShellCommands)
+	if err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+	}
+	opts.ShellMode = shellMode
+	opts.AllowedShellCommands = allowedShellCommands
 	if opts.MaxInputBytes < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("MaxInputBytes must not be negative"))
 	}
@@ -561,14 +575,16 @@ func (a *Adapter) Prepare(ctx context.Context, request review.ExecutionRequest) 
 	timeout := time.Duration(timeoutSeconds) * time.Second
 
 	args, stdin, err := buildLocalInvocation(invocationInput{
-		Request:     request,
-		Mode:        mode,
-		Effort:      effort,
-		MaxTurns:    a.maxTurns(),
-		Home:        a.realHome(),
-		Workspace:   workspace,
-		FixPolicy:   fixPolicy,
-		Attachments: attachments,
+		Request:              request,
+		Mode:                 mode,
+		Effort:               effort,
+		MaxTurns:             a.maxTurns(),
+		Home:                 a.realHome(),
+		Workspace:            workspace,
+		FixPolicy:            fixPolicy,
+		Attachments:          attachments,
+		ShellMode:            a.opts.ShellMode,
+		AllowedShellCommands: a.opts.AllowedShellCommands,
 	})
 	if err != nil {
 		return cleanup(err)
@@ -809,14 +825,83 @@ func addJSONSecrets(redactor *runtime.Redactor, data []byte) {
 }
 
 type invocationInput struct {
-	Request     review.ExecutionRequest
-	Mode        Mode
-	Effort      string
-	MaxTurns    int
-	Home        string
-	Workspace   string
-	FixPolicy   FixPolicy
-	Attachments []preparedAttachment
+	Request              review.ExecutionRequest
+	Mode                 Mode
+	Effort               string
+	MaxTurns             int
+	Home                 string
+	Workspace            string
+	FixPolicy            FixPolicy
+	Attachments          []preparedAttachment
+	ShellMode            string
+	AllowedShellCommands []string
+}
+
+func normalizeClaudeShellOptions(shellMode string, commands []string) (string, []string, error) {
+	mode := strings.TrimSpace(shellMode)
+	switch mode {
+	case "", "read-only", "allowlist", "full":
+	default:
+		return "", nil, fmt.Errorf("permissions.shell must be read-only, allowlist, or full")
+	}
+	if len(commands) > 64 {
+		return "", nil, fmt.Errorf("permissions.allowedCommands must contain at most 64 entries")
+	}
+	var cleaned []string
+	if len(commands) > 0 {
+		cleaned = make([]string, 0, len(commands))
+		for i, raw := range commands {
+			for _, r := range raw {
+				if r < 0x20 || r == 0x7f {
+					return "", nil, fmt.Errorf("permissions.allowedCommands[%d] contains control characters", i)
+				}
+			}
+			command := strings.TrimSpace(raw)
+			if command == "" {
+				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be empty", i)
+			}
+			if utf8.RuneCountInString(command) > 256 {
+				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must be at most 256 characters", i)
+			}
+			if strings.ContainsAny(command, "():") {
+				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not contain '(', ')', or ':'", i)
+			}
+			if isWildcardOnlyCommand(command) {
+				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be wildcard-only; use shell \"full\" for unrestricted shell", i)
+			}
+			cleaned = append(cleaned, command)
+		}
+	}
+	switch mode {
+	case "allowlist":
+		if len(cleaned) == 0 {
+			return "", nil, fmt.Errorf("permissions.allowedCommands must not be empty when shell is \"allowlist\"")
+		}
+	default:
+		if len(cleaned) > 0 {
+			return "", nil, fmt.Errorf("permissions.allowedCommands requires shell \"allowlist\"")
+		}
+		cleaned = nil
+	}
+	return mode, cleaned, nil
+}
+
+func isWildcardOnlyCommand(command string) bool {
+	for _, r := range command {
+		if r != '*' && r != ' ' && r != '\t' {
+			return false
+		}
+	}
+	return command != ""
+}
+
+func claudeShellRule(command string) string {
+	command = strings.TrimSpace(command)
+	if strings.HasSuffix(command, " *") {
+		prefix := strings.TrimSpace(strings.TrimSuffix(command, "*"))
+		return "Bash(" + prefix + ":*)"
+	}
+	return "Bash(" + command + ")"
 }
 
 func buildLocalInvocation(in invocationInput) ([]string, []byte, error) {
@@ -842,11 +927,23 @@ func buildLocalInvocation(in invocationInput) ([]string, []byte, error) {
 		args = append(args, claudeDisallowedRules(true, in.Home, in.Workspace)...)
 		args = append(args, "--permission-mode", "dontAsk")
 	case in.Mode == ModeNativeReview:
+		allowed := []string{"Read", "Grep", "Glob", "Bash(git blame:*)", "Bash(git status:*)"}
+		disallowed := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
+		switch strings.TrimSpace(in.ShellMode) {
+		case "allowlist":
+			for _, command := range in.AllowedShellCommands {
+				allowed = append(allowed, claudeShellRule(command))
+			}
+			disallowed = append(disallowed, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)")
+		case "full":
+			allowed = append(allowed, "Bash")
+		default:
+			disallowed = append(disallowed, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)")
+		}
 		args = append(args, "--allowedTools")
-		args = append(args, "Read", "Grep", "Glob", "Bash(git blame:*)", "Bash(git status:*)")
+		args = append(args, allowed...)
 		args = append(args, "--disallowedTools")
-		args = append(args, "ScheduleWakeup", "WebFetch", "WebSearch",
-			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)")
+		args = append(args, disallowed...)
 		args = append(args, "--permission-mode", "dontAsk")
 	default:
 		// Standalone material is supplied inline; expose no filesystem or

@@ -1457,3 +1457,225 @@ func TestConfigSchemaValidatesSampleDocuments(t *testing.T) {
 		t.Fatalf("loader rejected schema-valid max criteria array: %v", err)
 	}
 }
+
+func TestReviewPermissionsValidationV2Local(t *testing.T) {
+	loadConfig := func(t *testing.T, content string) (Config, error) {
+		t.Helper()
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), content)
+		return Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true})
+	}
+
+	t.Run("valid v2 permission modes", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			content string
+			want    ReviewPermissions
+		}{
+			{"read-only default", `{"version":2,"permissions":{"shell":"read-only"}}`, ReviewPermissions{Shell: "read-only"}},
+			{"full", `{"version":2,"permissions":{"shell":"full"}}`, ReviewPermissions{Shell: "full"}},
+			{"allowlist trimmed", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":[" go test * ","npm run lint"]}}`, ReviewPermissions{Shell: "allowlist", AllowedCommands: []string{"go test *", "npm run lint"}}},
+			{"omitted", `{"version":2,"provider":"deepseek"}`, ReviewPermissions{}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				loaded, err := loadConfig(t, tc.content)
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				if !reflect.DeepEqual(loaded.Settings.Permissions, tc.want) {
+					t.Fatalf("permissions = %+v, want %+v", loaded.Settings.Permissions, tc.want)
+				}
+			})
+		}
+	})
+
+	errorCases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{"v1 permissions rejected", `{"version":1,"permissions":{}}`, "permissions require config version 2"},
+		{"v1 permissions shell rejected", `{"version":1,"permissions":{"shell":"full"}}`, "permissions require config version 2"},
+		{"unversioned permissions rejected", `{"permissions":{"shell":"full"}}`, "permissions require config version 2"},
+		{"unknown shell", `{"version":2,"permissions":{"shell":"sandbox"}}`, "permissions.shell"},
+		{"allowlist without commands", `{"version":2,"permissions":{"shell":"allowlist"}}`, "must not be empty"},
+		{"allowlist empty commands", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":[]}}`, "must not be empty"},
+		{"read-only with commands", `{"version":2,"permissions":{"shell":"read-only","allowedCommands":["go test *"]}}`, "requires shell"},
+		{"full with commands", `{"version":2,"permissions":{"shell":"full","allowedCommands":["go test *"]}}`, "requires shell"},
+		{"empty shell with commands", `{"version":2,"permissions":{"allowedCommands":["go test *"]}}`, "requires shell"},
+		{"bare star", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["*"]}}`, "wildcard-only"},
+		{"padded star", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["  *  "]}}`, "wildcard-only"},
+		{"double star", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["**"]}}`, "wildcard-only"},
+		{"spaced stars", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["* *"]}}`, "wildcard-only"},
+		{"parentheses", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["echo )"]}}`, "must not contain"},
+		{"colon", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["go test:*"]}}`, "must not contain"},
+		{"empty command", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["   "]}}`, "must not be empty"},
+		{"newline command", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["go test *\nrm -rf"]}}`, "control"},
+		{"carriage return command", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["go test *\r"]}}`, "control"},
+		{"too long command", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["` + strings.Repeat("x", 257) + `"]}}`, "at most 256"},
+		{"too many commands", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":[` + strings.Repeat(`"go test *",`, 64) + `"go test *"]}}`, "at most 64"},
+		{"profile cannot set permissions", `{"version":2,"profiles":{"fast":{"provider":"deepseek","permissions":{"shell":"full"}}}}`, "unknown field"},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadConfig(t, tc.content)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewPermissionsPrecedenceTrustAndMergeLocal(t *testing.T) {
+	temp := t.TempDir()
+	personalDir := filepath.Join(temp, "personal")
+	projectRoot := filepath.Join(temp, "project")
+
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 2,
+	  "permissions": {
+	    "shell": "allowlist",
+	    "allowedCommands": ["go test *"]
+	  }
+	}`)
+	writeTestFile(t, projectConfigPath(projectRoot), `{
+	  "version": 2,
+	  "permissions": {"shell": "full"}
+	}`)
+
+	// Untrusted project config cannot widen personal allowlist permissions.
+	untrusted, err := Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot})
+	if err != nil {
+		t.Fatalf("Load untrusted project: %v", err)
+	}
+	if !reflect.DeepEqual(untrusted.Settings.Permissions, ReviewPermissions{
+		Shell:           "allowlist",
+		AllowedCommands: []string{"go test *"},
+	}) {
+		t.Fatalf("untrusted project widened permissions: %+v", untrusted.Settings.Permissions)
+	}
+
+	// A trusted project layer replaces the whole permissions record.
+	trusted, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("Load trusted project: %v", err)
+	}
+	if trusted.Settings.Permissions.Shell != "full" || len(trusted.Settings.Permissions.AllowedCommands) != 0 {
+		t.Fatalf("trusted project permissions = %+v", trusted.Settings.Permissions)
+	}
+
+	// A higher layer without permissions retains the lower trusted record.
+	writeTestFile(t, projectConfigPath(projectRoot), `{"version":2,"provider":"deepseek"}`)
+	retained, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("Load retained: %v", err)
+	}
+	if retained.Settings.Permissions.Shell != "allowlist" || len(retained.Settings.Permissions.AllowedCommands) != 1 {
+		t.Fatalf("omitted project permissions did not retain lower layer: %+v", retained.Settings.Permissions)
+	}
+
+	// Explicit CLI permissions have highest precedence, including explicit
+	// read-only to narrow a higher-permission lower layer.
+	explicit, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+		Explicit:           Settings{Permissions: ReviewPermissions{Shell: "read-only"}},
+	})
+	if err != nil {
+		t.Fatalf("Load explicit: %v", err)
+	}
+	if explicit.Settings.Permissions.Shell != "read-only" || len(explicit.Settings.Permissions.AllowedCommands) != 0 {
+		t.Fatalf("explicit permissions = %+v", explicit.Settings.Permissions)
+	}
+	if len(explicit.Sources) == 0 || explicit.Sources[len(explicit.Sources)-1] != "explicit" {
+		t.Fatalf("explicit permission source missing: %v", explicit.Sources)
+	}
+
+	// ApplyExplicit follows the same replacement semantics.
+	applied, err := trusted.ApplyExplicit(Settings{Permissions: ReviewPermissions{
+		Shell:           "allowlist",
+		AllowedCommands: []string{"npm run lint"},
+	}})
+	if err != nil {
+		t.Fatalf("ApplyExplicit: %v", err)
+	}
+	if applied.Settings.Permissions.Shell != "allowlist" || !reflect.DeepEqual(applied.Settings.Permissions.AllowedCommands, []string{"npm run lint"}) {
+		t.Fatalf("applied permissions = %+v", applied.Settings.Permissions)
+	}
+	if trusted.Settings.Permissions.Shell != "full" {
+		t.Fatalf("ApplyExplicit mutated receiver permissions: %+v", trusted.Settings.Permissions)
+	}
+
+	// Invalid explicit permissions are rejected.
+	if _, err := Load(LoadOptions{
+		ConfigDir: emptyConfigDir(t),
+		Explicit:  Settings{Permissions: ReviewPermissions{Shell: "allowlist"}},
+	}); err == nil || !strings.Contains(err.Error(), "must not be empty") {
+		t.Fatalf("invalid explicit permissions error = %v", err)
+	}
+}
+
+func TestReviewPermissionsSchemaLocal(t *testing.T) {
+	schemaData, err := os.ReadFile(filepath.Join("..", "..", "schemas", "config.schema.json"))
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.Draft = jsonschema.Draft2020
+	if err := compiler.AddResource("config.schema.json", strings.NewReader(string(schemaData))); err != nil {
+		t.Fatalf("add schema resource: %v", err)
+	}
+	schema, err := compiler.Compile("config.schema.json")
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+	validate := func(name, doc string) {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal([]byte(doc), &value); err != nil {
+			t.Fatalf("%s: invalid test JSON: %v", name, err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Fatalf("%s: schema validation failed: %v", name, err)
+		}
+	}
+	reject := func(name, doc string) {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal([]byte(doc), &value); err != nil {
+			t.Fatalf("%s: invalid test JSON: %v", name, err)
+		}
+		if err := schema.Validate(value); err == nil {
+			t.Fatalf("%s: schema unexpectedly accepted document", name)
+		}
+	}
+	validate("v2 read-only", `{"version":2,"permissions":{"shell":"read-only"}}`)
+	validate("v2 full", `{"version":2,"permissions":{"shell":"full"}}`)
+	validate("v2 allowlist", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["go test *","npm run lint"]}}`)
+	reject("v1 permissions", `{"version":1,"permissions":{}}`)
+	reject("v1 permissions shell", `{"version":1,"permissions":{"shell":"full"}}`)
+	reject("unversioned permissions", `{"permissions":{"shell":"full"}}`)
+	reject("unknown shell", `{"version":2,"permissions":{"shell":"sandbox"}}`)
+	reject("allowlist without commands", `{"version":2,"permissions":{"shell":"allowlist"}}`)
+	reject("allowlist empty commands", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":[]}}`)
+	reject("full with commands", `{"version":2,"permissions":{"shell":"full","allowedCommands":["go test *"]}}`)
+	reject("bare star", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["*"]}}`)
+	reject("padded star", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["  *  "]}}`)
+	reject("double star", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["**"]}}`)
+	reject("spaced stars", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["* *"]}}`)
+	reject("parentheses", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["echo )"]}}`)
+	reject("colon", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["go test:*"]}}`)
+	reject("control char", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["go test *\nrm"]}}`)
+	reject("too many commands", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":[`+strings.Repeat(`"x",`, 64)+`"x"]}}`)
+	reject("too long command", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["`+strings.Repeat("x", 257)+`"]}}`)
+}

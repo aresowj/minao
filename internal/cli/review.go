@@ -69,11 +69,17 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
+	permissions, err := opts.reviewPermissions()
+	if err != nil {
+		app.fail(err)
+		return ExitInvalid
+	}
 	cfg, err := app.loadConfig(provider.Settings{
-		Provider: opts.Provider,
-		Profile:  opts.Profile,
-		Model:    opts.Model,
-		Effort:   opts.Effort,
+		Provider:    opts.Provider,
+		Profile:     opts.Profile,
+		Model:       opts.Model,
+		Effort:      opts.Effort,
+		Permissions: permissions,
 	})
 	if err != nil {
 		app.fail(err)

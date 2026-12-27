@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
 )
@@ -23,16 +24,119 @@ const (
 	ConfigVersionV1 = 1
 	// maxConfigFileBytes bounds trusted configuration input.
 	maxConfigFileBytes = 1 << 20
+	// Review shell permission modes accepted in trusted configuration.
+	ReviewShellReadOnly  = "read-only"
+	ReviewShellAllowlist = "allowlist"
+	ReviewShellFull      = "full"
+	// maxReviewAllowedCommands and maxReviewAllowedCommandChars bound the
+	// trusted shell allowlist.
+	maxReviewAllowedCommands     = 64
+	maxReviewAllowedCommandChars = 256
 )
+
+// ReviewPermissions is the trusted shell policy for review runs. The zero
+// value is strictly read-only. Untrusted repository configuration is ignored
+// by Load and can never widen these permissions.
+type ReviewPermissions struct {
+	Shell           string   `json:"shell,omitempty"`
+	AllowedCommands []string `json:"allowedCommands,omitempty"`
+}
+
+// Clone returns a defensive copy of p.
+func (p ReviewPermissions) Clone() ReviewPermissions {
+	out := p
+	if p.AllowedCommands != nil {
+		out.AllowedCommands = append([]string(nil), p.AllowedCommands...)
+	}
+	return out
+}
+
+func cloneReviewPermissions(p ReviewPermissions) ReviewPermissions {
+	return p.Clone()
+}
+
+func permissionsSpecified(p ReviewPermissions) bool {
+	return strings.TrimSpace(p.Shell) != "" || len(p.AllowedCommands) > 0
+}
+
+// NormalizeReviewPermissions trims and validates a trusted review shell
+// permission record. Shell must be "", "read-only", "allowlist", or "full";
+// an allowlist requires between 1 and 64 bounded command patterns and every
+// other mode must not carry allowedCommands.
+func NormalizeReviewPermissions(p ReviewPermissions) (ReviewPermissions, error) {
+	shell := strings.TrimSpace(p.Shell)
+	switch shell {
+	case "", ReviewShellReadOnly, ReviewShellAllowlist, ReviewShellFull:
+	default:
+		return ReviewPermissions{}, fmt.Errorf("permissions.shell must be read-only, allowlist, or full")
+	}
+	if len(p.AllowedCommands) > maxReviewAllowedCommands {
+		return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands must contain at most %d entries", maxReviewAllowedCommands)
+	}
+	var commands []string
+	if len(p.AllowedCommands) > 0 {
+		commands = make([]string, 0, len(p.AllowedCommands))
+		for i, raw := range p.AllowedCommands {
+			if containsReviewControlChar(raw) {
+				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] contains control characters", i)
+			}
+			command := strings.TrimSpace(raw)
+			if command == "" {
+				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must not be empty", i)
+			}
+			if utf8.RuneCountInString(command) > maxReviewAllowedCommandChars {
+				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must be at most %d characters", i, maxReviewAllowedCommandChars)
+			}
+			if strings.ContainsAny(command, "():") {
+				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must not contain '(', ')', or ':'", i)
+			}
+			if isWildcardOnlyCommand(command) {
+				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must not be wildcard-only; use shell \"full\" for unrestricted shell", i)
+			}
+			commands = append(commands, command)
+		}
+	}
+	switch shell {
+	case ReviewShellAllowlist:
+		if len(commands) == 0 {
+			return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands must not be empty when shell is \"allowlist\"")
+		}
+	default:
+		if len(commands) > 0 {
+			return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands requires shell \"allowlist\"")
+		}
+		commands = nil
+	}
+	return ReviewPermissions{Shell: shell, AllowedCommands: commands}, nil
+}
+
+func isWildcardOnlyCommand(command string) bool {
+	for _, r := range command {
+		if r != '*' && r != ' ' && r != '\t' {
+			return false
+		}
+	}
+	return command != ""
+}
+
+func containsReviewControlChar(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
 
 // Settings is the selection and model-options layer. It merges from personal
 // config, project config, and explicit CLI settings.
 type Settings struct {
-	Provider     string       `json:"provider,omitempty"`
-	Model        string       `json:"model,omitempty"`
-	Effort       string       `json:"effort,omitempty"`
-	Profile      string       `json:"profile,omitempty"`
-	ModelOptions ModelOptions `json:"modelOptions,omitempty"`
+	Provider     string            `json:"provider,omitempty"`
+	Model        string            `json:"model,omitempty"`
+	Effort       string            `json:"effort,omitempty"`
+	Profile      string            `json:"profile,omitempty"`
+	ModelOptions ModelOptions      `json:"modelOptions,omitempty"`
+	Permissions  ReviewPermissions `json:"permissions,omitempty"`
 }
 
 // Config is the fully loaded registry and settings.
@@ -79,6 +183,7 @@ type configDocument struct {
 	Profile      string                   `json:"profile,omitempty"`
 	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
 	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
+	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
 	Providers    map[string]Provider      `json:"providers,omitempty"`
 	Aliases      map[string]string        `json:"aliases,omitempty"`
 }
@@ -248,6 +353,7 @@ func Load(opts LoadOptions) (Config, error) {
 			Effort:       layer.doc.Effort,
 			Profile:      layer.doc.Profile,
 			ModelOptions: layer.doc.ModelOptions,
+			Permissions:  layer.doc.Permissions,
 		}
 		merged, err = applyProfileSelection(merged, layer.doc.Profile)
 		if err != nil {
@@ -417,6 +523,13 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 	if doc.Version <= ConfigVersionV1 && (hasProfile || hasProfiles || strings.TrimSpace(doc.Profile) != "" || len(doc.Profiles) > 0) {
 		return nil, false, fmt.Errorf("parse config %s: profiles require config version %d", path, ConfigVersion)
 	}
+	_, hasPermissions := rawKeys["permissions"]
+	if doc.Version <= ConfigVersionV1 && (hasPermissions || permissionsSpecified(doc.Permissions)) {
+		return nil, false, fmt.Errorf("parse config %s: permissions require config version %d", path, ConfigVersion)
+	}
+	if _, err := NormalizeReviewPermissions(doc.Permissions); err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
 	return &doc, true, nil
 }
 
@@ -529,6 +642,9 @@ func mergeSettings(base, overlay Settings) Settings {
 	if strings.TrimSpace(overlay.Profile) != "" {
 		out.Profile = strings.TrimSpace(overlay.Profile)
 	}
+	if permissionsSpecified(overlay.Permissions) {
+		out.Permissions = cloneReviewPermissions(overlay.Permissions)
+	}
 	out.ModelOptions = mergeModelOptions(base.ModelOptions, overlay.ModelOptions)
 	return out
 }
@@ -536,7 +652,7 @@ func mergeSettings(base, overlay Settings) Settings {
 func hasSettingsValues(s Settings) bool {
 	return strings.TrimSpace(s.Provider) != "" || strings.TrimSpace(s.Model) != "" ||
 		strings.TrimSpace(s.Effort) != "" || strings.TrimSpace(s.Profile) != "" ||
-		len(s.ModelOptions) > 0
+		len(s.ModelOptions) > 0 || permissionsSpecified(s.Permissions)
 }
 
 func normalizeSettings(s Settings, reg *Registry) (Settings, error) {
@@ -561,6 +677,11 @@ func normalizeSettings(s Settings, reg *Registry) (Settings, error) {
 	}
 	out.Profile = strings.TrimSpace(out.Profile)
 	out.ModelOptions = mergeModelOptions(nil, out.ModelOptions)
+	permissions, err := NormalizeReviewPermissions(out.Permissions)
+	if err != nil {
+		return Settings{}, err
+	}
+	out.Permissions = permissions
 	return out, nil
 }
 
