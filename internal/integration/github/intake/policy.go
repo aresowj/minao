@@ -10,6 +10,17 @@ import (
 
 const genericReviewLabel = "ai-review"
 
+// fixedGateCommentAssociations is the single source for comment trigger
+// eligibility shared by the workflow gate and TriggerPolicy. Custom or
+// injected registries cannot narrow or otherwise alter this set.
+var fixedGateCommentAssociations = []string{"OWNER", "MEMBER", "COLLABORATOR"}
+
+var gateCommentAssociations = map[string]bool{
+	"OWNER":        true,
+	"MEMBER":       true,
+	"COLLABORATOR": true,
+}
+
 // TriggerPolicy is an immutable snapshot of trusted GitHub trigger routing:
 // the resolved provider catalog, default selection, aliases, review label
 // mappings, and allowed comment associations. It is built only from trusted
@@ -74,14 +85,23 @@ func NewTriggerPolicy(reg *provider.Registry) (TriggerPolicy, error) {
 		}
 		reviewLabels[label] = canonical
 	}
-	allowed := append([]string(nil), reg.AllowedCommentAssociations...)
-	allowedSet := make(map[string]bool, len(allowed))
-	for _, association := range allowed {
+	allowedSet := make(map[string]bool, len(fixedGateCommentAssociations))
+	for _, association := range reg.AllowedCommentAssociations {
 		if strings.TrimSpace(association) == "" {
 			return TriggerPolicy{}, fmt.Errorf("trigger policy: empty allowed comment association")
 		}
+		if !gateCommentAssociations[association] {
+			return TriggerPolicy{}, fmt.Errorf("trigger policy: unsupported comment association %q", association)
+		}
 		allowedSet[association] = true
 	}
+	for _, association := range fixedGateCommentAssociations {
+		if !allowedSet[association] {
+			return TriggerPolicy{}, fmt.Errorf("trigger policy: allowedCommentAssociations must be the fixed gate associations %s",
+				strings.Join(fixedGateCommentAssociations, ", "))
+		}
+	}
+	allowed := append([]string(nil), fixedGateCommentAssociations...)
 	return TriggerPolicy{
 		providers:           providers,
 		providerNames:       names,

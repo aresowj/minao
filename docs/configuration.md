@@ -190,10 +190,13 @@ compatibility fields: they are validated with the registry so configuration
 cannot weaken policy, but provider resolution and the review engine do not
 consume them.
 
-- Authorized `/review` comments (allowed author association, non-bot, on a PR)
-  and operator `workflow_dispatch` inputs may explicitly name any configured
-  provider, including opt-in `http` or `codex` providers and aliases; names are
-  canonicalized and unknown names fail before status comments or model calls.
+- Authorized `/review` comments (fixed gate author associations `OWNER`,
+  `MEMBER`, `COLLABORATOR`; non-bot, on a PR) and operator `workflow_dispatch`
+  inputs may explicitly name any configured provider, including opt-in `http`
+  or `codex` providers and aliases; names are canonicalized and unknown names
+  fail before status comments or model calls. Building a trigger policy
+  rejects any registry whose `allowedCommentAssociations` narrows or otherwise
+  differs from the fixed gate association set.
 - Automatic PR triggers never pin a provider, manual-only providers never
   become the default or enter automatic routing, and comment model/effort
   overrides remain ignored.

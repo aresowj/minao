@@ -320,13 +320,12 @@ func EvaluateGate(event Event) GateDecision {
 	cancelInFlight := false
 	switch event.Name {
 	case EventIssueComment:
-		associationOK := event.Comment.AuthorAssociation == "OWNER" ||
-			event.Comment.AuthorAssociation == "MEMBER" ||
-			event.Comment.AuthorAssociation == "COLLABORATOR"
+		// Keep this check in sync with TriggerPolicy, which is constrained to
+		// the same fixed gate association set.
 		if event.IssueIsPullRequest &&
 			event.Comment.UserType != "Bot" &&
 			!strings.HasSuffix(event.Actor, "[bot]") &&
-			associationOK &&
+			gateCommentAssociations[event.Comment.AuthorAssociation] &&
 			strings.HasPrefix(event.Comment.Body, "/review") {
 			shouldRun = true
 			groupTrigger = true

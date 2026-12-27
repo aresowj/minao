@@ -63,6 +63,35 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	} else if state.AuthMode != AuthModeLocal {
 		return RunResult{Phase: phase}, invalid("ci.execute", "prepared auth mode %q does not use the local execution path", state.AuthMode)
 	}
+	legacyProfileState := state.Version == legacyStateVersionV1 && strings.TrimSpace(state.Profile) != ""
+	baseSettings := provider.Settings{
+		Provider: state.Provider,
+		Model:    state.Model,
+		Effort:   state.Effort,
+	}
+	if state.ProfileRoute {
+		baseSettings.Provider = ""
+		baseSettings.Model = ""
+		baseSettings.Effort = state.EffortOverride
+	}
+	if legacyProfileState {
+		// Legacy v1 state predates snapshots. Reconstruct its profile binding
+		// from trusted configuration before any head or publication work.
+		baseSettings.Profile = state.Profile
+	}
+	explicitSettings, err := r.envSettings(baseSettings)
+	if err != nil {
+		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".config", err)
+	}
+	cfg, err := r.loadConfig(ctx, state.PolicyRoot, state.Workspace, explicitSettings)
+	if err != nil {
+		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".config", err)
+	}
+	if state.Version == legacyStateVersionV1 {
+		if err := migrateLegacyProfileState(&state, cfg); err != nil {
+			return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".profile", err)
+		}
+	}
 	client, err := r.githubClient()
 	if err != nil {
 		return RunResult{Phase: phase}, wrapClass(err, review.ClassInvalidRequest, "ci."+phase)
@@ -101,24 +130,6 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		expectedHeadSHA = live.HeadSHA
 	}
 
-	baseSettings := provider.Settings{
-		Provider: state.Provider,
-		Model:    state.Model,
-		Effort:   state.Effort,
-	}
-	if state.ProfileRoute {
-		baseSettings.Provider = ""
-		baseSettings.Model = ""
-		baseSettings.Effort = state.EffortOverride
-	}
-	explicitSettings, err := r.envSettings(baseSettings)
-	if err != nil {
-		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".config", err)
-	}
-	cfg, err := r.loadConfig(ctx, state.PolicyRoot, state.Workspace, explicitSettings)
-	if err != nil {
-		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".config", err)
-	}
 	reg := cfg.Registry.Clone()
 	rp, err := reg.ValidateProvider(state.Provider)
 	if err != nil {

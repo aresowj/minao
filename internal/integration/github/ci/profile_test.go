@@ -338,6 +338,163 @@ func TestStateProfileSnapshotContractAndUnprofiledCompatibility(t *testing.T) {
 	}
 }
 
+func writeLegacyV1StateFile(t *testing.T, path string, state PhaseState) {
+	t.Helper()
+	state.Version = legacyStateVersionV1
+	state.Integrity = ""
+	sum, err := checksumState(&state)
+	if err != nil {
+		t.Fatalf("checksum legacy v1 state: %v", err)
+	}
+	state.Integrity = sum
+	data, err := json.MarshalIndent(&state, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal legacy v1 state: %v", err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatalf("write legacy v1 state: %v", err)
+	}
+}
+
+func TestLegacyV1ProfileStateLoadsAndMigratesFromTrustedConfig(t *testing.T) {
+	h := newCIHarness(t, false)
+	configPath := filepath.Join(h.policyRoot, ".minao", "config.json")
+	writeCIFile(t, configPath, `{
+	  "version": 2,
+	  "profile": "security",
+	  "profiles": {
+	    "security": {
+	      "provider": "deepseek",
+	      "model": "deepseek/deepseek-flash",
+	      "effort": "high",
+	      "focus": "legacy migrated focus",
+	      "criteria": "legacy migrated criteria",
+	      "maxAttempts": 2,
+	      "attemptTimeoutSeconds": 30,
+	      "totalBudgetSeconds": 120
+	    }
+	  }
+	}`)
+	eventPath := h.dispatchEvent(nil)
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	statePath := StateFilePath(h.stateDir)
+	state, err := LoadState(statePath)
+	if err != nil {
+		t.Fatalf("LoadState prepared: %v", err)
+	}
+	// Simulate state written by a prior binary before profile snapshots existed.
+	state.ProfileSnapshot = nil
+	writeLegacyV1StateFile(t, statePath, state)
+	legacy, err := LoadState(statePath)
+	if err != nil {
+		t.Fatalf("LoadState legacy v1: %v", err)
+	}
+	if legacy.Version != legacyStateVersionV1 || legacy.Profile != "security" || legacy.ProfileSnapshot != nil {
+		t.Fatalf("legacy state = %+v", legacy)
+	}
+	if err := SaveState(statePath, &legacy); !errors.Is(err, ErrStateInvalid) {
+		t.Fatalf("SaveState legacy v1 profile without migration error = %v, want ErrStateInvalid", err)
+	}
+
+	var captured review.ExecutionRequest
+	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		captured = request
+		return review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Verdict:  review.VerdictComment,
+			Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+		}, nil
+	}
+	result, err := h.runner.Execute(context.Background(), h.runRequest())
+	if err != nil || result.Status != string(review.StatusCompleted) {
+		t.Fatalf("Execute legacy v1: result=%+v err=%v", result, err)
+	}
+	if h.backend.callCount() != 1 {
+		t.Fatalf("backend calls = %d, want 1", h.backend.callCount())
+	}
+	if captured.Model.Provider != "deepseek" || captured.Model.ID != "deepseek/deepseek-flash" || captured.TimeoutSeconds != 30 {
+		t.Fatalf("legacy migrated request model = %+v timeout=%d", captured.Model, captured.TimeoutSeconds)
+	}
+	for _, want := range []string{"legacy migrated focus", "legacy migrated criteria"} {
+		if !strings.Contains(captured.Instructions, want) {
+			t.Fatalf("legacy migrated instructions missing %q: %s", want, captured.Instructions)
+		}
+	}
+	migrated, err := LoadState(statePath)
+	if err != nil {
+		t.Fatalf("LoadState migrated: %v", err)
+	}
+	if migrated.Version != StateVersion || migrated.ProfileSnapshot == nil ||
+		migrated.ProfileSnapshot.Name != "security" || migrated.ProfileSnapshot.MaxAttempts != 2 {
+		t.Fatalf("migrated state = version=%q snapshot=%+v", migrated.Version, migrated.ProfileSnapshot)
+	}
+}
+
+func TestLegacyV1ProfileStateFailsClosedWhenProfileDisabled(t *testing.T) {
+	h := newCIHarness(t, false)
+	configPath := filepath.Join(h.policyRoot, ".minao", "config.json")
+	writeCIFile(t, configPath, `{
+	  "version": 2,
+	  "profile": "security",
+	  "profiles": {
+	    "security": { "provider": "deepseek", "model": "deepseek/deepseek-flash" }
+	  }
+	}`)
+	eventPath := h.dispatchEvent(nil)
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	statePath := StateFilePath(h.stateDir)
+	state, err := LoadState(statePath)
+	if err != nil {
+		t.Fatalf("LoadState prepared: %v", err)
+	}
+	state.ProfileSnapshot = nil
+	writeLegacyV1StateFile(t, statePath, state)
+	writeCIFile(t, configPath, `{"version": 2}`)
+
+	_, err = h.runner.Execute(context.Background(), h.runRequest())
+	if err == nil || review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "selected profile") {
+		t.Fatalf("Execute legacy v1 with removed profile error = %v, want invalid selected profile", err)
+	}
+	if h.backend.callCount() != 0 {
+		t.Fatalf("backend calls = %d, want 0", h.backend.callCount())
+	}
+}
+
+func TestLegacyV1StateRejectsProfileSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	if err := EnsureStateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	state := sampleState(t, dir)
+	state.Version = legacyStateVersionV1
+	state.Profile = "security"
+	state.ProfileSnapshot = &ProfileSnapshot{
+		Name:         "security",
+		FallbackList: []provider.FallbackEntry{},
+	}
+	state.Integrity = ""
+	sum, err := checksumState(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Integrity = sum
+	data, err := json.MarshalIndent(&state, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := StateFilePath(dir)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadState(path); !errors.Is(err, ErrStateInvalid) || !strings.Contains(err.Error(), "profile_snapshot requires state version") {
+		t.Fatalf("LoadState v1 with snapshot error = %v", err)
+	}
+}
+
 func TestCIProfileSnapshotDoesNotPinProviderDefaultEffortOnFallback(t *testing.T) {
 	h := newCIHarness(t, false, "ALPHA_KEY", "BETA_KEY")
 	configPath := filepath.Join(h.policyRoot, ".minao", "config.json")

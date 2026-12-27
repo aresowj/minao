@@ -49,7 +49,6 @@ func TestTriggerPolicyBuildsImmutableCatalog(t *testing.T) {
 	reg := mustPolicyTestRegistry(t)
 	addPolicyCustomProvider(t, reg)
 	reg.ReviewLabels["ai-review:local"] = "local"
-	reg.AllowedCommentAssociations = []string{"OWNER", "MEMBER"}
 	if err := reg.Validate(); err != nil {
 		t.Fatalf("custom registry validate: %v", err)
 	}
@@ -79,8 +78,12 @@ func TestTriggerPolicyBuildsImmutableCatalog(t *testing.T) {
 	if _, ok := policy.ProviderForReviewLabel("ai-review:missing"); ok {
 		t.Fatal("unmapped label resolved")
 	}
-	if !policy.AllowsCommentAssociation("OWNER") || policy.AllowsCommentAssociation("COLLABORATOR") {
+	if !policy.AllowsCommentAssociation("OWNER") || !policy.AllowsCommentAssociation("MEMBER") ||
+		!policy.AllowsCommentAssociation("COLLABORATOR") || policy.AllowsCommentAssociation("NONE") {
 		t.Fatalf("allowed associations = %v", policy.AllowedCommentAssociations())
+	}
+	if got := policy.AllowedCommentAssociations(); !reflect.DeepEqual(got, []string{"OWNER", "MEMBER", "COLLABORATOR"}) {
+		t.Fatalf("AllowedCommentAssociations() = %v", got)
 	}
 
 	// Mutating the source registry or copies of policy data must not change
@@ -88,7 +91,7 @@ func TestTriggerPolicyBuildsImmutableCatalog(t *testing.T) {
 	reg.Aliases["late"] = "custom-http"
 	reg.Providers["late-provider"] = reg.Providers["custom-http"]
 	reg.ReviewLabels["ai-review:late"] = "late"
-	reg.AllowedCommentAssociations = append(reg.AllowedCommentAssociations, "COLLABORATOR")
+	reg.AllowedCommentAssociations = []string{"OWNER"}
 	if _, ok := policy.ResolveProvider("late"); ok {
 		t.Fatal("policy observed registry alias mutation")
 	}
@@ -107,8 +110,37 @@ func TestTriggerPolicyBuildsImmutableCatalog(t *testing.T) {
 	}
 	associations := policy.AllowedCommentAssociations()
 	associations[0] = "NONE"
-	if !policy.AllowsCommentAssociation("OWNER") {
+	if !policy.AllowsCommentAssociation("OWNER") || !policy.AllowsCommentAssociation("MEMBER") ||
+		!policy.AllowsCommentAssociation("COLLABORATOR") {
 		t.Fatal("AllowedCommentAssociations returned aliased slice")
+	}
+}
+
+func TestTriggerPolicyRequiresFixedGateCommentAssociations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		list []string
+	}{
+		{"narrowed", []string{"OWNER", "MEMBER"}},
+		{"empty", []string{}},
+		{"nil", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := mustPolicyTestRegistry(t)
+			reg.AllowedCommentAssociations = tc.list
+			if err := reg.Validate(); err != nil {
+				t.Fatalf("registry validate should still accept the legacy subset: %v", err)
+			}
+			if _, err := NewTriggerPolicy(reg); err == nil || !strings.Contains(err.Error(), "fixed gate associations") {
+				t.Fatalf("NewTriggerPolicy error = %v, want fixed gate associations rejection", err)
+			}
+		})
+	}
+	// Registry validation rejects associations outside the fixed gate set.
+	reg := mustPolicyTestRegistry(t)
+	reg.AllowedCommentAssociations = []string{"OWNER", "MEMBER", "COLLABORATOR", "FIRST_TIME_CONTRIBUTOR"}
+	if err := reg.Validate(); err == nil {
+		t.Fatal("registry validation accepted a broadened association")
 	}
 }
 
