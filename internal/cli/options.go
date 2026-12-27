@@ -76,32 +76,35 @@ type Options struct {
 
 // ReviewOptions is the parsed review invocation.
 type ReviewOptions struct {
-	Inputs          []string
-	Changes         bool
-	Staged          bool
-	Base            string
-	BaseSet         bool
-	PR              int
-	PRSet           bool
-	Attachments     []string
-	Instructions    string
-	InstructionsSet bool
-	Focus           string
-	FocusSet        bool
-	Provider        string
-	Profile         string
-	Backend         string
-	Model           string
-	Effort          string
-	ShellMode       string
-	ShellModeSet    bool
-	AllowShell      []string
-	Format          output.Format
-	Publish         bool
-	Reviewers       []string
-	Fix             bool
-	DryRun          bool
-	Repo            string
+	Inputs             []string
+	Changes            bool
+	Staged             bool
+	Base               string
+	BaseSet            bool
+	PR                 int
+	PRSet              bool
+	Attachments        []string
+	Instructions       string
+	InstructionsSet    bool
+	Focus              string
+	FocusSet           bool
+	Provider           string
+	Profile            string
+	Backend            string
+	Model              string
+	Effort             string
+	ShellMode          string
+	ShellModeSet       bool
+	AllowShell         []string
+	Format             output.Format
+	Publish            bool
+	Reviewers          []string
+	Fix                bool
+	DryRun             bool
+	Repo               string
+	MaxRequests        int
+	MaxTotalInputBytes int64
+	MaxRequestBytes    int64
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -181,6 +184,9 @@ func (o *ReviewOptions) Validate() error {
 		if _, err := intake.RepositoryPath(o.Repo); err != nil {
 			return fmt.Errorf("invalid --repo: %w", err)
 		}
+	}
+	if o.MaxRequests < 0 || o.MaxTotalInputBytes < 0 || o.MaxRequestBytes < 0 {
+		return errors.New("budget limits must not be negative")
 	}
 	if o.Format == "" {
 		o.Format = output.FormatMarkdown
@@ -396,6 +402,36 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Repo = value
+		case "max-requests":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			n, err := strconv.Atoi(value)
+			if err != nil || n <= 0 {
+				return ReviewOptions{}, fmt.Errorf("--max-requests requires a positive integer")
+			}
+			opts.MaxRequests = n
+		case "max-total-input-bytes":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || n <= 0 {
+				return ReviewOptions{}, fmt.Errorf("--max-total-input-bytes requires a positive integer")
+			}
+			opts.MaxTotalInputBytes = n
+		case "max-request-bytes":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || n <= 0 {
+				return ReviewOptions{}, fmt.Errorf("--max-request-bytes requires a positive integer")
+			}
+			opts.MaxRequestBytes = n
 		default:
 			return ReviewOptions{}, fmt.Errorf("unknown flag --%s", name)
 		}

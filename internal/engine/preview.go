@@ -10,26 +10,38 @@ import (
 
 // Preview is the safe, content-free description of a dry run.
 type Preview struct {
-	Provider          string              `json:"provider"`
-	Harness           string              `json:"harness"`
-	Model             string              `json:"model"`
-	Effort            string              `json:"effort,omitempty"`
-	Source            string              `json:"source"`
-	Backend           string              `json:"backend"`
-	TimeoutSeconds    int                 `json:"timeout_seconds"`
-	Profile           string              `json:"profile,omitempty"`
-	Candidates        []PreviewCandidate  `json:"candidates,omitempty"`
-	Limits            PreviewLimits       `json:"limits"`
-	AutoFix           bool                `json:"auto_fix"`
-	DryRun            bool                `json:"dry_run"`
-	PromptFile        string              `json:"prompt_file,omitempty"`
-	PromptBytes       int                 `json:"prompt_bytes"`
-	PromptSHA256      string              `json:"prompt_sha256"`
-	InstructionsBytes int                 `json:"instructions_bytes"`
-	Excluded          []string            `json:"excluded,omitempty"`
-	Input             InputPreview        `json:"input"`
-	Capabilities      review.Capabilities `json:"capabilities"`
-	Limitations       []string            `json:"limitations,omitempty"`
+	Provider          string               `json:"provider"`
+	Harness           string               `json:"harness"`
+	Model             string               `json:"model"`
+	Effort            string               `json:"effort,omitempty"`
+	Source            string               `json:"source"`
+	Backend           string               `json:"backend"`
+	TimeoutSeconds    int                  `json:"timeout_seconds"`
+	Profile           string               `json:"profile,omitempty"`
+	Candidates        []PreviewCandidate   `json:"candidates,omitempty"`
+	Limits            PreviewLimits        `json:"limits"`
+	AutoFix           bool                 `json:"auto_fix"`
+	DryRun            bool                 `json:"dry_run"`
+	PromptFile        string               `json:"prompt_file,omitempty"`
+	PromptBytes       int                  `json:"prompt_bytes"`
+	PromptSHA256      string               `json:"prompt_sha256"`
+	InstructionsBytes int                  `json:"instructions_bytes"`
+	Excluded          []string             `json:"excluded,omitempty"`
+	Input             InputPreview         `json:"input"`
+	Coverage          *review.Coverage     `json:"coverage,omitempty"`
+	Batches           []BatchPreview       `json:"batches,omitempty"`
+	Budget            *review.BudgetReport `json:"budget,omitempty"`
+	Capabilities      review.Capabilities  `json:"capabilities"`
+	Limitations       []string             `json:"limitations,omitempty"`
+}
+
+// BatchPreview describes one planned batch without material content.
+type BatchPreview struct {
+	Index          int      `json:"index"`
+	Units          int      `json:"units"`
+	Files          int      `json:"files,omitempty"`
+	EstimatedBytes int64    `json:"estimated_bytes"`
+	FilesList      []string `json:"files_list,omitempty"`
 }
 
 // PreviewCandidate identifies one effective provider/model candidate in route
@@ -41,18 +53,22 @@ type PreviewCandidate struct {
 
 // PreviewLimits reports the effective bounded run limits for a preview.
 type PreviewLimits struct {
-	MaxAttempts            int `json:"max_attempts"`
-	TimeoutSeconds         int `json:"timeout_seconds,omitempty"`
-	AttemptTimeoutSeconds  int `json:"attempt_timeout_seconds,omitempty"`
-	TotalBudgetSeconds     int `json:"total_budget_seconds,omitempty"`
-	StepBudgetSeconds      int `json:"step_budget_seconds,omitempty"`
-	TimeoutOverrideSeconds int `json:"timeout_override_seconds,omitempty"`
+	MaxAttempts            int   `json:"max_attempts"`
+	TimeoutSeconds         int   `json:"timeout_seconds,omitempty"`
+	AttemptTimeoutSeconds  int   `json:"attempt_timeout_seconds,omitempty"`
+	TotalBudgetSeconds     int   `json:"total_budget_seconds,omitempty"`
+	StepBudgetSeconds      int   `json:"step_budget_seconds,omitempty"`
+	TimeoutOverrideSeconds int   `json:"timeout_override_seconds,omitempty"`
+	MaxRequests            int   `json:"max_requests,omitempty"`
+	MaxRequestBytes        int64 `json:"max_request_bytes,omitempty"`
+	MaxTotalInputBytes     int64 `json:"max_total_input_bytes,omitempty"`
 }
 
 // InputPreview describes collected material without its content or image bytes.
 type InputPreview struct {
 	Text           []TextPreview       `json:"text,omitempty"`
 	Attachments    []AttachmentPreview `json:"attachments,omitempty"`
+	Units          int                 `json:"units,omitempty"`
 	Git            *review.GitScope    `json:"git,omitempty"`
 	Limitations    []string            `json:"limitations,omitempty"`
 	WorkspaceGiven bool                `json:"workspace_given"`
@@ -99,6 +115,7 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 			Git:            cloneGitScope(material.Git),
 			Limitations:    append([]string(nil), material.Limitations...),
 			WorkspaceGiven: strings.TrimSpace(material.Workspace) != "",
+			Units:          len(material.Units),
 		},
 	}
 	for _, block := range material.Text {
@@ -139,6 +156,9 @@ func previewLimits(opts RunOptions, timeoutSeconds int, profile *effectiveProfil
 		TimeoutSeconds:         timeoutSeconds,
 		StepBudgetSeconds:      durationSeconds(opts.StepBudget),
 		TimeoutOverrideSeconds: durationSeconds(opts.TimeoutOverride),
+		MaxRequests:            normalizedMaxRequests(opts),
+		MaxRequestBytes:        opts.MaxRequestBytes,
+		MaxTotalInputBytes:     normalizedMaxTotalBytes(opts),
 	}
 	if profile != nil {
 		limits.AttemptTimeoutSeconds = profile.profile.AttemptTimeoutSeconds

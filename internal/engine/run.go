@@ -20,7 +20,8 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		ctx = context.Background()
 	}
 	opts = cloneRunOptions(opts)
-	if opts.MaxAttempts < 0 || opts.StepBudget < 0 || opts.TimeoutOverride < 0 {
+	if opts.MaxAttempts < 0 || opts.StepBudget < 0 || opts.TimeoutOverride < 0 ||
+		opts.MaxRequests < 0 || opts.MaxTotalInputBytes < 0 || opts.MaxRequestBytes < 0 {
 		err := review.WrapError(review.ClassInvalidRequest, "engine.Run", errors.New("run limits must not be negative"))
 		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
 	}
@@ -108,31 +109,57 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	notify("compose", "composed trusted instructions and delimited review material", 0, nil)
 
-	requiredMedia := requiredMediaTypes(material)
-	estimatedBytes := estimateInputBytes(instructions, material)
-	routeInput := RouteInput{
-		ExplicitProvider:    opts.ExplicitProvider,
-		ExplicitModel:       opts.ExplicitModel,
-		RepoProvider:        opts.RepoProvider,
-		RepoModel:           opts.RepoModel,
-		Profile:             opts.Profile,
-		resolvedProfile:     profile,
-		Excludes:            append([]string(nil), opts.Excludes...),
-		Check:               opts.Check,
-		RequireAuth:         !opts.DryRun,
-		AllowWrite:          opts.AutoFix && opts.FixAuthorized,
-		RequiredMedia:       requiredMedia,
-		EstimatedInputBytes: estimatedBytes,
+	structured := len(material.Units) > 0 && opts.ActionCompletion == nil
+	makeRouteInput := func(estimated int64, media []string) RouteInput {
+		input := RouteInput{
+			ExplicitProvider:    opts.ExplicitProvider,
+			ExplicitModel:       opts.ExplicitModel,
+			RepoProvider:        opts.RepoProvider,
+			RepoModel:           opts.RepoModel,
+			Profile:             opts.Profile,
+			resolvedProfile:     profile,
+			Excludes:            append([]string(nil), opts.Excludes...),
+			Check:               opts.Check,
+			RequireAuth:         !opts.DryRun,
+			AllowWrite:          opts.AutoFix && opts.FixAuthorized,
+			RequiredMedia:       append([]string(nil), media...),
+			EstimatedInputBytes: estimated,
+		}
+		if profile != nil {
+			canonical := profile.profile.Clone()
+			opts.Profile = &canonical
+			input.Profile = &canonical
+			input.resolvedProfile = profile
+		}
+		return input
 	}
-	if profile != nil {
-		canonical := profile.profile.Clone()
-		opts.Profile = &canonical
-		routeInput.Profile = &canonical
-		routeInput.resolvedProfile = profile
+	var (
+		plan       *batchPlan
+		routeInput RouteInput
+	)
+	if structured {
+		routeInput = makeRouteInput(minimalStructuredEstimate(instructions, material), requiredMediaTypes(material))
+	} else {
+		routeInput = makeRouteInput(estimateInputBytes(instructions, material), requiredMediaTypes(material))
 	}
 	route, err := e.PlanRoute(ctx, routeInput)
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
+	}
+	if structured {
+		plan, err = planBatches(material, instructions, opts, route.Capabilities.MaxInputBytes)
+		if err != nil {
+			wrapped := err
+			if review.ErrorClassOf(wrapped) == review.ClassInternal {
+				wrapped = review.WrapError(review.ClassInvalidRequest, "engine.batch", wrapped)
+			}
+			return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(wrapped)}, wrapped
+		}
+		if opts.AutoFix && len(plan.Batches) > 1 {
+			err := review.WrapError(review.ClassUnsupported, "engine.fix",
+				errors.New("auto-fix does not support batched reviews spanning multiple requests"))
+			return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
+		}
 	}
 	if opts.AutoFix {
 		if err := validateAutoFixTarget(material, route, opts); err != nil {
@@ -149,11 +176,80 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	route.TimeoutSeconds = baseTimeout
 
+	if structured && len(plan.Batches) == 0 {
+		err := review.WrapError(review.ClassIncomplete, "engine.batch",
+			errors.New("no reviewable batch fits within the configured request and input budgets"))
+		meta := metaForPlan(plan, opts, profile, nil, nil, 0, 0, 0)
+		final := failedReviewResultWithMeta(nil, &material, meta)
+		notify("complete", "review could not start within budgets", 0, &route)
+		return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
+	}
+
 	if opts.DryRun {
-		preview := e.buildPreview(route, composed.Full, instructions, material, opts, profile)
+		var preview Preview
+		if structured {
+			preview, err = e.buildStructuredPreview(route, composed.Full, instructions, material, plan, request, opts, profile)
+			if err != nil {
+				return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
+			}
+		} else {
+			preview = e.buildPreview(route, composed.Full, instructions, material, opts, profile)
+			if preview.Limits.MaxRequestBytes == 0 {
+				preview.Limits.MaxRequestBytes = route.Capabilities.MaxInputBytes
+			}
+			coverage := deriveSingleCoverage(material, true)
+			preview.Coverage = &coverage
+			preview.Budget = &review.BudgetReport{
+				Batches:            1,
+				MaxRequests:        normalizedMaxRequests(opts),
+				InputBytes:         estimateInputBytes(instructions, material),
+				MaxRequestBytes:    preview.Limits.MaxRequestBytes,
+				MaxTotalInputBytes: normalizedMaxTotalBytes(opts),
+				StepBudgetSeconds:  durationSeconds(opts.StepBudget),
+			}
+			if profile != nil {
+				preview.Budget.TotalBudgetSeconds = profile.profile.TotalBudgetSeconds
+			}
+		}
 		result := review.ReviewResult{Status: review.StatusSkipped}
 		notify("dry_run", "preview only; no model call or publication performed", 0, &route)
 		return RunOutcome{Result: result, Preview: &preview, ExitCode: ExitSuccess}, nil
+	}
+
+	if structured && len(plan.Batches) > 1 {
+		outcome, runErr := e.runBatches(ctx, request, instructions, material, plan, opts, profile, routeInput, observer, notify, parentCtx, hasRunDeadline, runDeadline, opts.MaxAttempts)
+		return outcome, runErr
+	}
+
+	runStart := e.clock.Now()
+	if structured {
+		if plan.SingleFull {
+			routeInput.EstimatedInputBytes = estimateInputBytes(instructions, material)
+		} else {
+			material = plan.Batches[0].Context
+			routeInput.EstimatedInputBytes = plan.Batches[0].EstimatedBytes
+		}
+		routeInput.RequiredMedia = requiredMediaTypes(material)
+	}
+	failedResult := func(attempts []review.Attempt) review.ReviewResult {
+		if !structured {
+			coverage := deriveSingleCoverage(material, false)
+			meta := metaForSingleMaterial(material, opts, profile, coverage, attempts, runStart)
+			return failedReviewResultWithMeta(attempts, &material, meta)
+		}
+		failedBatches := map[int]bool{}
+		if len(plan.Batches) > 0 {
+			failedBatches[1] = true
+		}
+		meta := metaForPlan(plan, opts, profile, attempts, failedBatches, 0, 0, e.clock.Now().Sub(runStart))
+		return failedReviewResultWithMeta(attempts, &material, meta)
+	}
+	completedMeta := func(attempts []review.Attempt) *resultMeta {
+		if structured {
+			return metaForPlan(plan, opts, profile, attempts, nil, 1, plan.Batches[0].EstimatedBytes, e.clock.Now().Sub(runStart))
+		}
+		coverage := deriveSingleCoverage(material, true)
+		return metaForSingleMaterial(material, opts, profile, coverage, attempts, runStart)
 	}
 
 	maxAttempts := opts.MaxAttempts
@@ -169,7 +265,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			wrapped := wrapContextError("engine.Run", err)
-			final := failedReviewResult(attempts, &material)
+			final := failedResult(attempts)
 			message := "review canceled"
 			if errors.Is(err, context.DeadlineExceeded) {
 				message = "review deadline exceeded"
@@ -179,14 +275,14 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		}
 		if deadlineExpired(hasRunDeadline, runDeadline, e.clock.Now()) {
 			err := review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
-			final := failedReviewResult(attempts, &material)
+			final := failedResult(attempts)
 			notify("complete", "review deadline exceeded", attempt, &current)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 		}
 		key := routeKey(current.Selection.Provider, current.Selection.Model)
 		if seen[key] {
 			err := review.WrapError(review.ClassInternal, "engine.route", fmt.Errorf("candidate %s repeated", key))
-			final := failedReviewResult(attempts, &material)
+			final := failedResult(attempts)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 		}
 		seen[key] = true
@@ -209,7 +305,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 				}
 			} else if ctx.Err() != nil {
 				wrapped := wrapContextError("engine.route", ctx.Err())
-				final := failedReviewResult(attempts, &material)
+				final := failedResult(attempts)
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
 			}
 		}
@@ -221,7 +317,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 				if attempt == 1 {
 					err := review.WrapError(review.ClassUnavailable, "engine.budget",
 						fmt.Errorf("the %ds step budget leaves no room for a review attempt", durationSeconds(opts.StepBudget)))
-					final := failedReviewResult(attempts, &material)
+					final := failedResult(attempts)
 					notify("complete", "step budget too small for an attempt", attempt, &current)
 					return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 				}
@@ -240,7 +336,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		if remaining, ok := remainingRunBudget(parentCtx, hasRunDeadline, runDeadline, e.clock.Now()); ok {
 			if remaining <= 0 {
 				err := review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
-				final := failedReviewResult(attempts, &material)
+				final := failedResult(attempts)
 				notify("complete", "review deadline exceeded", attempt, &current)
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 			}
@@ -265,7 +361,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		}
 		if err := execRequest.Validate(); err != nil {
 			wrapped := review.WrapError(review.ClassInvalidRequest, "engine.attempt", err)
-			final := failedReviewResult(attempts, &material)
+			final := failedResult(attempts)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
 		}
 
@@ -317,7 +413,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 				Backend: current.BackendID, Model: current.Model,
 				Status: review.StatusFailed, Reason: reason, DurationMilliseconds: durationMS,
 			})
-			final := failedReviewResult(attempts, &material)
+			final := failedResult(attempts)
 			notify("complete", reason, attempt, &current)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
 		}
@@ -344,13 +440,18 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 			}
 		}
 		if execErr == nil && result.Status == review.StatusCompleted && parsed.Status == review.StatusCompleted {
-			attempts = append(attempts, review.Attempt{
+			completedAttempt := review.Attempt{
 				Backend: current.BackendID, Model: current.Model,
 				Status: review.StatusCompleted, Verdict: parsed.Verdict, DurationMilliseconds: durationMS,
-			})
-			final, finishErr := e.completeResult(parsed, attempts, material)
+			}
+			if parsed.Usage != nil {
+				usage := *parsed.Usage
+				completedAttempt.Usage = &usage
+			}
+			attempts = append(attempts, completedAttempt)
+			final, finishErr := e.completeResultWithMeta(parsed, attempts, material, completedMeta(attempts))
 			if finishErr != nil {
-				final = failedReviewResult(attempts, &material)
+				final = failedResult(attempts)
 				notify("complete", "review result was incomplete", attempt, &current)
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(finishErr)}, finishErr
 			}
@@ -384,13 +485,13 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		if eligible && hasNext {
 			if ctx.Err() != nil {
 				wrapped := wrapContextError("engine.Run", ctx.Err())
-				final := failedReviewResult(attempts, &material)
+				final := failedResult(attempts)
 				notify("complete", "review canceled", attempt, &current)
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
 			}
 			if deadlineExpired(hasRunDeadline, runDeadline, e.clock.Now()) {
 				err := review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
-				final := failedReviewResult(attempts, &material)
+				final := failedResult(attempts)
 				notify("complete", "review deadline exceeded", attempt, &current)
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 			}
@@ -404,7 +505,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 			untouched, reason, checkErr := e.checkUntouched(ctx, material.Workspace, expectedHead)
 			if ctx.Err() != nil {
 				wrapped := wrapContextError("engine.Run", ctx.Err())
-				final := failedReviewResult(attempts, &material)
+				final := failedResult(attempts)
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
 			}
 			if !untouched {
@@ -421,7 +522,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 
 		if eligible && hasNext {
 			if opts.OfferHandoff {
-				final := failedReviewResult(attempts, &material)
+				final := failedResult(attempts)
 				handoffErr := review.WrapError(review.ClassUnavailable, "engine.failover",
 					fmt.Errorf("%w: %s did not finish; next candidate is available", ErrHandoff, key))
 				notify("failover", "eligible failure with another candidate available", attempt, &current)
@@ -432,7 +533,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 			continue
 		}
 
-		final := failedReviewResult(attempts, &material)
+		final := failedResult(attempts)
 		errOut := execErr
 		if errOut == nil {
 			if isTimeoutFailure(failure, nil) {

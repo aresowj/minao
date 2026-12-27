@@ -920,6 +920,9 @@ Review flags:
   --format json|markdown Output format (default markdown).
   --dry-run              Print a safe preview; no model call, auth, or setup.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
+  --max-requests <n>     Maximum model attempts across batches (default 24).
+  --max-request-bytes <n> Per-request input budget cap (also bounded by model capability).
+  --max-total-input-bytes <n> Combined input budget across all batches (default 32 MiB).
   --publish              Explicitly publish the PR review and status comment.
   --reviewer <@user|@org/team> Explicit human reviewer; repeatable; requires --publish.
   --fix                  Request guarded auto-fix on a validated PR target.

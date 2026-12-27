@@ -93,15 +93,40 @@ default and negative values are rejected.
 | Limit | Default |
 | --- | --- |
 | `MaxTextBytes` (per file/stdin) | 256 KiB |
-| `MaxTotalTextBytes` | 2 MiB |
-| `MaxFiles` | 200 |
+| `MaxTotalTextBytes` | 16 MiB |
+| `MaxFiles` | 2000 |
 | `MaxImageBytes` | 5 MiB |
 | `MaxImageDimension` (per side) | 8192 px |
 | `MaxImagePixels` (width*height) | 16,000,000 px |
 | `MaxAttachments` | 16 |
 
 Directory files over a limit are skipped with limitations; explicit files,
-stdin, and attachments over a limit fail with an actionable error.
+stdin, and attachments over a limit fail with an actionable error. Collected
+text also carries structured `ReviewUnit` entries and a `Coverage` summary so
+the engine can batch large directories deterministically and distinguish
+deliberate exclusions from truncated evidence. See
+[large-change reviews](large-changes.md).
+
+## Git collection bounds
+
+`internal/input/git` streams diffs instead of buffering a whole patch. Per-file
+and per-hunk evidence is collected into bounded `ReviewUnit` entries with the
+diff header preserved for continuation across batches. Zero-valued
+`DiffOptions` bounds select defaults:
+
+| Bound | Default |
+| --- | --- |
+| `MaxFiles` | 2000 changed files |
+| `MaxTotalPatchBytes` | 16 MiB collected patch evidence |
+| `MaxHunkBytes` | 128 KiB per hunk or diff header |
+| `MaxLegacyDiffBytes` | 1 MiB for the legacy joined `Diff` string |
+
+Above the legacy bound `ChangeSet.Diff` is left empty and the structured units
+carry evidence; small reviews keep the existing `git:changed-files`,
+`git:stat`, and `git:diff` text blocks. Default lockfile/binary/generated
+pathspec exclusions are counted as deliberate `coverage.excluded` entries
+without exposing excluded content. Files omitted or cut by a bound are counted
+as `coverage.truncated` gaps and prevent approval.
 
 ## Errors
 

@@ -59,11 +59,17 @@ Review flags:
   (including no `(`, `)`, `:`, or wildcard-only patterns; use `--shell-mode
   full` for unrestricted shell).
 - `--format json|markdown`: output format (default `markdown`).
-- `--dry-run`: render a content-free preview and stop before any model call,
-  authentication requirement, target setup, or publication. Cannot be combined
-  with `--publish` or `--fix`.
+- `--dry-run`: render a content-free preview (including planned batches,
+  coverage, and budgets) and stop before any model call, authentication
+  requirement, target setup, or publication. Cannot be combined with `--publish`
+  or `--fix`.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
+- `--max-requests <n>`: maximum model attempts across batches (default 24).
+- `--max-request-bytes <n>`: optional per-request input byte cap, also bounded
+  by the selected model/provider capability.
+- `--max-total-input-bytes <n>`: combined input byte budget across batches
+  (default 32 MiB).
 - `--publish`: explicitly publish a PR review and separate status comment.
   Requires `--pr`.
 - `--reviewer <@user|@org/team>` (repeatable): request explicit human reviewers.
@@ -84,6 +90,18 @@ Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use
 private snapshots with hook isolation, scrubbed OpenCode project config, and
 cleanup on success, failure, timeout, or cancellation.
+
+Local material, directory, Git, and PR reviews are batched when structured
+evidence exceeds the per-request budget. Batches are deterministic,
+dependency-aware, keep file hunks contiguous (splitting oversized files only at
+hunk boundaries with their diff header), and are bounded by per-request and
+total request/input-byte budgets. Dry-run previews and results report
+`coverage` (`selected`, `reviewed`, `excluded`, `failed`, `truncated`) and
+`budget`/`usage` data. Deliberate policy exclusions are reported separately
+from failed or truncated in-scope evidence, and missing coverage always
+prevents approval. Publication happens once after aggregated results; failed
+batches or missing in-scope evidence cannot publish approval. See
+[large-change reviews](large-changes.md).
 
 ### doctor
 

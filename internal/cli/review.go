@@ -143,17 +143,20 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	}
 	repoProvider, repoModel := cfg.RepoOverride()
 	runOpts := engine.RunOptions{
-		ExplicitProvider: opts.Provider,
-		ExplicitModel:    opts.Model,
-		RepoProvider:     repoProvider,
-		RepoModel:        repoModel,
-		Profile:          profile,
-		ProfileName:      profileName,
-		DryRun:           opts.DryRun,
-		AuthorizePublish: opts.Publish,
-		AutoFix:          prepared.fix.state.enabled,
-		FixAuthorized:    prepared.fix.state.enabled,
-		FixGrant:         prepared.fix.state.grant,
+		ExplicitProvider:   opts.Provider,
+		ExplicitModel:      opts.Model,
+		RepoProvider:       repoProvider,
+		RepoModel:          repoModel,
+		Profile:            profile,
+		ProfileName:        profileName,
+		DryRun:             opts.DryRun,
+		AuthorizePublish:   opts.Publish,
+		AutoFix:            prepared.fix.state.enabled,
+		FixAuthorized:      prepared.fix.state.enabled,
+		FixGrant:           prepared.fix.state.grant,
+		MaxRequests:        opts.MaxRequests,
+		MaxTotalInputBytes: opts.MaxTotalInputBytes,
+		MaxRequestBytes:    opts.MaxRequestBytes,
 	}
 	outcome, runErr := eng.Run(ctx, prepared.request, runOpts, observer)
 	if runErr == nil && opts.DryRun && outcome.Preview != nil {
@@ -473,7 +476,20 @@ func (s attachmentSource) Collect(ctx context.Context, request review.ReviewRequ
 		return review.ReviewContext{}, err
 	}
 	collected.Attachments = append(collected.Attachments, extra.Attachments...)
+	collected.Units = append(collected.Units, extra.Units...)
 	collected.Limitations = append(collected.Limitations, extra.Limitations...)
+	if extra.Coverage != nil {
+		if collected.Coverage == nil {
+			copy := *extra.Coverage
+			collected.Coverage = &copy
+		} else {
+			collected.Coverage.Selected += extra.Coverage.Selected
+			collected.Coverage.Reviewed += extra.Coverage.Reviewed
+			collected.Coverage.Excluded += extra.Coverage.Excluded
+			collected.Coverage.Failed += extra.Coverage.Failed
+			collected.Coverage.Truncated += extra.Coverage.Truncated
+		}
+	}
 	if err := collected.Validate(); err != nil {
 		return review.ReviewContext{}, review.WrapError(review.ClassInvalidRequest, "cli.attach", err)
 	}

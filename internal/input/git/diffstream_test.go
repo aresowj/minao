@@ -1,0 +1,240 @@
+package git
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/aresowj/minao/internal/review"
+)
+
+func TestDiffCommitsCollectsBoundedUnitsCoverageAndExclusions(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	c1 := repo.commit(map[string]string{
+		"src/a.go":          "package a\n",
+		"src/b.go":          "package b\n",
+		"old name.txt":      "old\n",
+		"package-lock.json": "{}\n",
+	}, "base")
+	// Two disjoint hunks in one file plus another file and an excluded lockfile.
+	repo.writeFile("src/a.go", "package a\n"+strings.Repeat("line\n", 30)+"changed\n")
+	repo.writeFile("src/b.go", "package b\nchanged\n")
+	repo.run("mv", "old name.txt", "new name.txt")
+	repo.writeFile("package-lock.json", "{\"v\":2}\n")
+	c2 := repo.commit(nil, "change")
+
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if changes.Coverage == nil {
+		t.Fatal("missing coverage")
+	}
+	if changes.Coverage.Selected != 3 || changes.Coverage.Excluded != 1 || changes.Coverage.Truncated != 0 || changes.Coverage.Failed != 0 {
+		t.Fatalf("coverage = %+v", changes.Coverage)
+	}
+	if len(changes.Units) == 0 {
+		t.Fatal("missing structured units")
+	}
+	filesSeen := map[string]bool{}
+	for _, unit := range changes.Units {
+		if unit.Path == "" || unit.Text == "" || unit.SourceLabel != "git:diff" {
+			t.Fatalf("invalid unit: %+v", unit)
+		}
+		if unit.Truncated {
+			t.Fatalf("small diff unit unexpectedly truncated: %+v", unit)
+		}
+		if !strings.Contains(unit.Text, "diff --git ") {
+			t.Fatalf("unit lost patch header: %q", unit.Text)
+		}
+		filesSeen[unit.Path] = true
+	}
+	for _, path := range []string{"src/a.go", "src/b.go", "new name.txt"} {
+		if !filesSeen[path] {
+			t.Fatalf("missing units for %q: %+v", path, changes.Units)
+		}
+	}
+	if changes.Diff == "" || !strings.Contains(changes.Diff, "+changed") {
+		t.Fatalf("legacy small diff missing: %q", changes.Diff)
+	}
+	// Text/Coverage flow through LocalSource.Collect.
+	source, err := NewLocalSource(LocalOptions{RepoDir: repo.dir, Mode: LocalBranch, Base: c1, Head: c2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collected, err := source.Collect(ctx, review.ReviewRequest{ID: "r", Subject: "s", Instructions: "i"})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(collected.Units) != len(changes.Units) || collected.Coverage == nil || collected.Coverage.Selected != 3 {
+		t.Fatalf("collect units/coverage = %d %+v", len(collected.Units), collected.Coverage)
+	}
+}
+
+func TestDiffHunkAndTotalPatchCapsAreBoundedAndReported(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	c1 := repo.commit(map[string]string{"big.txt": "start\n"}, "base")
+	repo.writeFile("big.txt", "start\n"+strings.Repeat("abcdefghijklmnopqrstuvwxyz0123456789\n", 400))
+	c2 := repo.commit(nil, "big change")
+
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{
+		MaxHunkBytes:       256,
+		MaxLegacyDiffBytes: 512,
+		MaxTotalPatchBytes: 4096,
+		MaxFiles:           10,
+	})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if changes.Coverage == nil || changes.Coverage.Selected != 1 || changes.Coverage.Truncated == 0 {
+		t.Fatalf("coverage = %+v", changes.Coverage)
+	}
+	if changes.Diff != "" {
+		t.Fatalf("large diff should omit legacy patch string, got %d bytes", len(changes.Diff))
+	}
+	if len(changes.Limitations) == 0 {
+		t.Fatal("missing truncation limitation")
+	}
+	total := 0
+	truncated := false
+	for _, unit := range changes.Units {
+		total += len(unit.Text)
+		if len(unit.Text) > 1024 {
+			t.Fatalf("unit text not bounded: %d bytes", len(unit.Text))
+		}
+		if unit.Truncated {
+			truncated = true
+		}
+	}
+	if !truncated {
+		t.Fatal("expected truncated unit marker")
+	}
+	if total > 4096+2048 {
+		t.Fatalf("collected unit bytes %d exceeded bounded budget", total)
+	}
+}
+
+func TestDiffMaxFilesAndOmittedFilesBecomeCoverageGaps(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	c1 := repo.commit(map[string]string{"a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n", "d.txt": "d\n"}, "base")
+	repo.writeFile("a.txt", "a2\n")
+	repo.writeFile("b.txt", "b2\n")
+	repo.writeFile("c.txt", "c2\n")
+	repo.writeFile("d.txt", "d2\n")
+	c2 := repo.commit(nil, "four")
+
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{MaxFiles: 2})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if changes.Coverage == nil || changes.Coverage.Selected != 4 || changes.Coverage.Truncated != 2 {
+		t.Fatalf("coverage = %+v", changes.Coverage)
+	}
+	if len(changes.Files) != 2 {
+		t.Fatalf("Files = %v, want capped 2", changes.Files)
+	}
+	if len(changes.Limitations) == 0 || !strings.Contains(strings.Join(changes.Limitations, " "), "capped") {
+		t.Fatalf("limitations = %v", changes.Limitations)
+	}
+}
+
+func TestDiffTotalPatchBudgetOmitsRemainingFilesDeterministically(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	files := map[string]string{"a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n", "d.txt": "d\n"}
+	c1 := repo.commit(files, "base")
+	for name := range files {
+		repo.writeFile(name, name+" changed "+strings.Repeat("x", 200)+"\n")
+	}
+	c2 := repo.commit(nil, "changed")
+
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{MaxTotalPatchBytes: 300, MaxHunkBytes: 200})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if changes.Coverage == nil || changes.Coverage.Selected != 4 || changes.Coverage.Truncated == 0 || changes.Coverage.Truncated > 4 {
+		t.Fatalf("coverage = %+v", changes.Coverage)
+	}
+	if len(changes.Units) == 0 {
+		t.Fatal("expected partial units before the cap")
+	}
+	for _, unit := range changes.Units {
+		if len(unit.Text) > 1500 {
+			t.Fatalf("unit exceeded bounded size: %d", len(unit.Text))
+		}
+	}
+	// Repeat collection and verify deterministic unit ordering/content.
+	again, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{MaxTotalPatchBytes: 300, MaxHunkBytes: 200})
+	if err != nil {
+		t.Fatalf("second DiffCommits: %v", err)
+	}
+	if len(again.Units) != len(changes.Units) || len(again.Units) == 0 {
+		t.Fatalf("non-deterministic units: %d vs %d", len(changes.Units), len(again.Units))
+	}
+	for i := range changes.Units {
+		if changes.Units[i].ID != again.Units[i].ID || changes.Units[i].Text != again.Units[i].Text {
+			t.Fatalf("unit %d not deterministic", i)
+		}
+	}
+}
+
+func TestDiffOptionsRejectNegativeBounds(t *testing.T) {
+	repo := newTestRepo(t)
+	for _, opts := range []DiffOptions{
+		{MaxFiles: -1}, {MaxTotalPatchBytes: -1}, {MaxHunkBytes: -1}, {MaxLegacyDiffBytes: -1},
+	} {
+		if _, err := NewScopeResolver(repo.dir, opts); review.ErrorClassOf(err) != review.ClassInvalidRequest {
+			t.Fatalf("NewScopeResolver(%+v) err=%v, want invalid_request", opts, err)
+		}
+	}
+}
+
+func TestLargeHunkIsSplitIntoBoundedSegmentsWithoutCoverageGap(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	c1 := repo.commit(map[string]string{"big.txt": "base\n"}, "base")
+	var changed strings.Builder
+	changed.WriteString("base\n")
+	for i := 0; i < 400; i++ {
+		changed.WriteString("line-")
+		changed.WriteString(strings.Repeat("x", 20))
+		changed.WriteString("-")
+		changed.WriteString(strings.Repeat("y", 1))
+		changed.WriteString("\n")
+	}
+	repo.writeFile("big.txt", changed.String())
+	c2 := repo.commit(nil, "large hunk")
+
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{MaxHunkBytes: 512, MaxLegacyDiffBytes: 256})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if changes.Coverage == nil || changes.Coverage.Selected != 1 || changes.Coverage.Truncated != 0 {
+		t.Fatalf("coverage = %+v limitations=%v", changes.Coverage, changes.Limitations)
+	}
+	if len(changes.Units) < 2 {
+		t.Fatalf("expected hunk split into multiple units, got %d", len(changes.Units))
+	}
+	combined := ""
+	for i, unit := range changes.Units {
+		if unit.Truncated {
+			t.Fatalf("split segment %d unexpectedly truncated", i)
+		}
+		if len(unit.Text) > 1024 {
+			t.Fatalf("segment text too large: %d", len(unit.Text))
+		}
+		if !strings.Contains(unit.Text, "diff --git a/big.txt b/big.txt") {
+			t.Fatalf("segment %d lost header: %q", i, unit.Text)
+		}
+		if !strings.Contains(unit.Text, "@@") {
+			t.Fatalf("segment %d lost hunk header: %q", i, unit.Text)
+		}
+		combined += unit.Text
+	}
+	if strings.Count(combined, "+line-") != 400 {
+		t.Fatalf("split segments lost changed lines: found %d", strings.Count(combined, "+line-"))
+	}
+}

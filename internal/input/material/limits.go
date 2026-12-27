@@ -6,8 +6,8 @@ import "fmt"
 // selects the corresponding default; negative values are rejected.
 const (
 	DefaultMaxTextBytes      int64 = 256 * 1024
-	DefaultMaxTotalTextBytes int64 = 2 * 1024 * 1024
-	DefaultMaxFiles                = 200
+	DefaultMaxTotalTextBytes int64 = 16 * 1024 * 1024
+	DefaultMaxFiles                = 2000
 	DefaultMaxImageBytes     int64 = 5 * 1024 * 1024
 	DefaultMaxImageDimension       = 8192
 	DefaultMaxImagePixels    int64 = 16_000_000

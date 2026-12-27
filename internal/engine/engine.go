@@ -141,12 +141,21 @@ type RunOptions struct {
 	Profile *provider.ResolvedProfile
 	// ProfileName is the trusted configured name to report for a run-level
 	// Profile in safe previews.
-	ProfileName      string
-	Excludes         []string
-	Check            provider.CheckOptions
-	MaxAttempts      int
-	StepBudget       time.Duration
-	TimeoutOverride  time.Duration
+	ProfileName     string
+	Excludes        []string
+	Check           provider.CheckOptions
+	MaxAttempts     int
+	StepBudget      time.Duration
+	TimeoutOverride time.Duration
+	// MaxRequests bounds model attempts across all batches. Zero uses
+	// DefaultMaxRequests.
+	MaxRequests int
+	// MaxTotalInputBytes bounds combined per-request input budgets. Zero uses
+	// DefaultMaxTotalInputBytes.
+	MaxTotalInputBytes int64
+	// MaxRequestBytes optionally tightens each request below the selected
+	// provider/model input capability. Zero uses the route capability.
+	MaxRequestBytes  int64
 	DryRun           bool
 	OfferHandoff     bool
 	AutoFix          bool
@@ -407,7 +416,8 @@ func New(opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
-	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
+	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 ||
+		opts.Run.MaxRequests < 0 || opts.Run.MaxTotalInputBytes < 0 || opts.Run.MaxRequestBytes < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
 	opts.Run = cloneRunOptions(opts.Run)
@@ -542,6 +552,11 @@ func cloneReviewContext(context review.ReviewContext) review.ReviewContext {
 	copy(out.Text, context.Text)
 	out.Attachments = make([]review.Attachment, len(context.Attachments))
 	copy(out.Attachments, context.Attachments)
+	out.Units = append([]review.ReviewUnit(nil), context.Units...)
+	if context.Coverage != nil {
+		coverage := *context.Coverage
+		out.Coverage = &coverage
+	}
 	out.Limitations = append([]string(nil), context.Limitations...)
 	out.Git = cloneGitScope(context.Git)
 	return out

@@ -1,0 +1,89 @@
+# Large-change reviews
+
+Minao reviews large local material, directories, Git changes, and GitHub pull
+requests without buffering whole patches or sending one oversize request to a
+provider.
+
+## Bounded collection
+
+- `internal/input/git` streams `git diff` output into bounded per-file / per-hunk
+  `review.ReviewUnit` entries. Each hunk unit carries its file diff header so a
+  file split across requests remains reviewable; hunks that exceed
+  `MaxHunkBytes` are truncated with a marker. Default bounds are 2000 files,
+  16 MiB total patch evidence, 128 KiB per hunk/header, and 1 MiB for the legacy
+  joined `git:diff` text string.
+- `internal/input/material` collects directory files deterministically into
+  bounded text and units. Default limits are 2000 files and 16 MiB total text
+  (256 KiB per file). Secret/ignored/excluded directories and unsupported
+  binary files are deliberate exclusions; oversized files and cap stops are
+  truncated coverage gaps.
+- Small reviews keep the existing labeled `ReviewContext.Text` blocks, so
+  single-request behavior and preview/result compatibility are preserved.
+
+## Deterministic batching
+
+The engine (`internal/engine/batch.go`) plans batches from structured units:
+
+1. Units are ordered deterministically and grouped by file path. Hunk order is
+   preserved.
+2. A deterministic dependency graph links files that reference each other
+   through quoted imports/includes/relative paths, package directories, and
+   same-directory cohesion. Connected components are packed together when they
+   fit a request.
+3. A file larger than one request is split only at hunk/unit boundaries into
+   consecutive chunks; every chunk retains its diff header. A single unit that
+   cannot fit is truncated with an explicit marker, or omitted if no room
+   remains, and becomes a coverage gap.
+4. Per-request capacity comes from the selected provider/model
+   `MaxInputBytes` capability (optionally tightened by `--max-request-bytes`),
+   minus trusted instructions, shared metadata, and a small safety margin.
+5. Total run budgets bound the number of requests (`--max-requests`, default
+   24), total input bytes (`--max-total-input-bytes`, default 32 MiB), wall
+   clock step/timeout/profile budgets, and per-attempt timeouts. Batches or
+   units that do not fit the remaining budget are reported as truncated rather
+   than silently dropped.
+
+Attachments are distributed in deterministic order within the same budgets;
+an attachment that cannot fit is reported as an omitted coverage gap.
+
+## Coverage accounting
+
+Both dry-run previews (`engine.Preview`) and results (`review.ReviewResult`)
+carry:
+
+- `coverage.selected`: in-scope files/items selected for review.
+- `coverage.reviewed`: selected items fully reviewed by completed batches.
+- `coverage.excluded`: deliberate policy exclusions (for example default Git
+  lockfile/binary/generated pathspec exclusions, secret/ignored material).
+  These are not coverage gaps.
+- `coverage.failed`: in-scope items whose batch failed or could not run.
+- `coverage.truncated`: in-scope items with truncated or omitted evidence
+  (collection limits, request caps, total budgets).
+- `budget`: batch/request counts, input bytes, per-request and total limits,
+  elapsed time, and step/profile time budgets.
+- `usage`: provider-reported tokens/cost when available.
+
+Previews describe the planned batches, coverage, and budgets without material
+content. Results describe what actually ran. Deliberate exclusions are tracked
+separately from gaps. `ReviewResult.Approved()` and validation require coverage
+to be complete (no failed/truncated items and all selected items reviewed), so
+missing in-scope evidence or failed batches never produce an approval.
+
+## Cancellation and publication
+
+Context cancellation and profile/step deadlines are checked before every batch
+and attempt; in-flight batch execution uses the same context deadline and
+cleans up normally. A failed batch fails closed with a failed review result and
+coverage gap, and stops further batch work. Publication happens once after the
+aggregated result is finalized; no per-batch publication occurs. Batch-aware
+fix runs respect write authorization and fail closed before model calls if
+auto-fix would span multiple requests.
+
+## Offline verification
+
+`internal/engine/batch_test.go`, `internal/input/git/diffstream_test.go`,
+`internal/input/material/coverage_test.go`, and `internal/cli/batch_test.go`
+cover deterministic dependency-aware splitting, hunk continuity, per-request
+and total budgets, truncation/exclusion accounting, aggregation/deduplication,
+batch failure, cancellation, preview safety, and publish-once behavior using
+temporary repositories and stub backends only.

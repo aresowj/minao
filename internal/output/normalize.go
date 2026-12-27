@@ -90,6 +90,10 @@ func copyExecutionResult(result review.ExecutionResult) review.ExecutionResult {
 	out := result
 	out.Findings = append([]review.Finding(nil), result.Findings...)
 	out.Limitations = append([]string(nil), result.Limitations...)
+	if result.Usage != nil {
+		usage := *result.Usage
+		out.Usage = &usage
+	}
 	return out
 }
 

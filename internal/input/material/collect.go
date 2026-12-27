@@ -122,6 +122,8 @@ func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (
 	result := review.ReviewContext{
 		Text:        state.text,
 		Attachments: state.attachments,
+		Units:       state.units,
+		Coverage:    &state.coverage,
 		Limitations: state.limitations,
 	}
 	if err := result.Validate(); err != nil {
@@ -134,12 +136,29 @@ type collectState struct {
 	limits      Limits
 	text        []review.LabeledText
 	attachments []review.Attachment
+	units       []review.ReviewUnit
+	coverage    review.Coverage
 	limitations []string
 
 	fileCount            int
 	textBytes            int64
 	limitationsTruncated bool
 	stopped              bool
+}
+
+func (s *collectState) addText(label, text string) {
+	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
+	s.units = append(s.units, review.ReviewUnit{
+		ID:          label,
+		Label:       label,
+		SourceLabel: label,
+		Path:        label,
+		Kind:        "text",
+		Text:        text,
+		Index:       1,
+		Count:       1,
+	})
+	s.coverage.Selected++
 }
 
 func (s *collectState) addLimitation(format string, args ...any) {
@@ -189,7 +208,7 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 		return invalidError(op, "input %q %v", path, err)
 	}
 	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
-	s.text = append(s.text, review.LabeledText{Label: label, Text: string(data)})
+	s.addText(label, string(data))
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil
@@ -233,7 +252,7 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 		label = "stdin"
 	}
 	label = sanitizeLabel(label)
-	s.text = append(s.text, review.LabeledText{Label: label, Text: string(data)})
+	s.addText(label, string(data))
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil

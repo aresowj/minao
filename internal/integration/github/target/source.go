@@ -38,7 +38,11 @@ func changesContext(changes gitinput.ChangeSet) review.ReviewContext {
 	if len(changes.Files) > 0 {
 		files = strings.Join(changes.Files, "\n")
 	}
-	collected := review.ReviewContext{}
+	collected := review.ReviewContext{
+		Units:    append([]review.ReviewUnit(nil), changes.Units...),
+		Coverage: cloneCoverage(changes.Coverage),
+	}
+	collected.Limitations = append(collected.Limitations, changes.Limitations...)
 	collected.Text = append(collected.Text, review.LabeledText{Label: "git:changed-files", Text: files})
 	if changes.Stat != "" {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:stat", Text: changes.Stat})
@@ -47,6 +51,14 @@ func changesContext(changes gitinput.ChangeSet) review.ReviewContext {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: changes.Diff})
 	}
 	return collected
+}
+
+func cloneCoverage(c *review.Coverage) *review.Coverage {
+	if c == nil {
+		return nil
+	}
+	copy := *c
+	return &copy
 }
 
 func sourceContextError(op string, err error) error {

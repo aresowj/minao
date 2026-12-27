@@ -280,6 +280,15 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	}, nil
 }
 
+func actionFailedResult(inv *ActionInvocation, attempts []review.Attempt) review.ReviewResult {
+	if inv == nil {
+		return failedReviewResult(attempts, nil)
+	}
+	coverage := deriveSingleCoverage(inv.material, false)
+	meta := metaForSingleMaterial(inv.material, inv.opts, inv.profile, coverage, attempts, inv.preparedAt)
+	return failedReviewResultWithMeta(attempts, &inv.material, meta)
+}
+
 // ResumeAction finalizes external Action evidence for a prepared invocation.
 func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, completion ActionCompletion, observer review.Observer) (RunOutcome, error) {
 	if e == nil || inv == nil || inv.engine != e {
@@ -315,7 +324,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 		if remaining <= 0 {
 			_ = prepared.Close()
 			err := review.WrapError(review.ClassTimeout, "engine.ResumeAction", context.DeadlineExceeded)
-			final := failedReviewResult(nil, &inv.material)
+			final := actionFailedResult(inv, nil)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 		}
 		timeout, attemptTimeout = attemptBudget(timeout, remaining, true)
@@ -339,7 +348,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 		} else {
 			err = review.WrapError(review.ClassCanceled, "engine.ResumeAction", context.Canceled)
 		}
-		final := failedReviewResult(nil, &inv.material)
+		final := actionFailedResult(inv, nil)
 		return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 	}
 	if timedOut && (execErr == nil || !isTimeoutError(execErr)) {
@@ -362,13 +371,20 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 		}
 	}
 	if execErr == nil && result.Status == review.StatusCompleted && parsed.Status == review.StatusCompleted {
-		attempts := []review.Attempt{{
+		attempt := review.Attempt{
 			Backend: inv.Route.BackendID, Model: inv.Route.Model,
 			Status: review.StatusCompleted, Verdict: parsed.Verdict, DurationMilliseconds: durationMS,
-		}}
-		final, finishErr := e.completeResult(parsed, attempts, inv.material)
+		}
+		if parsed.Usage != nil {
+			usage := *parsed.Usage
+			attempt.Usage = &usage
+		}
+		attempts := []review.Attempt{attempt}
+		coverage := deriveSingleCoverage(inv.material, true)
+		meta := metaForSingleMaterial(inv.material, inv.opts, inv.profile, coverage, attempts, inv.preparedAt)
+		final, finishErr := e.completeResultWithMeta(parsed, attempts, inv.material, meta)
 		if finishErr != nil {
-			return RunOutcome{Result: failedReviewResult(attempts, &inv.material), ExitCode: ExitCodeFor(finishErr)}, finishErr
+			return RunOutcome{Result: actionFailedResult(inv, attempts), ExitCode: ExitCodeFor(finishErr)}, finishErr
 		}
 		outcome := RunOutcome{Result: final, ExitCode: ExitSuccess}
 		if err := e.maybePublish(ctx, inv.Request, final, inv.opts, observer); err != nil {
@@ -391,7 +407,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 		Backend: inv.Route.BackendID, Model: inv.Route.Model,
 		Status: review.StatusFailed, Reason: safeText(failure.Reason), DurationMilliseconds: durationMS,
 	}}
-	final := failedReviewResult(attempts, &inv.material)
+	final := actionFailedResult(inv, attempts)
 	errOut := execErr
 	if errOut == nil {
 		if isTimeoutFailure(failure, nil) {

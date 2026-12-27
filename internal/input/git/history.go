@@ -42,12 +42,23 @@ func DefaultExclusions() []string {
 	}
 }
 
-// DiffOptions controls which paths are excluded from collected changes.
+// DiffOptions controls which paths are excluded from collected changes and
+// how much patch evidence is collected. Zero bounds select safe defaults.
 type DiffOptions struct {
 	// Exclusions are additional Git pathspecs appended after the defaults.
 	Exclusions []string
 	// NoDefaultExclusions omits DefaultExclusions when true.
 	NoDefaultExclusions bool
+	// MaxFiles bounds structured file units. Extra in-scope files are counted
+	// as truncated coverage.
+	MaxFiles int
+	// MaxTotalPatchBytes bounds total collected patch evidence.
+	MaxTotalPatchBytes int64
+	// MaxHunkBytes bounds one collected hunk or diff header.
+	MaxHunkBytes int64
+	// MaxLegacyDiffBytes bounds the legacy joined Diff string for small
+	// reviews. Larger patches stay available as bounded structured units.
+	MaxLegacyDiffBytes int64
 }
 
 // Change is one file entry reported by git diff --name-status.
@@ -62,12 +73,15 @@ type Change struct {
 // for changes collected from the index or working tree. Files lists each
 // changed path using the destination path for renames.
 type ChangeSet struct {
-	Base    string   `json:"base,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Files   []string `json:"files,omitempty"`
-	Changes []Change `json:"changes,omitempty"`
-	Diff    string   `json:"diff,omitempty"`
-	Stat    string   `json:"stat,omitempty"`
+	Base        string              `json:"base,omitempty"`
+	Head        string              `json:"head,omitempty"`
+	Files       []string            `json:"files,omitempty"`
+	Changes     []Change            `json:"changes,omitempty"`
+	Diff        string              `json:"diff,omitempty"`
+	Stat        string              `json:"stat,omitempty"`
+	Units       []review.ReviewUnit `json:"units,omitempty"`
+	Coverage    *review.Coverage    `json:"coverage,omitempty"`
+	Limitations []string            `json:"limitations,omitempty"`
 }
 
 // Empty reports that the range contained no reviewable (non-excluded) files.
@@ -397,39 +411,78 @@ func (r *gitRepo) diffWorktree(ctx context.Context, baseTree string, opts DiffOp
 }
 
 func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head string, opts DiffOptions, env map[string]string) (ChangeSet, error) {
+	opts = opts.normalized()
 	pathspecs := exclusionPathspecs(opts)
-	appendTarget := func(args []string) []string {
+	nameBaseArgs := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--name-status", "-z"}
+	if mode == diffIndex {
+		nameBaseArgs = append(nameBaseArgs, "--cached")
+	}
+	appendTarget := func(args []string, includePathspecs bool) []string {
 		switch mode {
 		case diffRange:
 			args = append(args, base, head)
 		case diffIndex, diffWorktree:
 			args = append(args, base)
 		}
-		if len(pathspecs) > 0 {
+		if includePathspecs && len(pathspecs) > 0 {
 			args = append(args, "--")
 			args = append(args, pathspecs...)
 		}
 		return args
 	}
 
-	nameArgs := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--name-status", "-z"}
-	if mode == diffIndex {
-		nameArgs = append(nameArgs, "--cached")
-	}
-	nameArgs = appendTarget(nameArgs)
-	out, err := r.run(ctx, op, nil, env, nameArgs...)
+	selectedOut, selectedTruncated, err := r.runBounded(ctx, nil, env, DefaultMaxNameStatusBytes, appendTarget(append([]string(nil), nameBaseArgs...), true)...)
 	if err != nil {
-		return ChangeSet{}, err
+		if ctx.Err() != nil {
+			return ChangeSet{}, review.WrapError(review.ErrorClassOf(ctx.Err()), op, ctx.Err())
+		}
+		return ChangeSet{}, review.WrapError(review.ClassUnavailable, op, err)
 	}
-	changes, err := parseNameStatus(out)
+	changes, err := parseNameStatus(selectedOut)
 	if err != nil {
-		return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
+		if selectedTruncated {
+			changes = parseNameStatusLenient(selectedOut)
+		} else {
+			return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
+		}
 	}
-	cs := ChangeSet{Base: base, Head: head}
+	cs := ChangeSet{Base: base}
 	if mode == diffRange {
 		cs.Head = head
 	}
-	if len(changes) == 0 {
+
+	// Account for deliberate exclusions without leaking excluded content.
+	excludedCount := 0
+	if len(pathspecs) > 0 {
+		allOut, allTruncated, allErr := r.runBounded(ctx, nil, env, DefaultMaxNameStatusBytes, appendTarget(append([]string(nil), nameBaseArgs...), false)...)
+		if allErr != nil {
+			if ctx.Err() != nil {
+				return ChangeSet{}, review.WrapError(review.ErrorClassOf(ctx.Err()), op, ctx.Err())
+			}
+		} else if allChanges, parseErr := parseNameStatus(allOut); parseErr == nil && !allTruncated {
+			excludedCount = len(allChanges) - len(changes)
+			if excludedCount < 0 {
+				excludedCount = 0
+			}
+		}
+	}
+	coverage := &review.Coverage{Excluded: excludedCount}
+	if selectedTruncated {
+		// The truncated tail is in-scope evidence that could not be listed.
+		coverage.Truncated = 1
+		cs.Limitations = append(cs.Limitations, fmt.Sprintf("git changed-file list exceeded the %d-byte collection limit", DefaultMaxNameStatusBytes))
+	}
+	selectedTotal := len(changes)
+	if len(changes) > opts.MaxFiles {
+		selectedTotal = len(changes)
+		changes = changes[:opts.MaxFiles]
+		cs.Limitations = append(cs.Limitations, fmt.Sprintf("git changed-file list was capped at %d files; %d additional changed files were not collected", opts.MaxFiles, selectedTotal-opts.MaxFiles))
+	}
+	coverage.Selected = selectedTotal
+	if selectedTotal == 0 {
+		if coverage.Excluded > 0 || coverage.Truncated > 0 {
+			cs.Coverage = coverage
+		}
 		return cs, nil
 	}
 	cs.Changes = changes
@@ -438,30 +491,31 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 		cs.Files = append(cs.Files, change.Path)
 	}
 
-	statArgs := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--stat"}
-	if mode == diffIndex {
-		statArgs = append(statArgs, "--cached")
-	}
-	statArgs = appendTarget(statArgs)
-	statOut, err := r.run(ctx, op, nil, env, statArgs...)
-	if err != nil {
-		return ChangeSet{}, err
+	statArgs := appendTarget([]string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--stat"}, true)
+	statOut, statTruncated, statErr := r.runBounded(ctx, nil, env, DefaultMaxStatBytes, statArgs...)
+	if statErr != nil {
+		if ctx.Err() != nil {
+			return ChangeSet{}, review.WrapError(review.ErrorClassOf(ctx.Err()), op, ctx.Err())
+		}
+		return ChangeSet{}, review.WrapError(review.ClassUnavailable, op, statErr)
 	}
 	cs.Stat = strings.TrimRight(string(statOut), "\r\n")
+	if statTruncated {
+		cs.Limitations = append(cs.Limitations, fmt.Sprintf("git diff stat exceeded the %d-byte collection limit", DefaultMaxStatBytes))
+	}
 
-	patchArgs := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"}
-	if mode == diffIndex {
-		patchArgs = append(patchArgs, "--cached")
+	diff, units, patchLimitations, patchErr := r.collectPatch(ctx, op, mode, base, head, opts, env, changes, coverage)
+	if patchErr != nil {
+		return ChangeSet{}, patchErr
 	}
-	patchArgs = appendTarget(patchArgs)
-	patchOut, err := r.run(ctx, op, nil, env, patchArgs...)
-	if err != nil {
-		return ChangeSet{}, err
+	cs.Diff = diff
+	cs.Units = units
+	cs.Limitations = append(cs.Limitations, patchLimitations...)
+	if cs.Coverage == nil {
+		cs.Coverage = coverage
 	}
-	cs.Diff = strings.TrimRight(string(patchOut), "\r\n")
 	return cs, nil
 }
-
 func parseNameStatus(data []byte) ([]Change, error) {
 	if len(data) == 0 {
 		return nil, nil
@@ -504,6 +558,37 @@ func parseNameStatus(data []byte) ([]Change, error) {
 	return changes, nil
 }
 
+// parseNameStatusLenient salvages complete entries from a truncated NUL list.
+func parseNameStatusLenient(data []byte) []Change {
+	if len(data) == 0 {
+		return nil
+	}
+	fields := bytes.Split(data, []byte{0})
+	changes := make([]Change, 0, len(fields)/2)
+	for i := 0; i < len(fields); {
+		if i >= len(fields) || len(fields[i]) == 0 {
+			break
+		}
+		status := string(fields[i])
+		i++
+		switch status[0] {
+		case 'R', 'C':
+			if i+1 >= len(fields) || len(fields[i]) == 0 || len(fields[i+1]) == 0 {
+				return changes
+			}
+			changes = append(changes, Change{Status: status, OldPath: string(fields[i]), Path: string(fields[i+1])})
+			i += 2
+		default:
+			if i >= len(fields) || len(fields[i]) == 0 {
+				return changes
+			}
+			changes = append(changes, Change{Status: status, Path: string(fields[i])})
+			i++
+		}
+	}
+	return changes
+}
+
 func exclusionPathspecs(opts DiffOptions) []string {
 	var pathspecs []string
 	if !opts.NoDefaultExclusions {
@@ -519,7 +604,7 @@ func validateDiffOptions(op string, opts DiffOptions) error {
 			return review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("exclusions[%d] contains NUL", i))
 		}
 	}
-	return nil
+	return validateDiffBounds(op, opts)
 }
 
 func cloneDiffOptions(opts DiffOptions) DiffOptions {
@@ -546,10 +631,7 @@ func (r *gitRepo) exec(ctx context.Context, stdin []byte, extraEnv map[string]st
 	if err := ctx.Err(); err != nil {
 		return nil, nil, -1, err
 	}
-	fullArgs := make([]string, 0, 6+len(args))
-	fullArgs = append(fullArgs, "--no-optional-locks", "--no-pager", "-C", r.dir, "-c", "core.fsmonitor=false")
-	fullArgs = append(fullArgs, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd := exec.CommandContext(ctx, "git", r.gitArgs(args...)...)
 	cmd.Env = gitEnvironment(extraEnv)
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)

@@ -1,0 +1,532 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/aresowj/minao/internal/review"
+)
+
+func structuredMaterialContext(files map[string]string, excluded int) review.ReviewContext {
+	keys := make([]string, 0, len(files))
+	for key := range files {
+		keys = append(keys, key)
+	}
+	// Deterministic order independent of map iteration.
+	for i := 0; i < len(keys); i++ {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[j] < keys[i] {
+				keys[i], keys[j] = keys[j], keys[i]
+			}
+		}
+	}
+	ctx := review.ReviewContext{}
+	for _, key := range keys {
+		text := files[key]
+		ctx.Text = append(ctx.Text, review.LabeledText{Label: key, Text: text})
+		ctx.Units = append(ctx.Units, review.ReviewUnit{
+			ID: key, Label: key, SourceLabel: key, Path: key, Kind: "text",
+			Text: text, Index: 1, Count: 1,
+		})
+	}
+	ctx.Coverage = &review.Coverage{Selected: len(keys), Excluded: excluded}
+	return ctx
+}
+
+func passStructuredBackend(id string, maxInput int64, calls *int, contexts *[]review.ExecutionRequest) *fakeBackend {
+	return &fakeBackend{
+		id:   id,
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: maxInput, MaxTimeoutSeconds: 1200},
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			if calls != nil {
+				*calls++
+			}
+			if contexts != nil {
+				*contexts = append(*contexts, request)
+			}
+			return review.ExecutionResult{
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Batch complete.",
+			}, nil
+		},
+	}
+}
+
+func TestBatchedReviewSplitsDeterministicallyPreservesDependenciesAndAggregates(t *testing.T) {
+	files := map[string]string{
+		"alpha/a.go": "package alpha\n\nfunc A() int { return 1 }\n" + strings.Repeat("a", 1500),
+		"alpha/b.go": "package alpha\n\nimport \"example/alpha\"\n\nfunc B() int { return A() }\n" + strings.Repeat("b", 1500),
+		"beta/c.go":  "package beta\n\nfunc C() string { return \"c\" }\n" + strings.Repeat("c", 1500),
+		"beta/d.go":  "package beta\n\nfunc D() string { return C() }\n" + strings.Repeat("d", 1500),
+	}
+	material := structuredMaterialContext(files, 2)
+	calls := 0
+	var contexts []review.ExecutionRequest
+	backend := &fakeBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 9000, MaxTimeoutSeconds: 1200},
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			calls++
+			contexts = append(contexts, request)
+			return review.ExecutionResult{
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Batch summary.",
+				Findings: []review.Finding{{
+					Severity: review.SeverityHigh, Location: review.Location{Path: "alpha/a.go", StartLine: 3},
+					Description: "Duplicate finding from overlapping batch.",
+				}},
+			}, nil
+		},
+	}
+	publisher := &fakePublisher{}
+	engine := mustEngine(t, Options{
+		Registry:  mustDefaultRegistry(t),
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: material},
+		Backends:  map[string]review.Backend{"deepseek": backend},
+		Publisher: publisher,
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek",
+		ExplicitModel:    "deepseek/deepseek-flash",
+		AuthorizePublish: true,
+		MaxAttempts:      1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if calls < 2 {
+		t.Fatalf("expected multiple batches, got %d calls", calls)
+	}
+	if outcome.Result.Status != review.StatusCompleted || outcome.Result.Verdict != review.VerdictComment {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+	if len(outcome.Result.Findings) != 1 {
+		t.Fatalf("deduped findings = %+v", outcome.Result.Findings)
+	}
+	if outcome.Result.Coverage == nil {
+		t.Fatal("missing coverage")
+	}
+	cov := outcome.Result.Coverage
+	if cov.Selected != 4 || cov.Reviewed != 4 || cov.Excluded != 2 || cov.Failed != 0 || cov.Truncated != 0 {
+		t.Fatalf("coverage = %+v", cov)
+	}
+	if outcome.Result.Budget == nil || outcome.Result.Budget.Requests != calls || outcome.Result.Budget.Batches != calls || outcome.Result.Budget.MaxRequestBytes > 9000 {
+		t.Fatalf("budget = %+v", outcome.Result.Budget)
+	}
+	if publisher.callCount() != 1 {
+		t.Fatalf("publisher calls = %d, want 1", publisher.callCount())
+	}
+	// Batches must be deterministic and bounded, and all files appear once.
+	seenLabels := map[string]int{}
+	for _, req := range contexts {
+		if estimateInputBytes(req.Instructions, req.Context) > 9000 {
+			t.Fatalf("batch input %d exceeds cap: %+v", estimateInputBytes(req.Instructions, req.Context), req.Context.Text)
+		}
+		for _, block := range req.Context.Text {
+			if strings.HasPrefix(block.Label, "review:") || strings.HasPrefix(block.Label, "git:") {
+				continue
+			}
+			seenLabels[block.Label]++
+		}
+	}
+	for path := range files {
+		if seenLabels[path] != 1 {
+			t.Fatalf("file %q reviewed %d times in labels %v", path, seenLabels[path], seenLabels)
+		}
+	}
+	// Same-directory dependency pairs stay together when they fit.
+	batchOf := map[string]int{}
+	for i, req := range contexts {
+		for _, block := range req.Context.Text {
+			if _, ok := files[block.Label]; ok {
+				batchOf[block.Label] = i
+			}
+		}
+	}
+	if batchOf["alpha/a.go"] != batchOf["alpha/b.go"] {
+		t.Fatalf("same-directory dependency split: %v", batchOf)
+	}
+	// Deterministic repeat with same material.
+	firstContexts := append([]review.ExecutionRequest(nil), contexts...)
+	second := &fakeBackend{id: "opencode", caps: backend.caps, execute: backend.execute}
+	engine2 := mustEngine(t, Options{Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t), Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": second}})
+	if _, err := engine2.Run(context.Background(), sampleRequest(), RunOptions{ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1}, nil); err != nil {
+		t.Fatalf("second Run: %v", err)
+	}
+	secondContexts := second.captured()
+	if len(secondContexts) != len(firstContexts) {
+		t.Fatalf("non-deterministic batch count: %d vs %d", len(secondContexts), len(firstContexts))
+	}
+	for i := range firstContexts {
+		if len(secondContexts[i].Context.Text) != len(firstContexts[i].Context.Text) {
+			t.Fatalf("batch %d differs: %+v vs %+v", i, firstContexts[i].Context.Text, secondContexts[i].Context.Text)
+		}
+		for j := range firstContexts[i].Context.Text {
+			if firstContexts[i].Context.Text[j].Label != secondContexts[i].Context.Text[j].Label {
+				t.Fatalf("batch %d block %d non-deterministic: %q vs %q", i, j, firstContexts[i].Context.Text[j].Label, secondContexts[i].Context.Text[j].Label)
+			}
+		}
+	}
+}
+
+func TestBatchFailureBlocksApprovalAndPublishesOnce(t *testing.T) {
+	files := map[string]string{
+		"one.go":   strings.Repeat("one\n", 500),
+		"two.go":   strings.Repeat("two\n", 500),
+		"three.go": strings.Repeat("three\n", 500),
+	}
+	material := structuredMaterialContext(files, 0)
+	calls := 0
+	backend := &fakeBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 8000, MaxTimeoutSeconds: 1200},
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			calls++
+			if calls > 1 {
+				return review.ExecutionResult{}, fmt.Errorf("backend failure on batch")
+			}
+			return review.ExecutionResult{Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured, Verdict: review.VerdictPass, Summary: "ok"}, nil
+		},
+	}
+	publisher := &fakePublisher{}
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend}, Publisher: publisher,
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", AuthorizePublish: true, MaxAttempts: 1,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected batch failure error")
+	}
+	if calls < 2 {
+		t.Fatalf("expected second batch failure, calls=%d", calls)
+	}
+	if outcome.Result.Status != review.StatusFailed || outcome.Result.Approved() || outcome.Result.Verdict != "" {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+	if outcome.Result.Coverage == nil || outcome.Result.Coverage.Failed == 0 || outcome.Result.Coverage.Reviewed >= outcome.Result.Coverage.Selected {
+		t.Fatalf("coverage = %+v", outcome.Result.Coverage)
+	}
+	if publisher.callCount() != 1 {
+		t.Fatalf("publisher calls = %d, want 1", publisher.callCount())
+	}
+	if publisher.results[0].Status != review.StatusFailed {
+		t.Fatalf("published result = %+v", publisher.results[0])
+	}
+}
+
+func TestBatchTruncationAndDeliberateExclusionsDiffer(t *testing.T) {
+	t.Run("request budget truncation blocks approval", func(t *testing.T) {
+		files := map[string]string{
+			"a.go": strings.Repeat("a", 2000),
+			"b.go": strings.Repeat("b", 2000),
+			"c.go": strings.Repeat("c", 2000),
+		}
+		material := structuredMaterialContext(files, 0)
+		backend := passStructuredBackend("opencode", 8000, nil, nil)
+		engine := mustEngine(t, Options{Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t), Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend}})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1, MaxRequests: 1,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if outcome.Result.Verdict != review.VerdictComment || outcome.Result.Approved() {
+			t.Fatalf("truncated result must not approve: %+v", outcome.Result)
+		}
+		cov := outcome.Result.Coverage
+		if cov == nil || cov.Truncated == 0 || cov.Reviewed >= cov.Selected {
+			t.Fatalf("coverage = %+v", cov)
+		}
+		if len(outcome.Result.Limitations) == 0 {
+			t.Fatal("missing coverage limitation")
+		}
+	})
+	t.Run("deliberate exclusions are not gaps", func(t *testing.T) {
+		files := map[string]string{"a.go": "package a\n", "b.go": "package b\n"}
+		material := structuredMaterialContext(files, 3)
+		backend := passStructuredBackend("opencode", 1<<20, nil, nil)
+		engine := mustEngine(t, Options{Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t), Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend}})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if outcome.Result.Status != review.StatusCompleted || outcome.Result.Verdict != review.VerdictPass || !outcome.Result.Approved() {
+			t.Fatalf("excluded-only scope should still allow approval: %+v", outcome.Result)
+		}
+		if outcome.Result.Coverage.Excluded != 3 || outcome.Result.Coverage.Truncated != 0 || outcome.Result.Coverage.Failed != 0 {
+			t.Fatalf("coverage = %+v", outcome.Result.Coverage)
+		}
+	})
+}
+
+func TestHunkContinuitySplitsOversizedFile(t *testing.T) {
+	var units []review.ReviewUnit
+	var texts []string
+	for i := 1; i <= 4; i++ {
+		text := fmt.Sprintf("diff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -%d,1 +%d,1 @@\n-old%d\n+new%d %s\n", i, i, i, i, strings.Repeat("x", 300))
+		texts = append(texts, text)
+		units = append(units, review.ReviewUnit{
+			ID: fmt.Sprintf("big.go#%d", i), Label: fmt.Sprintf("git:diff:big.go#%d", i), SourceLabel: "git:diff",
+			Path: "big.go", Kind: "hunk", Text: text, Index: i, Count: 4,
+		})
+	}
+	material := review.ReviewContext{
+		Units:    units,
+		Coverage: &review.Coverage{Selected: 1},
+	}
+	var contexts []review.ExecutionRequest
+	backend := passStructuredBackend("opencode", 6500, nil, &contexts)
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t), Source: &fakeSource{context: material},
+		Backends: map[string]review.Backend{"deepseek": backend},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(contexts) < 2 {
+		t.Fatalf("expected oversized file to split across batches, calls=%d", len(contexts))
+	}
+	seen := map[string]int{}
+	for _, req := range contexts {
+		if estimateInputBytes(req.Instructions, req.Context) > 6500 {
+			t.Fatalf("hunk batch exceeds budget: %d", estimateInputBytes(req.Instructions, req.Context))
+		}
+		for _, block := range req.Context.Text {
+			if strings.Contains(block.Label, "big.go#") {
+				seen[block.Label]++
+				if !strings.Contains(block.Text, "diff --git a/big.go b/big.go") {
+					t.Fatalf("hunk continuation lost file header: %q", block.Text)
+				}
+			}
+		}
+	}
+	for i := 1; i <= 4; i++ {
+		key := fmt.Sprintf("git:diff:big.go#%d", i)
+		if seen[key] != 1 {
+			t.Fatalf("hunk %s reviewed %d times: %v", key, seen[key], seen)
+		}
+	}
+	if outcome.Result.Coverage.Reviewed != 1 || outcome.Result.Coverage.Truncated != 0 || outcome.Result.Coverage.Selected != 1 {
+		t.Fatalf("coverage = %+v", outcome.Result.Coverage)
+	}
+}
+
+func TestStructuredPreviewExposesCoverageBatchesAndBudget(t *testing.T) {
+	files := map[string]string{
+		"a.go": strings.Repeat("secret-content-a ", 150),
+		"b.go": strings.Repeat("secret-content-b ", 150),
+		"c.go": strings.Repeat("secret-content-c ", 150),
+	}
+	material := structuredMaterialContext(files, 1)
+	backend := &fakeBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 8000, MaxTimeoutSeconds: 1200},
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			t.Fatal("dry-run must not call backend")
+			return review.ExecutionResult{}, nil
+		},
+	}
+	engine := mustEngine(t, Options{Registry: mustDefaultRegistry(t), Discovery: noAuthDiscovery(t), Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend}})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", DryRun: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if outcome.Preview == nil {
+		t.Fatal("missing preview")
+	}
+	preview := outcome.Preview
+	if preview.Coverage == nil || preview.Coverage.Selected != 3 || preview.Coverage.Excluded != 1 || len(preview.Batches) < 2 {
+		t.Fatalf("preview coverage/batches = %+v %+v", preview.Coverage, preview.Batches)
+	}
+	if preview.Budget == nil || preview.Budget.MaxRequestBytes <= 0 || preview.Budget.MaxRequests == 0 || preview.Budget.MaxTotalInputBytes == 0 {
+		t.Fatalf("preview budget = %+v", preview.Budget)
+	}
+	encoded, err := json.Marshal(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "secret-content") {
+		t.Fatalf("preview leaked material: %s", encoded)
+	}
+}
+
+func TestBatchCancellationStopsBeforeNextBatch(t *testing.T) {
+	files := map[string]string{
+		"a.go": strings.Repeat("a", 2000),
+		"b.go": strings.Repeat("b", 2000),
+		"c.go": strings.Repeat("c", 2000),
+	}
+	material := structuredMaterialContext(files, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	backend := &fakeBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 8000, MaxTimeoutSeconds: 1200},
+		execute: func(_ context.Context, _ review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			calls++
+			cancel()
+			return review.ExecutionResult{Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured, Verdict: review.VerdictPass, Summary: "ok"}, nil
+		},
+	}
+	publisher := &fakePublisher{}
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t), Source: &fakeSource{context: material},
+		Backends: map[string]review.Backend{"deepseek": backend}, Publisher: publisher,
+	})
+	outcome, err := engine.Run(ctx, sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1, AuthorizePublish: true,
+	}, nil)
+	if err == nil || review.ErrorClassOf(err) != review.ClassCanceled {
+		t.Fatalf("err = %v class %s", err, review.ErrorClassOf(err))
+	}
+	if calls != 1 {
+		t.Fatalf("calls after cancellation = %d, want 1", calls)
+	}
+	if outcome.Result.Status != review.StatusFailed || outcome.Result.Coverage == nil || outcome.Result.Coverage.Failed == 0 {
+		t.Fatalf("outcome = %+v", outcome.Result)
+	}
+	if publisher.callCount() != 0 {
+		t.Fatalf("publisher calls on cancellation = %d", publisher.callCount())
+	}
+}
+
+func TestBatchPlannerStressCoversManyFilesWithinBudgets(t *testing.T) {
+	files := make(map[string]string, 150)
+	for i := 0; i < 150; i++ {
+		key := fmt.Sprintf("pkg%02d/file%03d.go", i%20, i)
+		files[key] = fmt.Sprintf("package p%02d\n// file %d %s\n", i%20, i, strings.Repeat("z", 120))
+	}
+	material := structuredMaterialContext(files, 0)
+	calls := 0
+	backend := &fakeBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 9000, MaxTimeoutSeconds: 1200},
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			calls++
+			return review.ExecutionResult{Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured, Verdict: review.VerdictPass, Summary: "ok"}, nil
+		},
+	}
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if calls < 2 || calls > DefaultMaxRequests {
+		t.Fatalf("calls = %d, want batched within %d", calls, DefaultMaxRequests)
+	}
+	if outcome.Result.Status != review.StatusCompleted || outcome.Result.Coverage == nil {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+	cov := outcome.Result.Coverage
+	if cov.Selected != 150 || cov.Reviewed != 150 || cov.Failed != 0 || cov.Truncated != 0 {
+		t.Fatalf("coverage = %+v", cov)
+	}
+	if outcome.Result.Budget == nil || outcome.Result.Budget.Batches != calls || outcome.Result.Budget.Requests != calls {
+		t.Fatalf("budget = %+v calls=%d", outcome.Result.Budget, calls)
+	}
+}
+
+func TestDependencyAwareBatchesKeepImportedFilesTogether(t *testing.T) {
+	files := map[string]string{
+		"cmd/main.go": "package main\nimport \"example.com/mod/lib\"\n" + strings.Repeat("m", 900),
+		"lib/lib.go":  "package lib\nfunc X() {}\n" + strings.Repeat("l", 900),
+		"docs/doc.md": "# Docs\n" + strings.Repeat("d", 900),
+	}
+	material := structuredMaterialContext(files, 0)
+	var contexts []review.ExecutionRequest
+	backend := passStructuredBackend("opencode", 8000, nil, &contexts)
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+	})
+	if _, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+	}, nil); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(contexts) < 2 {
+		t.Fatalf("expected multiple batches, got %d", len(contexts))
+	}
+	batchOf := map[string]int{}
+	for i, req := range contexts {
+		for _, block := range req.Context.Text {
+			if _, ok := files[block.Label]; ok {
+				batchOf[block.Label] = i
+			}
+		}
+	}
+	if batchOf["cmd/main.go"] != batchOf["lib/lib.go"] {
+		t.Fatalf("imported dependency split across batches: %v", batchOf)
+	}
+}
+
+func TestBatchedUsageAndCostAreAggregatedWhenReported(t *testing.T) {
+	files := map[string]string{
+		"a.go": strings.Repeat("a", 900),
+		"b.go": strings.Repeat("b", 900),
+		"c.go": strings.Repeat("c", 900),
+	}
+	material := structuredMaterialContext(files, 0)
+	backend := &fakeBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 8000, MaxTimeoutSeconds: 1200},
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "ok",
+				Usage:          &review.Usage{InputTokens: 100, OutputTokens: 20, CachedInputTokens: 10, CostUSD: 0.0125},
+			}, nil
+		},
+	}
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	batches := len(backend.captured())
+	if batches < 2 {
+		t.Fatalf("expected multiple batches, got %d", batches)
+	}
+	if outcome.Result.Usage == nil || outcome.Result.Usage.InputTokens != int64(100*batches) ||
+		outcome.Result.Usage.OutputTokens != int64(20*batches) ||
+		outcome.Result.Usage.CachedInputTokens != int64(10*batches) {
+		t.Fatalf("usage = %+v batches=%d", outcome.Result.Usage, batches)
+	}
+	if outcome.Result.Usage.CostUSD < 0.0124*float64(batches) || outcome.Result.Usage.CostUSD > 0.0126*float64(batches) {
+		t.Fatalf("cost = %v", outcome.Result.Usage.CostUSD)
+	}
+	for _, attempt := range outcome.Result.Attempts {
+		if attempt.Usage == nil || attempt.Usage.InputTokens != 100 {
+			t.Fatalf("attempt usage = %+v", attempt)
+		}
+	}
+}

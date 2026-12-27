@@ -10,8 +10,6 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/aresowj/minao/internal/review"
 )
 
 var excludedDirectoryNames = map[string]bool{
@@ -115,15 +113,18 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 	switch {
 	case err == nil:
 		if ignoreInfo.Mode()&os.ModeSymlink != 0 {
+			s.coverage.Excluded++
 			s.addLimitation("skipped symlink ignore file %q; treating its directory as ignored", ignoreLabel)
 			rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "symlink .gitignore"))
 		} else if ignoreInfo.Mode().IsRegular() {
 			if ignoreInfo.Size() > maxIgnoreFileBytes {
+				s.coverage.Excluded++
 				s.addLimitation("ignore file %q exceeds %d bytes; treating its directory as ignored", ignoreLabel, maxIgnoreFileBytes)
 				rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "oversized .gitignore"))
 			} else {
 				f, openErr := os.Open(ignorePath)
 				if openErr != nil {
+					s.coverage.Excluded++
 					s.addLimitation("ignore file %q could not be read; treating its directory as ignored", ignoreLabel)
 					rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "unreadable .gitignore"))
 				} else {
@@ -133,9 +134,11 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 						if ctxErr := ctx.Err(); ctxErr != nil {
 							return contextError(op, ctxErr)
 						}
+						s.coverage.Excluded++
 						s.addLimitation("ignore file %q could not be read; treating its directory as ignored", ignoreLabel)
 						rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "unreadable .gitignore"))
 					} else if tooLarge || !utf8.Valid(data) || strings.IndexByte(string(data), 0) >= 0 {
+						s.coverage.Excluded++
 						s.addLimitation("ignore file %q is invalid or oversized; treating its directory as ignored", ignoreLabel)
 						rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "invalid .gitignore"))
 					} else {
@@ -148,12 +151,14 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 				}
 			}
 		} else {
+			s.coverage.Excluded++
 			s.addLimitation("ignore path %q is not a regular file; treating its directory as ignored", ignoreLabel)
 			rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "non-regular .gitignore"))
 		}
 	case errors.Is(err, os.ErrNotExist):
 		// No ignore file in this directory.
 	default:
+		s.coverage.Excluded++
 		s.addLimitation("ignore file %q could not be read; treating its directory as ignored", ignoreLabel)
 		rules = appendRule(rules, ignoreAllRule(relDir, ignoreLabel, "unreadable .gitignore"))
 	}
@@ -161,6 +166,7 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 	entries, err := os.ReadDir(dirAbs)
 	if err != nil {
 		if relDir != "" {
+			s.coverage.Failed++
 			s.addLimitation("skipped unreadable directory %q: %v", sourceLabel(rootArg, relDir), err)
 			return nil
 		}
@@ -183,6 +189,7 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 
 		info, lstatErr := os.Lstat(absEntry)
 		if lstatErr != nil {
+			s.coverage.Failed++
 			s.addLimitation("skipped entry %q: %v", label, lstatErr)
 			continue
 		}
@@ -191,24 +198,29 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 		if info.Mode()&os.ModeSymlink != 0 {
 			resolved, resolveErr := filepath.EvalSymlinks(absEntry)
 			if resolveErr != nil {
+				s.coverage.Excluded++
 				s.addLimitation("skipped unresolvable symlink %q", label)
 				continue
 			}
 			if !withinRoot(rootCanon, resolved) {
+				s.coverage.Excluded++
 				s.addLimitation("skipped symlink outside scope %q", label)
 				continue
 			}
 			targetInfo, statErr := os.Stat(resolved)
 			if statErr != nil {
+				s.coverage.Failed++
 				s.addLimitation("skipped symlink %q: %v", label, statErr)
 				continue
 			}
 			if targetInfo.IsDir() {
+				s.coverage.Excluded++
 				s.addLimitation("skipped symlink to directory %q", label)
 				continue
 			}
 			targetRel, relErr := filepath.Rel(rootCanon, resolved)
 			if relErr != nil {
+				s.coverage.Failed++
 				s.addLimitation("skipped symlink %q: %v", label, relErr)
 				continue
 			}
@@ -216,10 +228,12 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 			if reason, silent := protectedResolvedPath(targetRel); silent {
 				continue
 			} else if reason != "" {
+				s.coverage.Excluded++
 				s.addLimitation("skipped symlink %q to %s %q", label, reason, targetRel)
 				continue
 			}
 			if ignoreDecision(rules, targetRel, false) {
+				s.coverage.Excluded++
 				s.addLimitation("skipped ignored path %q", label)
 				continue
 			}
@@ -230,24 +244,29 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 		isDir := effectiveInfo.IsDir()
 		if isDir {
 			if excludedDirectoryNames[name] {
+				s.coverage.Excluded++
 				s.addLimitation("skipped excluded directory %q", label)
 				continue
 			}
 			if secretDirectoryNames[name] {
+				s.coverage.Excluded++
 				s.addLimitation("skipped secret directory %q", label)
 				continue
 			}
 		} else if effectiveInfo.Mode().IsRegular() {
 			if isSecretFile(name) {
+				s.coverage.Excluded++
 				s.addLimitation("skipped secret file %q", label)
 				continue
 			}
 		} else {
+			s.coverage.Excluded++
 			s.addLimitation("skipped non-regular entry %q", label)
 			continue
 		}
 
 		if ignoreDecision(rules, rel, isDir) {
+			s.coverage.Excluded++
 			s.addLimitation("skipped ignored path %q", label)
 			continue
 		}
@@ -270,16 +289,22 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		return contextError(op, err)
 	}
 	if info.Size() > s.limits.MaxTextBytes {
+		s.coverage.Selected++
+		s.coverage.Truncated++
 		s.addLimitation("skipped oversized file %q: %d bytes exceeds the %d-byte limit", label, info.Size(), s.limits.MaxTextBytes)
 		return nil
 	}
 	if s.fileCount >= s.limits.MaxFiles {
+		s.coverage.Selected++
+		s.coverage.Truncated++
 		s.addLimitation("stopped collecting after %d files; further entries were skipped", s.limits.MaxFiles)
 		s.stopped = true
 		return nil
 	}
 	remaining := s.limits.MaxTotalTextBytes - s.textBytes
 	if remaining <= 0 {
+		s.coverage.Selected++
+		s.coverage.Truncated++
 		s.addLimitation("stopped collecting at the %d-byte total text limit", s.limits.MaxTotalTextBytes)
 		s.stopped = true
 		return nil
@@ -290,6 +315,8 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 	}
 	f, err := os.Open(absPath)
 	if err != nil {
+		s.coverage.Selected++
+		s.coverage.Failed++
 		s.addLimitation("skipped unreadable file %q: %v", label, err)
 		return nil
 	}
@@ -299,10 +326,14 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return contextError(op, ctxErr)
 		}
+		s.coverage.Selected++
+		s.coverage.Failed++
 		s.addLimitation("skipped unreadable file %q: %v", label, err)
 		return nil
 	}
 	if tooLarge {
+		s.coverage.Selected++
+		s.coverage.Truncated++
 		if readLimit < s.limits.MaxTextBytes {
 			s.addLimitation("stopped collecting at the %d-byte total text limit before %q", s.limits.MaxTotalTextBytes, label)
 			s.stopped = true
@@ -312,6 +343,7 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		return nil
 	}
 	if err := validateTextBytes(data); err != nil {
+		s.coverage.Excluded++
 		if strings.Contains(err.Error(), "empty") {
 			s.addLimitation("skipped empty file %q", label)
 		} else {
@@ -319,7 +351,7 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		}
 		return nil
 	}
-	s.text = append(s.text, review.LabeledText{Label: label, Text: string(data)})
+	s.addText(label, string(data))
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil

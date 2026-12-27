@@ -42,7 +42,12 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
 - **Pinned revisions and bounded execution.** Git targets use immutable commit
   IDs and isolated snapshots. Process execution, output capture, input size,
   attachments, temporary roots, and retries are bounded; cancellation and
-  timeouts propagate and clean up temporary resources.
+  timeouts propagate and clean up temporary resources. Git and material
+  collectors stream into bounded units rather than buffering whole patches;
+  large changes are split deterministically into dependency-aware batches with
+  file/hunk continuity, per-request and total budgets, and explicit coverage
+  accounting. Deliberate exclusions are reported separately from failed or
+  truncated in-scope evidence, and missing coverage prevents approval.
 - **Central normalization.** Backends return `review.ExecutionResult`; the
   engine normalizes results once. Incomplete, empty, malformed, skipped, or
   failed executions are never reported as a successful review, and `pass`

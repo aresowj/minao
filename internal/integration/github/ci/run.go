@@ -206,15 +206,17 @@ type RunRequest struct {
 
 // RunResult is the safe summary returned by execute/resume.
 type RunResult struct {
-	Phase          string `json:"phase"`
-	Status         string `json:"status,omitempty"`
-	Verdict        string `json:"verdict,omitempty"`
-	Published      bool   `json:"published,omitempty"`
-	RequestedEvent string `json:"requested_event,omitempty"`
-	SubmittedEvent string `json:"submitted_event,omitempty"`
-	Fallback       bool   `json:"fallback,omitempty"`
-	Dismissed      int    `json:"dismissed,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	Phase          string               `json:"phase"`
+	Status         string               `json:"status,omitempty"`
+	Verdict        string               `json:"verdict,omitempty"`
+	Published      bool                 `json:"published,omitempty"`
+	RequestedEvent string               `json:"requested_event,omitempty"`
+	SubmittedEvent string               `json:"submitted_event,omitempty"`
+	Fallback       bool                 `json:"fallback,omitempty"`
+	Dismissed      int                  `json:"dismissed,omitempty"`
+	Reason         string               `json:"reason,omitempty"`
+	Coverage       *review.Coverage     `json:"coverage,omitempty"`
+	Budget         *review.BudgetReport `json:"budget,omitempty"`
 }
 
 // FinalizeRequest configures the always-run finalize phase.

@@ -44,6 +44,10 @@ func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionR
 		parsed.Findings = append([]review.Finding(nil), result.Findings...)
 	}
 	parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
+	if result.Usage != nil {
+		usage := *result.Usage
+		parsed.Usage = &usage
+	}
 	parsed.Markdown = result.Markdown
 	if !parsed.Verdict.Valid() {
 		parsed.Verdict = review.VerdictComment
@@ -52,8 +56,25 @@ func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionR
 	return output.NormalizeExecutionResult(parsed, parseOpts)
 }
 
+type resultMeta struct {
+	coverage    *review.Coverage
+	budget      *review.BudgetReport
+	limitations []string
+	usage       *review.Usage
+}
+
 func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext) (review.ReviewResult, error) {
+	return e.completeResultWithMeta(parsed, attempts, material, nil)
+}
+
+func (e *Engine) completeResultWithMeta(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, meta *resultMeta) (review.ReviewResult, error) {
 	limitations := mergeUniqueStrings(parsed.Limitations, material.Limitations)
+	if meta != nil {
+		limitations = mergeUniqueStrings(limitations, meta.limitations)
+	}
+	if meta != nil && meta.coverage != nil && meta.coverage.HasGaps() {
+		limitations = appendUniqueString(limitations, "approval withheld because review coverage is incomplete")
+	}
 	findings := append([]review.Finding(nil), parsed.Findings...)
 	verdict := parsed.Verdict
 	if verdict == "" {
@@ -71,11 +92,47 @@ func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review
 		Limitations: limitations,
 		Attempts:    append([]review.Attempt(nil), attempts...),
 		Markdown:    parsed.Markdown,
-	}.Normalize()
+	}
+	usage := usageFromResult(parsed)
+	if meta != nil {
+		if meta.coverage != nil {
+			coverage := *meta.coverage
+			final.Coverage = &coverage
+		}
+		if meta.budget != nil {
+			budget := *meta.budget
+			final.Budget = &budget
+		}
+		if meta.usage != nil {
+			usage.Add(*meta.usage)
+		}
+	}
+	if !usage.Empty() {
+		final.Usage = &usage
+	}
+	final = final.Normalize()
 	if err := final.Validate(); err != nil {
 		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate", err)
 	}
 	return final, nil
+}
+
+func usageFromResult(result review.ExecutionResult) review.Usage {
+	var usage review.Usage
+	if result.Usage != nil {
+		usage.Add(*result.Usage)
+	}
+	return usage
+}
+
+func attemptsUsage(attempts []review.Attempt) review.Usage {
+	var usage review.Usage
+	for _, attempt := range attempts {
+		if attempt.Usage != nil {
+			usage.Add(*attempt.Usage)
+		}
+	}
+	return usage
 }
 
 func (e *Engine) failoverEligible(result review.ExecutionResult, err error) bool {
@@ -150,13 +207,82 @@ func validateAutoFixTarget(material review.ReviewContext, route RoutePlan, opts 
 	return nil
 }
 
+func deriveSingleCoverage(material review.ReviewContext, completed bool) review.Coverage {
+	var coverage review.Coverage
+	if material.Coverage != nil {
+		coverage = *material.Coverage
+	} else {
+		coverage.Selected = len(material.Text) + len(material.Attachments)
+	}
+	if coverage.Selected < 0 {
+		coverage.Selected = 0
+	}
+	if completed {
+		coverage.Reviewed = coverage.Selected - coverage.Failed - coverage.Truncated
+		if coverage.Reviewed < 0 {
+			coverage.Reviewed = 0
+		}
+	} else {
+		coverage.Reviewed = 0
+		coverage.Failed = coverage.Selected - coverage.Truncated
+		if coverage.Failed < 0 {
+			coverage.Failed = 0
+		}
+	}
+	return coverage
+}
+
+func metaForSingleMaterial(material review.ReviewContext, opts RunOptions, profile *effectiveProfile, coverage review.Coverage, attempts []review.Attempt, started time.Time) *resultMeta {
+	limitations := append([]string(nil), material.Limitations...)
+	if coverage.HasGaps() {
+		limitations = appendUniqueString(limitations, "approval withheld because review coverage is incomplete")
+	}
+	inputBytes := estimateInputBytes("", material)
+	budget := &review.BudgetReport{
+		Batches:             1,
+		Requests:            len(attempts),
+		MaxRequests:         normalizedMaxRequests(opts),
+		InputBytes:          inputBytes,
+		MaxRequestBytes:     opts.MaxRequestBytes,
+		MaxTotalInputBytes:  normalizedMaxTotalBytes(opts),
+		ElapsedMilliseconds: durationMilliseconds(time.Since(started)),
+		StepBudgetSeconds:   durationSeconds(opts.StepBudget),
+	}
+	if profile != nil {
+		budget.TotalBudgetSeconds = profile.profile.TotalBudgetSeconds
+	}
+	return &resultMeta{coverage: &coverage, budget: budget, limitations: limitations}
+}
+
 func failedReviewResult(attempts []review.Attempt, material *review.ReviewContext) review.ReviewResult {
+	return failedReviewResultWithMeta(attempts, material, nil)
+}
+
+func failedReviewResultWithMeta(attempts []review.Attempt, material *review.ReviewContext, meta *resultMeta) review.ReviewResult {
 	result := review.ReviewResult{
 		Status:   review.StatusFailed,
 		Attempts: append([]review.Attempt(nil), attempts...),
 	}
 	if material != nil && len(material.Limitations) > 0 {
 		result.Limitations = append([]string(nil), material.Limitations...)
+	}
+	if material != nil && material.Coverage != nil {
+		coverage := *material.Coverage
+		result.Coverage = &coverage
+	}
+	if meta != nil {
+		result.Limitations = mergeUniqueStrings(result.Limitations, meta.limitations)
+		if meta.coverage != nil {
+			coverage := *meta.coverage
+			result.Coverage = &coverage
+		}
+		if meta.budget != nil {
+			budget := *meta.budget
+			result.Budget = &budget
+		}
+	}
+	if usage := attemptsUsage(attempts); !usage.Empty() {
+		result.Usage = &usage
 	}
 	return result.Normalize()
 }

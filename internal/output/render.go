@@ -113,6 +113,47 @@ func RenderMarkdown(result review.ReviewResult, opts RenderOptions) (string, err
 		b.WriteString("\n")
 	}
 
+	if prepared.Coverage != nil {
+		b.WriteString("## Coverage\n\n")
+		fmt.Fprintf(&b, "- **Selected:** %d\n", prepared.Coverage.Selected)
+		fmt.Fprintf(&b, "- **Reviewed:** %d\n", prepared.Coverage.Reviewed)
+		fmt.Fprintf(&b, "- **Excluded (deliberate policy):** %d\n", prepared.Coverage.Excluded)
+		fmt.Fprintf(&b, "- **Failed (coverage gap):** %d\n", prepared.Coverage.Failed)
+		fmt.Fprintf(&b, "- **Truncated (coverage gap):** %d\n", prepared.Coverage.Truncated)
+		b.WriteString("\n")
+	}
+
+	if prepared.Budget != nil {
+		b.WriteString("## Budget\n\n")
+		fmt.Fprintf(&b, "- **Batches:** %d\n", prepared.Budget.Batches)
+		fmt.Fprintf(&b, "- **Requests:** %d / %d\n", prepared.Budget.Requests, prepared.Budget.MaxRequests)
+		fmt.Fprintf(&b, "- **Input bytes:** %d / %d (per request max %d)\n",
+			prepared.Budget.InputBytes, prepared.Budget.MaxTotalInputBytes, prepared.Budget.MaxRequestBytes)
+		if prepared.Budget.ElapsedMilliseconds > 0 {
+			fmt.Fprintf(&b, "- **Elapsed:** %dms\n", prepared.Budget.ElapsedMilliseconds)
+		}
+		if prepared.Budget.TotalBudgetSeconds > 0 {
+			fmt.Fprintf(&b, "- **Total time budget:** %ds\n", prepared.Budget.TotalBudgetSeconds)
+		}
+		if prepared.Budget.StepBudgetSeconds > 0 {
+			fmt.Fprintf(&b, "- **Step budget:** %ds\n", prepared.Budget.StepBudgetSeconds)
+		}
+		b.WriteString("\n")
+	}
+
+	if prepared.Usage != nil && (prepared.Usage.InputTokens > 0 || prepared.Usage.OutputTokens > 0 || prepared.Usage.CostUSD > 0) {
+		b.WriteString("## Usage\n\n")
+		fmt.Fprintf(&b, "- **Input tokens:** %d\n", prepared.Usage.InputTokens)
+		fmt.Fprintf(&b, "- **Output tokens:** %d\n", prepared.Usage.OutputTokens)
+		if prepared.Usage.CachedInputTokens > 0 {
+			fmt.Fprintf(&b, "- **Cached input tokens:** %d\n", prepared.Usage.CachedInputTokens)
+		}
+		if prepared.Usage.CostUSD > 0 {
+			fmt.Fprintf(&b, "- **Cost (USD):** %.4f\n", prepared.Usage.CostUSD)
+		}
+		b.WriteString("\n")
+	}
+
 	b.WriteString("## Limitations\n\n")
 	if len(prepared.Limitations) == 0 {
 		b.WriteString("No limitations reported.\n\n")
