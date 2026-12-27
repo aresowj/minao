@@ -76,8 +76,8 @@ jobs:
         shell: bash
         working-directory: ${{ steps.trusted.outputs.dir }}
         env:
-          # Optional: only required when the release repository or mirror is
-          # private. Public releases download anonymously without this token.
+          # Optional: only required when aresowj/minao is private. Public
+          # releases download anonymously without this token.
           GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN }}
           RELEASE_VERSION: ${{ vars.MINAO_VERSION }}
           SHA256_AMD64: ${{ vars.MINAO_SHA256_AMD64 }}

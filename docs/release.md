@@ -136,13 +136,15 @@ for asset in \
 done
 ```
 
-Private consumption remains possible when the release repository or a mirror
-is private. Use an optional **read-only** `MINAO_RELEASE_TOKEN`: a fine-grained
-personal access token or GitHub App installation token scoped only to the
-release repository with `contents: read` (and no write, packages, or admin
-permissions). Store it in the downstream secret store or environment, never in
-a repository, prompt, log, or release archive. The release workflow does not
-consume this token. With a private mirror or private release repository:
+Private consumption remains possible if `aresowj/minao` itself is private. Use
+an optional **read-only** `MINAO_RELEASE_TOKEN`: a fine-grained personal access
+token or GitHub App installation token scoped only to `aresowj/minao` with
+`contents: read` (and no write, packages, or admin permissions). Store it in
+the downstream secret store or environment, never in a repository, prompt,
+log, or release archive. The release workflow does not consume this token. The
+`gh` command below and the reference consumer workflow both target
+`aresowj/minao`, so a private mirror would require editing them. With
+`aresowj/minao` private:
 
 ```bash
 export GH_TOKEN="$MINAO_RELEASE_TOKEN"
@@ -255,7 +257,7 @@ enabling the workflow:
 
 | Setting | Value |
 | --- | --- |
-| Secret `MINAO_RELEASE_TOKEN` | Optional; read-only access only when consuming from a private release repository or mirror. Public assets download anonymously over HTTPS. |
+| Secret `MINAO_RELEASE_TOKEN` | Optional; read-only access only when `aresowj/minao` is private. Public assets download anonymously over HTTPS; the workflow targets `aresowj/minao`. |
 | Variable `MINAO_VERSION` | Published version without the tag's leading `v`, e.g. `0.1.0` |
 | Variable `MINAO_SHA256_AMD64` | Independently verified 64-digit hex digest of the Linux amd64 archive for X64 runners |
 | Variable `MINAO_SHA256_ARM64` | Corresponding Linux arm64 digest for ARM64 runners |
@@ -264,8 +266,8 @@ Only runner architectures in use need a digest. Jobs that run the install step
 download the archive, check the configured pin before extraction, and check the
 binary version; the closed-event gate path skips the install. The install step
 downloads public releases anonymously with `curl`; when `MINAO_RELEASE_TOKEN`
-is configured it uses `gh release download` for private asset access and unsets
-the token before checksum verification and extraction. The release credential
+is configured it uses `gh release download` from `aresowj/minao` and unsets the
+token before checksum verification and extraction. The release credential
 is scoped to installation. GitHub review operations use the job's
 `GITHUB_TOKEN`, and model provider credentials are passed separately to review
 steps. The workflow skips pull request events from forks and those triggered by
@@ -319,8 +321,8 @@ and record the evidence in the handoff notes:
   job), and a local archive extraction on the operator host prints
   `minao 0.1.0`.
 - Downstream prerequisites are ready: public assets download without a release
-  token, or an optional `MINAO_RELEASE_TOKEN` has only `contents: read` on a
-  private release repository or mirror; the pinned checksums and tag commit are
+  token, or an optional `MINAO_RELEASE_TOKEN` has only `contents: read` on
+  `aresowj/minao` when it is private; the pinned checksums and tag commit are
   recorded; and the repository owner has selected the license. No GitHub
   Packages release is expected.
 
