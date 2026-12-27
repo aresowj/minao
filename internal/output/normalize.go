@@ -55,7 +55,7 @@ func normalizeStructuredResult(result review.ExecutionResult) (review.ExecutionR
 	}
 	for i := range out.Findings {
 		finding := &out.Findings[i]
-		finding.Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(finding.Severity))))
+		normalizeFindingEnums(finding)
 		if err := finding.Validate(); err != nil {
 			return review.ExecutionResult{}, normalizeMalformed("findings[%d]: %v", i, err)
 		}

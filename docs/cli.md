@@ -51,6 +51,14 @@ Review flags:
   `codex`, or `http`).
 - `--model <id>`: explicit model (no fallback).
 - `--effort <value>`: model effort override.
+- `--mode <fast|standard|deep>` (alias `--verification-mode`): trusted finding
+  verification mode. Default is the legacy single review with no extra model
+  calls. `fast` adds deterministic validation in the same single review call;
+  `standard` opts into one independent verification call for significant
+  (critical/high/medium) candidates; `deep` opts into correctness/security/tests
+  specialist reviews plus deduplication and one verification call. Modes can
+  also be pinned by trusted `verificationMode` configuration or a selected
+  profile; untrusted project configuration cannot select a mode.
 - `--shell-mode <read-only|allowlist|full>`: trusted review shell policy
   (default `read-only`, which keeps the bounded read-only shell rules).
 - `--allow-shell <pattern>` (repeatable): allow one shell command pattern in
@@ -69,6 +77,16 @@ Review flags:
 - `--reviewer <@user|@org/team>` (repeatable): request explicit human reviewers.
   Requires `--publish` with `--pr`.
 - `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
+
+Verification modes reuse the structured `minao-review` envelope and report
+`evidence`, `impact`, `confidence`, `remediation`, and `verification_status`
+on each finding. Verifier and specialist calls always use a read-only backend,
+even during guarded auto-fix. They honor cancellation, total/step budgets, and
+candidate bounds; incomplete or failed verification preserves unresolved
+candidates as `unverified` with explicit limitations rather than dropping them
+or approving. The final result is published once after verification completes.
+Every selected verification mode (and every extra call) is opt-in; legacy runs
+keep their single review call and output behavior.
 
 `--publish`, `--reviewer`, `--fix`, and all input-mode combinations are
 validated before collection or transport I/O. Fork or untrusted PR heads and

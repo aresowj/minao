@@ -76,32 +76,34 @@ type Options struct {
 
 // ReviewOptions is the parsed review invocation.
 type ReviewOptions struct {
-	Inputs          []string
-	Changes         bool
-	Staged          bool
-	Base            string
-	BaseSet         bool
-	PR              int
-	PRSet           bool
-	Attachments     []string
-	Instructions    string
-	InstructionsSet bool
-	Focus           string
-	FocusSet        bool
-	Provider        string
-	Profile         string
-	Backend         string
-	Model           string
-	Effort          string
-	ShellMode       string
-	ShellModeSet    bool
-	AllowShell      []string
-	Format          output.Format
-	Publish         bool
-	Reviewers       []string
-	Fix             bool
-	DryRun          bool
-	Repo            string
+	Inputs           []string
+	Changes          bool
+	Staged           bool
+	Base             string
+	BaseSet          bool
+	PR               int
+	PRSet            bool
+	Attachments      []string
+	Instructions     string
+	InstructionsSet  bool
+	Focus            string
+	FocusSet         bool
+	Provider         string
+	Profile          string
+	Backend          string
+	Model            string
+	Effort           string
+	VerificationMode string
+	VerificationSet  bool
+	ShellMode        string
+	ShellModeSet     bool
+	AllowShell       []string
+	Format           output.Format
+	Publish          bool
+	Reviewers        []string
+	Fix              bool
+	DryRun           bool
+	Repo             string
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -153,6 +155,11 @@ func (o *ReviewOptions) Validate() error {
 	}
 	if o.FocusSet && strings.TrimSpace(o.Focus) == "" {
 		return errors.New("--focus requires non-empty text")
+	}
+	if strings.TrimSpace(o.VerificationMode) != "" {
+		if _, err := review.ParseVerificationMode(o.VerificationMode); err != nil {
+			return fmt.Errorf("invalid verification mode: %w", err)
+		}
 	}
 	if o.DryRun && o.Publish {
 		return errors.New("--dry-run cannot be combined with --publish")
@@ -338,6 +345,17 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Effort = value
+		case "mode", "verification-mode":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			mode, err := review.ParseVerificationMode(value)
+			if err != nil {
+				return ReviewOptions{}, fmt.Errorf("--%s must be fast, standard, or deep", name)
+			}
+			opts.VerificationMode = string(mode)
+			opts.VerificationSet = true
 		case "shell-mode":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {

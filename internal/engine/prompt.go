@@ -6,14 +6,21 @@ import (
 )
 
 func (e *Engine) composePrompt(request review.ReviewRequest, material review.ReviewContext) (prompt.Composition, error) {
+	return e.composePromptStage(request, material, e.opts.Prompt, "", "", "")
+}
+
+func (e *Engine) composePromptStage(request review.ReviewRequest, material review.ReviewContext, opts PromptOptions, mode review.VerificationMode, stage, role string) (prompt.Composition, error) {
 	input := prompt.Input{
 		Request:             request,
 		Context:             material,
-		ProjectInstructions: e.opts.Prompt.ProjectInstructions,
-		Focus:               e.opts.Prompt.Focus,
-		Criteria:            e.opts.Prompt.Criteria,
-		InstructionsFile:    e.opts.Prompt.InstructionsFile,
-		BackendGuidance:     e.opts.Prompt.BackendGuidance,
+		ProjectInstructions: opts.ProjectInstructions,
+		Focus:               opts.Focus,
+		Criteria:            opts.Criteria,
+		InstructionsFile:    opts.InstructionsFile,
+		BackendGuidance:     opts.BackendGuidance,
+		VerificationMode:    mode,
+		VerificationStage:   stage,
+		SpecialistRole:      role,
 	}
 	composed, err := e.compose(input)
 	if err != nil {

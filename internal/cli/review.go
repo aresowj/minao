@@ -75,11 +75,12 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		return ExitInvalid
 	}
 	cfg, err := app.loadConfig(provider.Settings{
-		Provider:    opts.Provider,
-		Profile:     opts.Profile,
-		Model:       opts.Model,
-		Effort:      opts.Effort,
-		Permissions: permissions,
+		Provider:         opts.Provider,
+		Profile:          opts.Profile,
+		Model:            opts.Model,
+		Effort:           opts.Effort,
+		VerificationMode: opts.VerificationMode,
+		Permissions:      permissions,
 	})
 	if err != nil {
 		app.fail(err)
@@ -126,16 +127,17 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		profileName = strings.TrimSpace(cfg.Settings.Profile)
 	}
 	eng, err := engine.New(engine.Options{
-		Registry:    reg,
-		Discovery:   app.Discovery(),
-		Source:      prepared.source,
-		BackendFor:  app.backendFactory(cfg, reg, selection, prepared.fix.state, bs),
-		Publisher:   prepared.publisher,
-		Diagnostics: app.Stderr(),
-		Observer:    observer,
-		Profile:     profile,
-		ProfileName: profileName,
-		Prompt:      promptOptions,
+		Registry:           reg,
+		Discovery:          app.Discovery(),
+		Source:             prepared.source,
+		BackendFor:         app.backendFactory(cfg, reg, selection, prepared.fix.state, bs),
+		BackendForReadOnly: app.backendFactory(cfg, reg, selection, fixState{}, bs),
+		Publisher:          prepared.publisher,
+		Diagnostics:        app.Stderr(),
+		Observer:           observer,
+		Profile:            profile,
+		ProfileName:        profileName,
+		Prompt:             promptOptions,
 	})
 	if err != nil {
 		app.fail(err)
@@ -149,6 +151,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		RepoModel:        repoModel,
 		Profile:          profile,
 		ProfileName:      profileName,
+		VerificationMode: review.VerificationMode(cfg.Settings.VerificationMode),
 		DryRun:           opts.DryRun,
 		AuthorizePublish: opts.Publish,
 		AutoFix:          prepared.fix.state.enabled,
@@ -534,6 +537,9 @@ func renderPreview(w io.Writer, preview engine.Preview, format output.Format) er
 		preview.Provider, preview.Harness, preview.Model, preview.Effort)
 	fmt.Fprintf(&b, "- **Backend:** `%s`\n", preview.Backend)
 	fmt.Fprintf(&b, "- **Timeout:** %ds\n", preview.TimeoutSeconds)
+	if preview.VerificationMode != "" {
+		fmt.Fprintf(&b, "- **Verification mode:** `%s`\n", preview.VerificationMode)
+	}
 	fmt.Fprintf(&b, "- **Auto-fix:** %t\n", preview.AutoFix)
 	fmt.Fprintf(&b, "- **Prompt:** %d bytes (SHA-256 `%s`)\n", preview.PromptBytes, preview.PromptSHA256)
 	fmt.Fprintf(&b, "- **Instruction bytes:** %d\n", preview.InstructionsBytes)

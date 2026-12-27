@@ -239,16 +239,17 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		promptOptions.Criteria = profile.Criteria
 	}
 	engineOpts := engine.Options{
-		Registry:    reg,
-		Discovery:   r.discovery(),
-		Source:      source,
-		BackendFor:  r.backendResolver(cfg, reg, &state, &fixAuth),
-		Publisher:   wrappedPub,
-		Diagnostics: r.opts.Stderr,
-		Observer:    observer,
-		Profile:     profile,
-		ProfileName: profileName,
-		Prompt:      promptOptions,
+		Registry:           reg,
+		Discovery:          r.discovery(),
+		Source:             source,
+		BackendFor:         r.backendResolver(cfg, reg, &state, &fixAuth),
+		BackendForReadOnly: r.readOnlyBackendResolver(cfg, reg),
+		Publisher:          wrappedPub,
+		Diagnostics:        r.opts.Stderr,
+		Observer:           observer,
+		Profile:            profile,
+		ProfileName:        profileName,
+		Prompt:             promptOptions,
 	}
 	if actionMode {
 		if r.opts.ActionFor == nil {
@@ -278,6 +279,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	runOpts := engine.RunOptions{
 		Profile:          profile,
 		ProfileName:      profileName,
+		VerificationMode: review.VerificationMode(state.VerificationMode),
 		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
 		StepBudget:       stepBudget,
 		TimeoutOverride:  req.TimeoutOverride,

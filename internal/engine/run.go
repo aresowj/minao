@@ -28,6 +28,11 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	if err != nil {
 		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
 	}
+	mode, err := effectiveVerificationMode(opts, profile)
+	if err != nil {
+		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
+	}
+	opts.VerificationMode = mode
 	applyProfileLimits(&opts, profile)
 	if opts.MaxAttempts == 0 {
 		opts.MaxAttempts = DefaultMaxAttempts
@@ -97,7 +102,8 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	material = cloneReviewContext(material)
 
-	composed, err := e.composePromptFor(request, material, profile)
+	verificationStage, verificationRole := initialVerificationStage(mode)
+	composed, err := e.composePromptFor(request, material, profile, mode, verificationStage, verificationRole)
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
 	}
@@ -344,11 +350,35 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 			}
 		}
 		if execErr == nil && result.Status == review.StatusCompleted && parsed.Status == review.StatusCompleted {
+			if mode != "" && parsed.Verdict == review.VerdictPass && len(parsed.Findings) == 0 && missingStructuredEnvelope(result) {
+				parsed.Limitations = append(parsed.Limitations, "Verification mode requires the structured minao-review envelope; the response did not include one.")
+			}
 			attempts = append(attempts, review.Attempt{
 				Backend: current.BackendID, Model: current.Model,
 				Status: review.StatusCompleted, Verdict: parsed.Verdict, DurationMilliseconds: durationMS,
 			})
-			final, finishErr := e.completeResult(parsed, attempts, material)
+			if mode != "" {
+				state := &verificationState{
+					engine: e, ctx: ctx, parentCtx: parentCtx,
+					hasRunDeadline: hasRunDeadline, runDeadline: runDeadline,
+					chainStart: chainStart, stepBudget: opts.StepBudget,
+					request: request, material: material, profile: profile,
+					opts: opts, route: current, observer: observer, notify: notify, mode: mode,
+				}
+				verified, extraAttempts, verifyErr := e.verifyCandidates(state, parsed)
+				attempts = append(attempts, extraAttempts...)
+				if verifyErr != nil {
+					final := failedReviewResult(attempts, &material)
+					message := "review canceled"
+					if review.ErrorClassOf(verifyErr) == review.ClassTimeout || errors.Is(verifyErr, context.DeadlineExceeded) {
+						message = "review deadline exceeded"
+					}
+					notify("complete", message, attempt, &current)
+					return RunOutcome{Result: final, ExitCode: ExitCodeFor(verifyErr)}, verifyErr
+				}
+				parsed = verified
+			}
+			final, finishErr := e.completeResult(parsed, attempts, material, mode)
 			if finishErr != nil {
 				final = failedReviewResult(attempts, &material)
 				notify("complete", "review result was incomplete", attempt, &current)

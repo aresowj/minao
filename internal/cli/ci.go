@@ -280,6 +280,7 @@ func planClaudeAction(in ci.ActionPlanInput) (ci.ActionPlan, error) {
 		PRNumber:             in.PRNumber,
 		AutoFix:              in.AutoFix,
 		ReviewMode:           in.ReviewMode,
+		VerificationMode:     in.VerificationMode,
 		LastReviewedSHA:      in.LastReviewedSHA,
 		ReviewHead:           in.ReviewHead,
 		ReviewBase:           in.ReviewBase,

@@ -17,6 +17,18 @@ var baseInstructions string
 //go:embed assets/git.md
 var gitInstructions string
 
+//go:embed assets/verify_fast.md
+var verifyFastInstructions string
+
+//go:embed assets/verify_standard.md
+var verifyStandardInstructions string
+
+//go:embed assets/verify_deep.md
+var verifyDeepInstructions string
+
+//go:embed assets/verify_check.md
+var verifyCheckInstructions string
+
 // InstructionsFile is a named trusted instructions file layered into the
 // prompt. Name identifies the file; Content is its trusted text.
 type InstructionsFile struct {
@@ -37,7 +49,22 @@ type Input struct {
 	Criteria            string
 	InstructionsFile    *InstructionsFile
 	BackendGuidance     string
+	// VerificationMode and VerificationStage add trusted mode-specific
+	// guidance. The zero values preserve the legacy output contract. Stages
+	// are "primary", "specialist", or "verify".
+	VerificationMode  review.VerificationMode
+	VerificationStage string
+	SpecialistRole    string
 }
+
+const (
+	// VerificationStagePrimary is the main review call.
+	VerificationStagePrimary = "primary"
+	// VerificationStageSpecialist is one deep specialist review call.
+	VerificationStageSpecialist = "specialist"
+	// VerificationStageVerify is the independent candidate verification call.
+	VerificationStageVerify = "verify"
+)
 
 const outputContract = `## Output Contract
 
@@ -123,6 +150,9 @@ func ComposeParts(input Input) (Composition, error) {
 	if trimmed := strings.TrimSpace(input.BackendGuidance); trimmed != "" {
 		writeTrustedSection(&b, "Backend Guidance", trimmed)
 	}
+	if guidance := verificationGuidance(input); guidance != "" {
+		writeSection(&b, guidance)
+	}
 
 	materialStart := b.Len()
 	untrusted := buildUntrustedMaterial(input)
@@ -187,6 +217,49 @@ func writeGitScope(b *strings.Builder, scope review.GitScope) {
 	}
 	fmt.Fprintf(b, "- Head commit: `%s`\n", oneLine(scope.HeadSHA))
 	fmt.Fprintf(b, "- Review range: `git diff %s..%s`\n", effectiveBase, oneLine(scope.HeadSHA))
+}
+
+// ModeGuidance returns trusted mode-specific instruction text for external
+// host prompts (for example the Claude action) without composing a full
+// review prompt. Empty mode returns an empty string.
+func ModeGuidance(mode review.VerificationMode, stage, role string) string {
+	return verificationGuidance(Input{VerificationMode: mode, VerificationStage: stage, SpecialistRole: role})
+}
+
+func verificationGuidance(input Input) string {
+	if !input.VerificationMode.Valid() {
+		return ""
+	}
+	if input.VerificationStage == VerificationStageVerify {
+		return verifyCheckInstructions
+	}
+	if input.VerificationStage == VerificationStageSpecialist || input.VerificationMode == review.VerificationModeDeep {
+		role := strings.TrimSpace(input.SpecialistRole)
+		if role == "" {
+			role = "correctness"
+		}
+		focus := specialistFocus(role)
+		return verifyDeepInstructions + "\n\n### Specialist Role: " + oneLine(role) + "\n\n" + focus
+	}
+	switch input.VerificationMode {
+	case review.VerificationModeFast:
+		return verifyFastInstructions
+	case review.VerificationModeStandard:
+		return verifyStandardInstructions
+	default:
+		return verifyDeepInstructions
+	}
+}
+
+func specialistFocus(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "security":
+		return "Focus on authentication, authorization, trust boundaries, injection, secret handling, unsafe file/network/process use, and privacy regressions."
+	case "tests", "regressions", "tests-regressions":
+		return "Focus on behavioral regressions, missing or misleading tests, edge cases, error paths, compatibility breaks, and gaps between changed behavior and existing test coverage."
+	default:
+		return "Focus on correctness, control flow, nil/error handling, state, concurrency, resource safety, callers, callees, and data contracts."
+	}
 }
 
 func buildUntrustedMaterial(input Input) string {

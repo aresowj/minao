@@ -17,8 +17,9 @@ API. Production dependencies point inward toward shared contracts:
 | Shared contracts | `internal/review`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants. `review` depends only on the standard library and image decoder. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
 | Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
-| Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, response parsing, central result normalization, Markdown/JSON rendering. |
-| Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, normalizes results once at the boundary, and invokes an optional publisher only when explicitly authorized. |
+| Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition including mode-specific verification guidance, response parsing, central result normalization, Markdown/JSON rendering. |
+| Finding verification | `internal/verify` | Pure deterministic finding validation against pinned material, candidate deduplication, verifier candidate bounds, and verified/unverified/refuted result merging. |
+| Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, runs opt-in verification modes with read-only extra calls, normalizes results once at the boundary, and invokes an optional publisher only when explicitly authorized. |
 | Trusted policy and data | `internal/provider` | Embedded provider/harness/skill defaults, JSON configuration merging, versioned review profiles, routing validation. Target content cannot select binaries, endpoints, credentials, or code. |
 | Adaptable contracts and catalogs | `internal/app`, `internal/backend` | Explicit instance-owned `BackendCatalog` and `TargetCatalog` contracts, `TargetPreparer`/`PreparedTarget` contracts, and factories translating trusted resolved providers into concrete adapters. |
 | Concrete model adapters | `internal/backend/claude`, `codex`, `opencode`, `openai` | Protocol/harness implementations of `review.Backend`. They own argv/env/transcript or HTTP details and stay read-only unless separately reviewed for guarded fix support. |
@@ -51,6 +52,12 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   Publication and fixes require explicit caller gates and adapter-owned
   credential checks. Diagnostics and phase state are credential-free and
   redacted.
+- **Opt-in independent verification.** Legacy and default runs remain a single
+  review call. Trusted `fast`, `standard`, and `deep` modes reuse the
+  structured envelope, run deterministic validation and optional verifier or
+  specialist calls with separate read-only backend construction, honor
+  cancellation/budgets, preserve unresolved candidates as unverified on
+  incomplete verification, and publish once after verification.
 - **Explicit composition.** Backends are selected through an instance-owned
   catalog created and injected by the composition root; only the CLI path
   currently constructs a `TargetPreparer` directly (the GitHub preparer in
@@ -87,7 +94,8 @@ with the binary.
   versioning and documentation.
 - **Configuration:** `config.json` and `providers.json` are strictly parsed
   versioned documents (schema versions 1 and 2; version 1 keeps its original
-  fields and semantics, version 2 adds trusted profiles). Unknown fields and
+  fields and semantics, version 2 adds trusted profiles and finding verification
+  modes). Unknown fields and
   unsupported versions are rejected; `schemas/config.schema.json` documents the
   supported shapes.
 - **Go packages:** implementation packages remain under `internal/` and are

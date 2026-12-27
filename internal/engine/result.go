@@ -52,7 +52,7 @@ func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionR
 	return output.NormalizeExecutionResult(parsed, parseOpts)
 }
 
-func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext) (review.ReviewResult, error) {
+func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, mode review.VerificationMode) (review.ReviewResult, error) {
 	limitations := mergeUniqueStrings(parsed.Limitations, material.Limitations)
 	findings := append([]review.Finding(nil), parsed.Findings...)
 	verdict := parsed.Verdict
@@ -64,13 +64,14 @@ func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review
 		limitations = appendUniqueString(limitations, "approval withheld because findings or limitations were reported")
 	}
 	final := review.ReviewResult{
-		Status:      review.StatusCompleted,
-		Verdict:     verdict,
-		Summary:     parsed.Summary,
-		Findings:    findings,
-		Limitations: limitations,
-		Attempts:    append([]review.Attempt(nil), attempts...),
-		Markdown:    parsed.Markdown,
+		Status:           review.StatusCompleted,
+		Verdict:          verdict,
+		Summary:          parsed.Summary,
+		Findings:         findings,
+		Limitations:      limitations,
+		Attempts:         append([]review.Attempt(nil), attempts...),
+		Markdown:         parsed.Markdown,
+		VerificationMode: mode,
 	}.Normalize()
 	if err := final.Validate(); err != nil {
 		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate", err)

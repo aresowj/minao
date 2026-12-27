@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aresowj/minao/internal/review"
 )
 
 const (
@@ -42,6 +44,7 @@ type ReviewProfile struct {
 	FallbackList          []FallbackEntry `json:"fallbackList,omitempty"`
 	Focus                 string          `json:"focus,omitempty"`
 	Criteria              string          `json:"criteria,omitempty"`
+	VerificationMode      string          `json:"verificationMode,omitempty"`
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
@@ -65,6 +68,7 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		FallbackList          []FallbackEntry `json:"fallbackList"`
 		Focus                 string          `json:"focus"`
 		Criteria              json.RawMessage `json:"criteria"`
+		VerificationMode      string          `json:"verificationMode"`
 		MaxAttempts           int             `json:"maxAttempts"`
 		AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds"`
 		TotalBudgetSeconds    int             `json:"totalBudgetSeconds"`
@@ -115,6 +119,7 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		FallbackList:          fields.FallbackList,
 		Focus:                 fields.Focus,
 		Criteria:              criteria,
+		VerificationMode:      fields.VerificationMode,
 		MaxAttempts:           fields.MaxAttempts,
 		AttemptTimeoutSeconds: fields.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    fields.TotalBudgetSeconds,
@@ -145,6 +150,7 @@ type ResolvedProfile struct {
 	FallbackExplicit      bool            `json:"fallbackExplicit,omitempty"`
 	Focus                 string          `json:"focus,omitempty"`
 	Criteria              string          `json:"criteria,omitempty"`
+	VerificationMode      string          `json:"verificationMode,omitempty"`
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
@@ -265,6 +271,14 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 	if utf8.RuneCountInString(profile.Criteria) > MaxProfileCriteriaBytes || strings.ContainsRune(profile.Criteria, '\x00') {
 		return ResolvedProfile{}, fmt.Errorf("profile criteria is too long or invalid")
 	}
+	verificationMode := ""
+	if strings.TrimSpace(profile.VerificationMode) != "" {
+		mode, err := review.ParseVerificationMode(profile.VerificationMode)
+		if err != nil {
+			return ResolvedProfile{}, fmt.Errorf("profile verificationMode: %w", err)
+		}
+		verificationMode = string(mode)
+	}
 	maxAttempts := profile.MaxAttempts
 	if maxAttempts == 0 {
 		maxAttempts = DefaultProfileMaxAttempts
@@ -337,6 +351,7 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 		FallbackExplicit:      fallbackExplicit,
 		Focus:                 profile.Focus,
 		Criteria:              profile.Criteria,
+		VerificationMode:      verificationMode,
 		MaxAttempts:           maxAttempts,
 		AttemptTimeoutSeconds: attemptTimeout,
 		TotalBudgetSeconds:    totalBudget,

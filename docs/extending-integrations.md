@@ -224,7 +224,7 @@ the recipes above without changing core contracts:
   breaking changes require explicit versioning and documentation.
 - `config.json` and `providers.json` are strictly parsed versioned documents.
   Version 1 keeps its original fields and semantics; version 2 adds trusted
-  named profiles. Unknown fields and unsupported versions are rejected, and
+  named profiles and finding verification modes. Unknown fields and unsupported versions are rejected, and
   `schemas/config.schema.json` defines the supported configuration shapes.
 - Go implementation packages remain under `internal/` and are not an
   importable public API in this milestone. Extensions are compiled in, wired

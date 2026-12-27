@@ -10,26 +10,27 @@ import (
 
 // Preview is the safe, content-free description of a dry run.
 type Preview struct {
-	Provider          string              `json:"provider"`
-	Harness           string              `json:"harness"`
-	Model             string              `json:"model"`
-	Effort            string              `json:"effort,omitempty"`
-	Source            string              `json:"source"`
-	Backend           string              `json:"backend"`
-	TimeoutSeconds    int                 `json:"timeout_seconds"`
-	Profile           string              `json:"profile,omitempty"`
-	Candidates        []PreviewCandidate  `json:"candidates,omitempty"`
-	Limits            PreviewLimits       `json:"limits"`
-	AutoFix           bool                `json:"auto_fix"`
-	DryRun            bool                `json:"dry_run"`
-	PromptFile        string              `json:"prompt_file,omitempty"`
-	PromptBytes       int                 `json:"prompt_bytes"`
-	PromptSHA256      string              `json:"prompt_sha256"`
-	InstructionsBytes int                 `json:"instructions_bytes"`
-	Excluded          []string            `json:"excluded,omitempty"`
-	Input             InputPreview        `json:"input"`
-	Capabilities      review.Capabilities `json:"capabilities"`
-	Limitations       []string            `json:"limitations,omitempty"`
+	Provider          string                  `json:"provider"`
+	Harness           string                  `json:"harness"`
+	Model             string                  `json:"model"`
+	Effort            string                  `json:"effort,omitempty"`
+	Source            string                  `json:"source"`
+	Backend           string                  `json:"backend"`
+	TimeoutSeconds    int                     `json:"timeout_seconds"`
+	Profile           string                  `json:"profile,omitempty"`
+	VerificationMode  review.VerificationMode `json:"verification_mode,omitempty"`
+	Candidates        []PreviewCandidate      `json:"candidates,omitempty"`
+	Limits            PreviewLimits           `json:"limits"`
+	AutoFix           bool                    `json:"auto_fix"`
+	DryRun            bool                    `json:"dry_run"`
+	PromptFile        string                  `json:"prompt_file,omitempty"`
+	PromptBytes       int                     `json:"prompt_bytes"`
+	PromptSHA256      string                  `json:"prompt_sha256"`
+	InstructionsBytes int                     `json:"instructions_bytes"`
+	Excluded          []string                `json:"excluded,omitempty"`
+	Input             InputPreview            `json:"input"`
+	Capabilities      review.Capabilities     `json:"capabilities"`
+	Limitations       []string                `json:"limitations,omitempty"`
 }
 
 // PreviewCandidate identifies one effective provider/model candidate in route
@@ -84,6 +85,7 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 		Backend:           route.BackendID,
 		TimeoutSeconds:    timeout,
 		Profile:           previewProfileName(profile),
+		VerificationMode:  opts.VerificationMode,
 		Candidates:        e.previewCandidates(route, profile),
 		Limits:            previewLimits(opts, timeout, profile),
 		AutoFix:           opts.AutoFix,

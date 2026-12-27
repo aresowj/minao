@@ -238,7 +238,10 @@ When you're ready, remove `--dry-run` or choose another
 [review command](#review-commands).
 
 To reuse settings across reviews, create a [review profile](docs/configuration.md#profile-opt-in-and-compatibility)
-with your preferred models, fallbacks, focus, criteria, and limits.
+with your preferred models, fallbacks, focus, criteria, limits, and optional
+[verification mode](docs/configuration.md#finding-verification-modes).
+Verification modes are trusted opt-in (`fast`, `standard`, `deep`); default
+runs keep the single legacy review call.
 Minao reads these settings from trusted configuration. Reviewed content and
 repository events cannot supply executable code, credentials, or policy.
 
@@ -307,7 +310,8 @@ and [backend guide](docs/extending-backends.md).
 The public interfaces include documented CLI commands, flags, exit codes,
 JSON output fields, environment variables, and the versioned `config.json`
 and `providers.json` formats. Both schema versions parse strictly. Version 2
-adds profiles. See the [configuration schema](schemas/config.schema.json).
+adds profiles and opt-in verification modes. See the
+[configuration schema](schemas/config.schema.json).
 
 Consumers should allow additional JSON output fields. Breaking changes to
 the CLI, JSON, or configuration require explicit versioning and documentation.

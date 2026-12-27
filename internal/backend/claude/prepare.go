@@ -14,6 +14,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	promptpkg "github.com/aresowj/minao/internal/prompt"
+	"github.com/aresowj/minao/internal/review"
 )
 
 const (
@@ -40,6 +43,7 @@ type PrepareInput struct {
 	PRNumber             string
 	AutoFix              bool
 	ReviewMode           string
+	VerificationMode     string
 	LastReviewedSHA      string
 	ReviewHead           string
 	ReviewBase           string
@@ -144,6 +148,14 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if err := validatePathValue("GITHUB_WORKSPACE", in.GitHubWorkspace); err != nil {
 		return PromptArgs{}, err
 	}
+	verificationMode := review.VerificationMode("")
+	if strings.TrimSpace(in.VerificationMode) != "" {
+		parsedMode, modeErr := review.ParseVerificationMode(in.VerificationMode)
+		if modeErr != nil {
+			return PromptArgs{}, modeErr
+		}
+		verificationMode = parsedMode
+	}
 	shellMode, allowedShellCommands, err := normalizeClaudeShellOptions(in.ShellMode, in.AllowedShellCommands)
 	if err != nil {
 		return PromptArgs{}, err
@@ -189,6 +201,9 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 		prompt += " "
 	}
 	prompt += "End with exactly one standalone line, choosing exactly one of these values: Review verdict: APPROVE; Review verdict: COMMENT; Review verdict: REQUEST_CHANGES. APPROVE only when there are no actionable findings; REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking findings. The runner uses this line to choose the GitHub review event."
+	if guidance := strings.TrimSpace(promptpkg.ModeGuidance(verificationMode, promptpkg.VerificationStagePrimary, "")); guidance != "" {
+		prompt += "\n\n" + guidance
+	}
 
 	args := buildClaudeArgsString(in)
 	return PromptArgs{ClaudePrompt: prompt, ClaudeArgs: args}, nil

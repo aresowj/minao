@@ -465,7 +465,15 @@ func (p *Publisher) Cancel(ctx context.Context) error {
 }
 
 func renderReviewMarkdown(result review.ReviewResult) string {
-	if strings.TrimSpace(result.Markdown) != "" {
+	extended := false
+	for _, finding := range result.Findings {
+		if finding.Evidence != "" || finding.Impact != "" || finding.Confidence != "" ||
+			finding.Remediation != "" || finding.VerificationStatus != "" {
+			extended = true
+			break
+		}
+	}
+	if !extended && strings.TrimSpace(result.Markdown) != "" {
 		return result.Markdown
 	}
 	var b strings.Builder
@@ -481,8 +489,22 @@ func renderReviewMarkdown(result review.ReviewResult) string {
 				fmt.Fprintf(&b, " `%s`", loc)
 			}
 			fmt.Fprintf(&b, " — %s\n", strings.TrimSpace(finding.Description))
-			if rec := strings.TrimSpace(finding.Recommendation); rec != "" {
+			if evidence := strings.TrimSpace(finding.Evidence); evidence != "" {
+				fmt.Fprintf(&b, "  - Evidence: %s\n", evidence)
+			}
+			if impact := strings.TrimSpace(finding.Impact); impact != "" {
+				fmt.Fprintf(&b, "  - Impact: %s\n", impact)
+			}
+			if confidence := strings.TrimSpace(string(finding.Confidence)); confidence != "" {
+				fmt.Fprintf(&b, "  - Confidence: %s\n", confidence)
+			}
+			if remediation := strings.TrimSpace(finding.Remediation); remediation != "" {
+				fmt.Fprintf(&b, "  - Remediation: %s\n", remediation)
+			} else if rec := strings.TrimSpace(finding.Recommendation); rec != "" {
 				fmt.Fprintf(&b, "  - Recommendation: %s\n", rec)
+			}
+			if status := strings.TrimSpace(string(finding.VerificationStatus)); status != "" {
+				fmt.Fprintf(&b, "  - Verification: %s\n", status)
 			}
 		}
 	}

@@ -108,6 +108,11 @@ type Options struct {
 	// the second argument is the selected route model. New validates and
 	// rejects typed nil functions and unsupported values.
 	BackendFor any
+	// BackendForReadOnly constructs a read-only backend for independent
+	// verification and specialist calls. When nil, non-autofix runs fall back
+	// to BackendFor; autofix runs refuse extra calls without a separate
+	// read-only resolver so verifiers can never inherit write permissions.
+	BackendForReadOnly any
 	// Profile is the immutable validated resolved profile used by default for
 	// routing, prompt layers, and run limits. New clones and validates it.
 	Profile *provider.ResolvedProfile
@@ -141,7 +146,10 @@ type RunOptions struct {
 	Profile *provider.ResolvedProfile
 	// ProfileName is the trusted configured name to report for a run-level
 	// Profile in safe previews.
-	ProfileName      string
+	ProfileName string
+	// VerificationMode selects trusted finding verification. Empty preserves
+	// the legacy single review with no extra calls.
+	VerificationMode review.VerificationMode
 	Excludes         []string
 	Check            provider.CheckOptions
 	MaxAttempts      int
@@ -183,6 +191,7 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 		Effort:                input.Effort,
 		Focus:                 input.Focus,
 		Criteria:              input.Criteria,
+		VerificationMode:      input.VerificationMode,
 		MaxAttempts:           input.MaxAttempts,
 		AttemptTimeoutSeconds: input.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    input.TotalBudgetSeconds,
@@ -208,7 +217,7 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 
 func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
 	if a.Provider != b.Provider || a.Model != b.Model || a.Effort != b.Effort ||
-		a.Focus != b.Focus || a.Criteria != b.Criteria ||
+		a.Focus != b.Focus || a.Criteria != b.Criteria || a.VerificationMode != b.VerificationMode ||
 		a.MaxAttempts != b.MaxAttempts || a.AttemptTimeoutSeconds != b.AttemptTimeoutSeconds ||
 		a.TotalBudgetSeconds != b.TotalBudgetSeconds || len(a.FallbackList) != len(b.FallbackList) {
 		return false
@@ -280,17 +289,12 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, error) {
-	if profile == nil {
-		return e.composePrompt(request, material)
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, mode review.VerificationMode, stage, role string) (prompt.Composition, error) {
+	effective := e.opts.Prompt
+	if profile != nil {
+		effective = e.promptOptionsFor(profile)
 	}
-	effective := e.promptOptionsFor(profile)
-	if effective.Focus == e.opts.Prompt.Focus && effective.Criteria == e.opts.Prompt.Criteria {
-		return e.composePrompt(request, material)
-	}
-	cloned := *e
-	cloned.opts.Prompt = effective
-	return cloned.composePrompt(request, material)
+	return e.composePromptStage(request, material, effective, mode, stage, role)
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {
@@ -363,6 +367,7 @@ type Engine struct {
 	modelCapabilities ModelCapabilityResolver
 	failover          FailoverClassifier
 	backendResolver   BackendResolver
+	readOnlyResolver  BackendResolver
 	profile           *effectiveProfile
 	opts              Options
 }
@@ -407,6 +412,10 @@ func New(opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
+	readOnlyResolver, err := NormalizeBackendResolver(opts.BackendForReadOnly)
+	if err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+	}
 	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
@@ -445,6 +454,7 @@ func New(opts Options) (*Engine, error) {
 		modelCapabilities: opts.ModelCapabilities,
 		failover:          opts.FailoverClassifier,
 		backendResolver:   backendResolver,
+		readOnlyResolver:  readOnlyResolver,
 		profile:           engineProfile,
 		opts:              opts,
 	}, nil
@@ -477,6 +487,20 @@ func (e *Engine) Defaults() Options {
 	}
 	copied.Run = cloneRunOptions(e.opts.Run)
 	return copied
+}
+
+func (e *Engine) backendForReadOnly(rp provider.ResolvedProvider, model string) (review.Backend, error) {
+	if e.readOnlyResolver != nil {
+		backend, err := e.readOnlyResolver(rp, model)
+		if err != nil {
+			return nil, err
+		}
+		if backend == nil {
+			return nil, fmt.Errorf("read-only backend resolver returned nil for provider %q", rp.Name)
+		}
+		return backend, nil
+	}
+	return e.backendFor(rp, model)
 }
 
 func (e *Engine) backendFor(rp provider.ResolvedProvider, model string) (review.Backend, error) {

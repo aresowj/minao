@@ -72,6 +72,7 @@ func reviewProfileFromResolved(resolved ResolvedProfile) ReviewProfile {
 		FallbackList:          cloneFallbackEntries(resolved.FallbackList),
 		Focus:                 resolved.Focus,
 		Criteria:              resolved.Criteria,
+		VerificationMode:      resolved.VerificationMode,
 		MaxAttempts:           resolved.MaxAttempts,
 		AttemptTimeoutSeconds: resolved.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    resolved.TotalBudgetSeconds,

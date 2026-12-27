@@ -234,12 +234,21 @@ func decodeEnvelope(data []byte) (Envelope, error) {
 
 func validateEnvelopeFindings(env *Envelope) error {
 	for i := range env.Findings {
-		env.Findings[i].Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(env.Findings[i].Severity))))
+		normalizeFindingEnums(&env.Findings[i])
 		if err := env.Findings[i].Validate(); err != nil {
 			return malformed("findings[%d]: %v", i, err)
 		}
 	}
 	return nil
+}
+
+func normalizeFindingEnums(finding *review.Finding) {
+	if finding == nil {
+		return
+	}
+	finding.Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(finding.Severity))))
+	finding.Confidence = review.Confidence(strings.ToLower(strings.TrimSpace(string(finding.Confidence))))
+	finding.VerificationStatus = review.VerificationStatus(strings.ToLower(strings.TrimSpace(string(finding.VerificationStatus))))
 }
 
 func parseEnvelopeVerdict(value string) (review.Verdict, bool) {

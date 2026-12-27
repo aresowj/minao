@@ -38,6 +38,26 @@ func (r *Runner) backendResolver(cfg provider.Config, reg *provider.Registry, st
 	}
 }
 
+func (r *Runner) readOnlyBackendResolver(cfg provider.Config, reg *provider.Registry) func(provider.ResolvedProvider, string) (review.Backend, error) {
+	return func(rp provider.ResolvedProvider, model string) (review.Backend, error) {
+		if r.opts.BackendFor == nil {
+			return nil, review.WrapError(review.ClassUnavailable, "ci.backend", errors.New("backend factory is not configured"))
+		}
+		model = strings.TrimSpace(model)
+		if model == "" {
+			model = rp.Provider.Model
+		}
+		backend, err := r.opts.BackendFor(cfg, reg, rp, model, FixAuthorization{})
+		if err != nil {
+			return nil, err
+		}
+		if backend == nil {
+			return nil, review.WrapError(review.ClassUnavailable, "ci.backend", fmt.Errorf("no backend configured for provider %q", rp.Name))
+		}
+		return backend, nil
+	}
+}
+
 func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *PhaseState, client *intake.Client) (*workspace.Snapshot, *ciScopeSource, error) {
 	snapshot, err := r.newSnapshot(ctx, stateDir, state.Workspace, state.HeadSHA, state.BaseSHA)
 	if err != nil {
