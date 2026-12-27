@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 // Preview is the safe, content-free description of a dry run.
@@ -26,6 +27,7 @@ type Preview struct {
 	PromptBytes       int                 `json:"prompt_bytes"`
 	PromptSHA256      string              `json:"prompt_sha256"`
 	InstructionsBytes int                 `json:"instructions_bytes"`
+	PathRules         []PreviewPathRule   `json:"path_rules,omitempty"`
 	Excluded          []string            `json:"excluded,omitempty"`
 	Input             InputPreview        `json:"input"`
 	Capabilities      review.Capabilities `json:"capabilities"`
@@ -37,6 +39,14 @@ type Preview struct {
 type PreviewCandidate struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+}
+
+// PreviewPathRule identifies one applicable trusted path rule without exposing
+// its instructions. MatchedPaths names the specific changed paths that
+// triggered the rule, sanitized and bounded.
+type PreviewPathRule struct {
+	ID           string   `json:"id"`
+	MatchedPaths []string `json:"matched_paths,omitempty"`
 }
 
 // PreviewLimits reports the effective bounded run limits for a preview.
@@ -72,7 +82,7 @@ type AttachmentPreview struct {
 	SHA256    string `json:"sha256,omitempty"`
 }
 
-func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile) Preview {
+func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile, matchedRules []rules.Matched) Preview {
 	digest := sha256.Sum256([]byte(composed))
 	timeout := previewTimeoutSeconds(route.TimeoutSeconds, profile)
 	preview := Preview{
@@ -92,6 +102,7 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 		PromptBytes:       len(composed),
 		PromptSHA256:      hex.EncodeToString(digest[:]),
 		InstructionsBytes: len(instructions),
+		PathRules:         previewPathRules(matchedRules),
 		Excluded:          normalizeExcludes(opts.Excludes),
 		Capabilities:      route.Capabilities,
 		Limitations:       append([]string(nil), material.Limitations...),
@@ -116,6 +127,41 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 		})
 	}
 	return preview
+}
+
+func previewPathRules(matched []rules.Matched) []PreviewPathRule {
+	if len(matched) == 0 {
+		return nil
+	}
+	out := make([]PreviewPathRule, 0, len(matched))
+	for _, item := range matched {
+		entry := PreviewPathRule{ID: item.Rule.ID}
+		seen := make(map[string]bool)
+		for _, change := range item.Changes {
+			label := previewChangeLabel(change)
+			if label == "" || seen[label] {
+				continue
+			}
+			seen[label] = true
+			entry.MatchedPaths = append(entry.MatchedPaths, label)
+			if len(entry.MatchedPaths) >= 8 {
+				break
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func previewChangeLabel(change rules.Change) string {
+	label := safeLabel(change.Path)
+	if change.OldPath != "" && change.OldPath != change.Path {
+		label = safeLabel(change.OldPath) + " -> " + label
+		if len(label) > 200 {
+			label = label[:197] + "..."
+		}
+	}
+	return label
 }
 
 func previewProfileName(profile *effectiveProfile) string {

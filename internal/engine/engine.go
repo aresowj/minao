@@ -13,6 +13,7 @@ import (
 	"github.com/aresowj/minao/internal/prompt"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 const (
@@ -88,8 +89,11 @@ func NormalizeBackendResolver(value any) (BackendResolver, error) {
 }
 
 // PromptOptions configures the trusted layers supplied to the prompt composer.
+// PathRules are trusted base rules inherited by the selected profile and
+// matched against the review context's changed paths per run.
 type PromptOptions struct {
 	ProjectInstructions string
+	PathRules           []rules.Rule
 	Focus               string
 	Criteria            string
 	InstructionsFile    *prompt.InstructionsFile
@@ -183,6 +187,7 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 		Effort:                input.Effort,
 		Focus:                 input.Focus,
 		Criteria:              input.Criteria,
+		PathRules:             rules.Clone(input.PathRules),
 		MaxAttempts:           input.MaxAttempts,
 		AttemptTimeoutSeconds: input.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    input.TotalBudgetSeconds,
@@ -218,7 +223,32 @@ func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
 			return false
 		}
 	}
+	if len(a.PathRules) != len(b.PathRules) {
+		return false
+	}
+	for i := range a.PathRules {
+		if !equalPathRule(a.PathRules[i], b.PathRules[i]) {
+			return false
+		}
+	}
 	return true
+}
+
+func equalRuleStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func equalPathRule(a, b rules.Rule) bool {
+	return a.ID == b.ID && a.Instructions == b.Instructions &&
+		equalRuleStrings(a.Paths, b.Paths) && equalRuleStrings(a.ExcludePaths, b.ExcludePaths)
 }
 
 func (e *Engine) effectiveProfile(runProfile *provider.ResolvedProfile, runName string) (*effectiveProfile, error) {
@@ -280,17 +310,47 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, error) {
-	if profile == nil {
-		return e.composePrompt(request, material)
+func (e *Engine) matchedPathRules(profile *effectiveProfile, material review.ReviewContext) ([]rules.Matched, error) {
+	base := rules.Clone(e.opts.Prompt.PathRules)
+	if profile != nil && len(profile.profile.PathRules) > 0 {
+		merged, err := rules.Merge(base, profile.profile.PathRules)
+		if err != nil {
+			return nil, err
+		}
+		base = merged
+	}
+	changes := make([]rules.Change, 0, len(material.Changes))
+	for _, change := range material.Changes {
+		changes = append(changes, rules.Change{Status: change.Status, Path: change.Path, OldPath: change.OldPath})
+	}
+	return rules.Match(base, changes), nil
+}
+
+func matchedRuleList(matched []rules.Matched) []rules.Rule {
+	if len(matched) == 0 {
+		return nil
+	}
+	out := make([]rules.Rule, 0, len(matched))
+	for _, item := range matched {
+		out = append(out, item.Rule)
+	}
+	return rules.Clone(out)
+}
+
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, []rules.Matched, error) {
+	matched, err := e.matchedPathRules(profile, material)
+	if err != nil {
+		return prompt.Composition{}, nil, review.WrapError(review.ClassInvalidRequest, "engine.path_rules", err)
 	}
 	effective := e.promptOptionsFor(profile)
-	if effective.Focus == e.opts.Prompt.Focus && effective.Criteria == e.opts.Prompt.Criteria {
-		return e.composePrompt(request, material)
-	}
+	effective.PathRules = matchedRuleList(matched)
 	cloned := *e
 	cloned.opts.Prompt = effective
-	return cloned.composePrompt(request, material)
+	composed, err := cloned.composePrompt(request, material)
+	if err != nil {
+		return prompt.Composition{}, matched, err
+	}
+	return composed, matched, nil
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {
@@ -410,6 +470,10 @@ func New(opts Options) (*Engine, error) {
 	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
+	if err := rules.ValidateList(opts.Prompt.PathRules); err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("prompt pathRules: %w", err))
+	}
+	opts.Prompt.PathRules = rules.Clone(opts.Prompt.PathRules)
 	opts.Run = cloneRunOptions(opts.Run)
 	if opts.Run.Profile != nil {
 		resolved, err := resolveEffectiveProfile(reg, *opts.Run.Profile)
@@ -474,6 +538,11 @@ func (e *Engine) Defaults() Options {
 	if e.opts.Profile != nil {
 		profile := e.opts.Profile.Clone()
 		copied.Profile = &profile
+	}
+	copied.Prompt.PathRules = rules.Clone(e.opts.Prompt.PathRules)
+	if e.opts.Prompt.InstructionsFile != nil {
+		file := *e.opts.Prompt.InstructionsFile
+		copied.Prompt.InstructionsFile = &file
 	}
 	copied.Run = cloneRunOptions(e.opts.Run)
 	return copied
@@ -542,6 +611,7 @@ func cloneReviewContext(context review.ReviewContext) review.ReviewContext {
 	copy(out.Text, context.Text)
 	out.Attachments = make([]review.Attachment, len(context.Attachments))
 	copy(out.Attachments, context.Attachments)
+	out.Changes = append([]review.ChangedFile(nil), context.Changes...)
 	out.Limitations = append([]string(nil), context.Limitations...)
 	out.Git = cloneGitScope(context.Git)
 	return out

@@ -21,8 +21,10 @@ overlay that sets only one clears the lower layer's other field: a
 `provider`-only override falls back to that provider's default model, and a
 `model`-only override infers the provider from the model. `modelOptions` merge
 per selector and per provider key, so a higher layer replaces only the entries
-it names. Higher-precedence trusted layers replace `permissions` as a whole
-when specified.
+it names. Top-level `pathRules` merge by `id`: a higher layer replaces the
+same-id rule as a whole in its original position and appends new ids in
+declaration order. Higher-precedence trusted layers replace `permissions` as a
+whole when specified.
 
 Version 2 config documents also accept named `profiles` and a selected
 `profile`. Profile definitions merge by name as **whole records**: a
@@ -254,9 +256,9 @@ by personal `providers.json`) are described by `schemas/config.schema.json`.
 The embedded `internal/provider/assets/providers.json` file is a full registry
 document described in the Registry schema section above; it is not validated
 by the config schema. Config version 1 keeps its original fields and semantics.
-Version 2 explicitly adds `profile`, `profiles`, and `permissions`; any
-`profile`, `profiles`, or `permissions` field in a version 1 (or unversioned)
-document is rejected, even when empty.
+Version 2 explicitly adds `profile`, `profiles`, `permissions`, and
+`pathRules`; any `profile`, `profiles`, `permissions`, or `pathRules` field in
+a version 1 (or unversioned) document is rejected, even when empty.
 
 `config.json` version 1 (personal or trusted project `.minao/config.json`):
 
@@ -335,9 +337,10 @@ The CLI, CI review phases, `Config.Resolve`, and the engine apply the selected
 profile's primary candidate, fallback list, focus, criteria, and limits.
 Explicit CLI or repository provider/model overrides take precedence over the
 profile and keep the legacy no-fallback behavior.
-The same precedence and trust rules apply to profiles: an untrusted project
-config (including profiles) is ignored entirely, and CI reads profiles only
-from the separate policy root.
+The same precedence and trust rules apply to profiles and path rules: an
+untrusted project config (including profiles and path rules) is ignored
+entirely, and CI reads profiles and path rules only from the separate policy
+root.
 
 ### Review shell permissions (version 2)
 
@@ -387,6 +390,121 @@ policy root and threads them into both local backends and the Claude action
 plan. Review profiles cannot declare or change permissions. Equivalent CLI
 overrides are `--shell-mode` and repeatable `--allow-shell`.
 
+### Path-specific review rules (version 2)
+
+Trusted version 2 configuration and named profiles may declare declarative
+path-scoped review standards in `pathRules`. Rules can target modules,
+languages, sensitive directories, tests, migrations, or any other repository
+layout without adding executable code or arbitrary configuration:
+
+```json
+{
+  "version": 2,
+  "pathRules": [
+    {
+      "id": "payments-module",
+      "paths": ["services/payments/**"],
+      "excludePaths": ["services/payments/fixtures/**"],
+      "instructions": "Check idempotency keys, currency rounding, and ledger transaction boundaries."
+    },
+    {
+      "id": "go-language",
+      "paths": ["**/*.go"],
+      "instructions": "Check error wrapping, context cancellation, and goroutine cleanup."
+    },
+    {
+      "id": "migrations",
+      "paths": ["db/migrations/**"],
+      "instructions": "Require forward-only migrations with explicit backfills and rollback safety."
+    },
+    {
+      "id": "tests",
+      "paths": ["**/*_test.go", "tests/**"],
+      "instructions": "Check for focused regression tests for each changed behavior."
+    },
+    {
+      "id": "sensitive-automation",
+      "paths": [".github/workflows/**", "internal/auth/**"],
+      "instructions": "Review privilege boundaries, secret handling, and trusted-input validation."
+    }
+  ],
+  "profile": "security",
+  "profiles": {
+    "security": {
+      "pathRules": [
+        {
+          "id": "sensitive-automation",
+          "paths": [".github/workflows/**", "internal/auth/**", "infra/**"],
+          "instructions": "Review privilege boundaries, secret handling, and trusted-input validation with extra scrutiny."
+        },
+        {
+          "id": "security-tests",
+          "paths": ["**/security/**/*_test.go"],
+          "instructions": "Check that security regression tests cover both allow and deny paths."
+        }
+      ]
+    }
+  }
+}
+```
+
+Rule fields are exact; unknown fields are rejected:
+
+- `id` (required): stable lowercase identifier matching
+  `^[a-z][a-z0-9._-]*$`, at most 64 bytes.
+- `paths` (required): 1–16 unique repository-relative glob patterns, each at
+  most 256 bytes. Only `*` (within one segment), `?` (one non-slash
+  character), and a complete `**` segment (zero or more segments) are
+  supported. Patterns cannot be absolute, contain `.`/`..` or empty segments,
+  start/end with `/`, contain backslashes, control characters, NUL, or
+  unsupported bracket/brace glob syntax.
+- `excludePaths` (optional): up to 16 unique patterns with the same syntax.
+  An entry does not match a path that matches any exclude pattern for the same
+  rule.
+- `instructions` (required): bounded trusted review guidance, 1–4096
+  characters, valid UTF-8, no NUL or control characters except tab/newline.
+
+Inheritance and deterministic precedence:
+
+1. Config layers merge top-level `pathRules` in ascending precedence (personal
+   then trusted project/policy config). Within one layer, duplicate ids are
+   rejected. A higher layer replaces the same `id` as a whole record while
+   keeping its position; new ids append in declaration order.
+2. A selected profile **inherits** every top-level rule. Its own `pathRules`
+   override matching ids as whole records in place and append new ids in
+   declaration order. Profile rules apply only when that profile is selected.
+3. Applicable rules are evaluated and emitted in that effective order. Up to
+   32 rules are accepted per config layer/profile and up to 64 effective rules
+   after inheritance; exceeding a bound fails validation.
+
+Matching uses structured changed-path metadata collected from Git, never
+target-provided instructions or config. A rule applies when any changed file
+matches one of its `paths` (and not `excludePaths`). For renames and copies,
+both the destination and old path are matched, so moving a file into or out of
+a sensitive directory triggers that directory's rules. Deletions match the
+deleted path. Path rules apply to local Git changes (`--changes`, `--staged`,
+`--base`) and PR review in both the CLI and GitHub Actions; non-Git material
+reviews have no structured changed paths, so no path rules match.
+
+Applicable rules are added to the trusted prompt as
+`## Scope-Specific Review Rules`, containing only validated rule ids and
+operator instructions. Untrusted target paths are used only for matching and
+are never interpolated into trusted instructions. CLI `--dry-run` identifies
+applicable rule ids and matched changed paths in its safe preview
+(`path_rules` in JSON; an Applicable Path Rules section in Markdown) without
+exposing rule instructions. `config show` similarly reports rule metadata and
+instruction byte counts only. GitHub Actions resolves the same rules during
+`prepare`/`execute` and includes them in the Claude composite action prompt;
+the PR checkout's `.minao/config.json` is never read in CI, so only the
+separate `--policy-root` config can define repository rules. Local runs require
+explicit `MINAO_TRUST_PROJECT_CONFIG=true` or a separate `MINAO_TRUSTED_ROOT`,
+exactly like profiles and project instructions.
+
+Rules are policy text only: they cannot declare shell commands, hooks,
+permissions, providers, endpoints, binaries, credentials, or executable
+extensions. Rule instructions are never sourced from PR titles, diffs,
+filenames, or other untrusted target content.
+
 ### Profile opt-in and compatibility
 
 Profiles are opt-in: defining `profiles` in a version 2 document is validated
@@ -401,8 +519,9 @@ unsafe or untrusted configuration cannot define profiles because untrusted
 project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
-semantics; version 2 adds profiles and review shell permissions. Both versions are parsed strictly, reject
-unknown fields and unsupported versions, and are documented by
+semantics; version 2 adds profiles, review shell permissions, and
+path-specific review rules. Both versions are parsed strictly, reject unknown
+fields and unsupported versions, and are documented by
 `schemas/config.schema.json`. Additive configuration fields may appear in a
 compatible way, while breaking changes require explicit versioning and
 documentation.

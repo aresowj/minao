@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 //go:embed assets/base.md
@@ -26,13 +27,17 @@ type InstructionsFile struct {
 
 // Input is the trusted and untrusted material needed to compose a review
 // prompt. Request.Instructions states the subject-specific review intent.
-// ProjectInstructions, Focus, Criteria, InstructionsFile, and
-// BackendGuidance are optional trusted layers. Request metadata and Context are untrusted material
-// collected from the review target and are delimited accordingly.
+// ProjectInstructions, PathRules, Focus, Criteria, InstructionsFile, and
+// BackendGuidance are optional trusted layers. PathRules contains only the
+// applicable trusted rules computed for the current review; target paths are
+// not interpolated into the trusted instruction sections. Request metadata and
+// Context are untrusted material collected from the review target and are
+// delimited accordingly.
 type Input struct {
 	Request             review.ReviewRequest
 	Context             review.ReviewContext
 	ProjectInstructions string
+	PathRules           []rules.Rule
 	Focus               string
 	Criteria            string
 	InstructionsFile    *InstructionsFile
@@ -99,6 +104,12 @@ func ComposeParts(input Input) (Composition, error) {
 				fmt.Errorf("instructions file name is required"))
 		}
 	}
+	if len(input.PathRules) > 0 {
+		if err := rules.ValidateList(input.PathRules); err != nil {
+			return Composition{}, review.WrapError(review.ClassInvalidRequest, "prompt.Compose",
+				fmt.Errorf("path rules: %w", err))
+		}
+	}
 
 	var b strings.Builder
 
@@ -109,6 +120,9 @@ func ComposeParts(input Input) (Composition, error) {
 	}
 	if trimmed := strings.TrimSpace(input.ProjectInstructions); trimmed != "" {
 		writeTrustedSection(&b, "Trusted Project Instructions", trimmed)
+	}
+	if len(input.PathRules) > 0 {
+		writeTrustedSection(&b, "Scope-Specific Review Rules", rules.RenderRulesMarkdown(input.PathRules))
 	}
 	writeTrustedSection(&b, "Review Intent", strings.TrimSpace(input.Request.Instructions))
 	if trimmed := strings.TrimSpace(input.Focus); trimmed != "" {

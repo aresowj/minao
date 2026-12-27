@@ -75,6 +75,24 @@ func (c ChangeSet) Empty() bool {
 	return len(c.Files) == 0
 }
 
+// ReviewChanges converts the collected change entries into the shared
+// untrusted ReviewContext changed-file metadata, preserving status and rename
+// source paths.
+func (c ChangeSet) ReviewChanges() []review.ChangedFile {
+	if len(c.Changes) == 0 {
+		return nil
+	}
+	out := make([]review.ChangedFile, 0, len(c.Changes))
+	for _, change := range c.Changes {
+		out = append(out, review.ChangedFile{
+			Status:  change.Status,
+			Path:    change.Path,
+			OldPath: change.OldPath,
+		})
+	}
+	return out
+}
+
 type gitRepo struct {
 	dir string
 }

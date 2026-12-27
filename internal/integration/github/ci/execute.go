@@ -233,7 +233,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if profile != nil {
 		profileName = state.Profile
 	}
-	promptOptions := engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions}
+	promptOptions := engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions, PathRules: cfg.PathRules}
 	if profile != nil {
 		promptOptions.Focus = profile.Focus
 		promptOptions.Criteria = profile.Criteria

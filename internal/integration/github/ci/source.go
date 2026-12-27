@@ -111,6 +111,7 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 	}
 	collected := review.ReviewContext{
 		Workspace: s.workspace,
+		Changes:   s.scope.Changes.ReviewChanges(),
 		Git: &review.GitScope{
 			BaseSHA: s.scope.BaseSHA,
 			HeadSHA: s.scope.HeadSHA,

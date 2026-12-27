@@ -275,6 +275,7 @@ func (ciPreparedAction) Close() error { return nil }
 func planClaudeAction(in ci.ActionPlanInput) (ci.ActionPlan, error) {
 	prepared, err := claude.BuildClaudePromptAndArgs(claude.PrepareInput{
 		ProjectInstructions:  in.ProjectInstructions,
+		PathRules:            in.PathRules,
 		Focus:                in.Focus,
 		Criteria:             in.Criteria,
 		PRNumber:             in.PRNumber,

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 const (
@@ -144,6 +145,11 @@ type Config struct {
 	Registry            *Registry
 	ProjectInstructions string `json:"-"`
 	Settings            Settings
+	// PathRules holds merged top-level trusted path-scoped review rules.
+	// Higher-precedence layers replace a same-id rule as a whole record and
+	// append new ids; selected profiles inherit these rules and may override
+	// the same ids.
+	PathRules []rules.Rule `json:"-"`
 	// Profiles holds merged named profile definitions by name. Higher
 	// precedence layers replace a same-named profile as a whole record.
 	Profiles map[string]ReviewProfile
@@ -182,6 +188,7 @@ type configDocument struct {
 	Effort       string                   `json:"effort,omitempty"`
 	Profile      string                   `json:"profile,omitempty"`
 	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
+	PathRules    []rules.Rule             `json:"pathRules,omitempty"`
 	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
 	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
 	Providers    map[string]Provider      `json:"providers,omitempty"`
@@ -285,6 +292,20 @@ func Load(opts LoadOptions) (Config, error) {
 	if err := reg.Validate(); err != nil {
 		return Config{}, err
 	}
+
+	// Path rules merge by id across trusted config layers: higher layers
+	// replace same-id rules in place and append new ids deterministically.
+	var mergedPathRules []rules.Rule
+	for _, layer := range layers {
+		if len(layer.doc.PathRules) == 0 {
+			continue
+		}
+		mergedPathRules, err = rules.Merge(mergedPathRules, layer.doc.PathRules)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: pathRules: %w", layer.source, err)
+		}
+	}
+	config.PathRules = mergedPathRules
 
 	// Profile definitions merge by name as whole records. A higher layer
 	// replaces a same-named lower definition without field inheritance.
@@ -410,6 +431,7 @@ func Load(opts LoadOptions) (Config, error) {
 func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
 	out := c
 	out.Sources = append([]string(nil), c.Sources...)
+	out.PathRules = rules.Clone(c.PathRules)
 	if out.Registry == nil {
 		return Config{}, fmt.Errorf("config registry is nil")
 	}
@@ -539,6 +561,13 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 		return nil, false, fmt.Errorf("parse config %s: permissions require config version %d", path, ConfigVersion)
 	}
 	if _, err := NormalizeReviewPermissions(doc.Permissions); err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	_, hasPathRules := rawKeys["pathRules"]
+	if doc.Version <= ConfigVersionV1 && (hasPathRules || len(doc.PathRules) > 0) {
+		return nil, false, fmt.Errorf("parse config %s: pathRules require config version %d", path, ConfigVersion)
+	}
+	if err := rules.ValidateList(doc.PathRules); err != nil {
 		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	doc.permissionsSet = hasPermissions

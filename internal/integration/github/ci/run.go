@@ -42,6 +42,7 @@ type FixAuthorization struct {
 // action prompt and argument outputs.
 type ActionPlanInput struct {
 	ProjectInstructions  string
+	PathRules            string
 	Focus                string
 	Criteria             string
 	PRNumber             string

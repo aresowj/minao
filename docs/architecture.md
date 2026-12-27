@@ -14,7 +14,7 @@ API. Production dependencies point inward toward shared contracts:
 
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
-| Shared contracts | `internal/review`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants. `review` depends only on the standard library and image decoder. |
+| Shared contracts | `internal/review`, `internal/rules`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants, and declarative path-rule validation/matching/rendering. `review` depends only on the standard library and image decoder; `rules` is standard-library only. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
 | Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
 | Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, response parsing, central result normalization, Markdown/JSON rendering. |
@@ -87,9 +87,12 @@ with the binary.
   versioning and documentation.
 - **Configuration:** `config.json` and `providers.json` are strictly parsed
   versioned documents (schema versions 1 and 2; version 1 keeps its original
-  fields and semantics, version 2 adds trusted profiles). Unknown fields and
+  fields and semantics, version 2 adds trusted profiles, review shell
+  permissions, and declarative path-specific review rules). Unknown fields and
   unsupported versions are rejected; `schemas/config.schema.json` documents the
-  supported shapes.
+  supported shapes. Path rules are trusted policy data only: changed target
+  paths are matched as untrusted input and never select executable code,
+  endpoints, credentials, permissions, or arbitrary configuration.
 - **Go packages:** implementation packages remain under `internal/` and are
   not an importable public API. Extension work is compiled in and tested in
   this repository rather than loaded dynamically at runtime.

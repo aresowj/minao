@@ -19,6 +19,7 @@ import (
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 const (
@@ -113,6 +114,7 @@ type ProfileSnapshot struct {
 	FallbackList          []provider.FallbackEntry `json:"fallback_list"`
 	Focus                 string                   `json:"focus,omitempty"`
 	Criteria              string                   `json:"criteria,omitempty"`
+	PathRules             []rules.Rule             `json:"path_rules,omitempty"`
 	MaxAttempts           int                      `json:"max_attempts,omitempty"`
 	AttemptTimeoutSeconds int                      `json:"attempt_timeout_seconds,omitempty"`
 	TotalBudgetSeconds    int                      `json:"total_budget_seconds,omitempty"`
@@ -129,6 +131,7 @@ func snapshotProfile(name string, profile provider.ResolvedProfile) *ProfileSnap
 		FallbackList:          fallback,
 		Focus:                 profile.Focus,
 		Criteria:              profile.Criteria,
+		PathRules:             rules.Clone(profile.PathRules),
 		MaxAttempts:           profile.MaxAttempts,
 		AttemptTimeoutSeconds: profile.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    profile.TotalBudgetSeconds,
@@ -149,6 +152,7 @@ func (s *ProfileSnapshot) resolvedProfile() provider.ResolvedProfile {
 		FallbackExplicit:      true,
 		Focus:                 s.Focus,
 		Criteria:              s.Criteria,
+		PathRules:             rules.Clone(s.PathRules),
 		MaxAttempts:           s.MaxAttempts,
 		AttemptTimeoutSeconds: s.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    s.TotalBudgetSeconds,
@@ -552,6 +556,9 @@ func validateProfileSnapshot(s *ProfileSnapshot) error {
 	}
 	if utf8.RuneCountInString(s.Criteria) > provider.MaxProfileCriteriaBytes || strings.ContainsRune(s.Criteria, 0) {
 		return errors.New("profile snapshot criteria is too long or invalid")
+	}
+	if err := rules.ValidateList(s.PathRules); err != nil {
+		return fmt.Errorf("profile snapshot pathRules: %w", err)
 	}
 	if s.MaxAttempts < 0 || s.MaxAttempts > provider.MaxProfileMaxAttempts {
 		return errors.New("profile snapshot max attempts is out of range")

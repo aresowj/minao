@@ -156,7 +156,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
 	}
 	material = cloneReviewContext(material)
-	composed, err := e.composePromptFor(request, material, profile)
+	composed, _, err := e.composePromptFor(request, material, profile)
 	if err != nil {
 		return nil, err
 	}

@@ -137,14 +137,31 @@ func (g GitScope) Validate() error {
 	return nil
 }
 
-// ReviewContext is the material gathered for a review. Text, attachments, and
-// findings are untrusted target data; limitations record anything that could
-// not be collected or inspected.
+// MaxReviewChanges bounds structured changed-file metadata attached to one
+// review context. Paths are untrusted target data and are capped separately.
+const (
+	MaxReviewChanges    = 10000
+	MaxChangedPathBytes = 4096
+)
+
+// ChangedFile is one structured changed-path entry collected from the review
+// target. It is untrusted metadata used only for matching trusted review
+// rules; it never carries instructions or policy.
+type ChangedFile struct {
+	Status  string `json:"status,omitempty"`
+	Path    string `json:"path"`
+	OldPath string `json:"old_path,omitempty"`
+}
+
+// ReviewContext is the material gathered for a review. Text, attachments,
+// workspace, changed paths, and findings are untrusted target data;
+// limitations record anything that could not be collected or inspected.
 type ReviewContext struct {
 	Text        []LabeledText `json:"text,omitempty"`
 	Attachments []Attachment  `json:"attachments,omitempty"`
 	Workspace   string        `json:"workspace,omitempty"`
 	Git         *GitScope     `json:"git,omitempty"`
+	Changes     []ChangedFile `json:"changes,omitempty"`
 	Limitations []string      `json:"limitations,omitempty"`
 }
 
@@ -179,6 +196,31 @@ func (c ReviewContext) Validate() error {
 	if c.Git != nil {
 		if err := c.Git.Validate(); err != nil {
 			return err
+		}
+	}
+	if len(c.Changes) > MaxReviewChanges {
+		return invalid(op, "changes must contain at most %d entries", MaxReviewChanges)
+	}
+	for i, change := range c.Changes {
+		if strings.TrimSpace(change.Path) == "" {
+			return invalid(op, "changes[%d].path is required", i)
+		}
+		if len(change.Path) > MaxChangedPathBytes || strings.ContainsRune(change.Path, 0) {
+			return invalid(op, "changes[%d].path is too long or contains NUL", i)
+		}
+		if change.OldPath != "" {
+			if len(change.OldPath) > MaxChangedPathBytes || strings.ContainsRune(change.OldPath, 0) {
+				return invalid(op, "changes[%d].old_path is too long or contains NUL", i)
+			}
+		}
+		if len(change.Status) > 16 {
+			return invalid(op, "changes[%d].status is invalid", i)
+		}
+		for j := 0; j < len(change.Status); j++ {
+			c := change.Status[j]
+			if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+				return invalid(op, "changes[%d].status is invalid", i)
+			}
 		}
 	}
 	for i, limitation := range c.Limitations {

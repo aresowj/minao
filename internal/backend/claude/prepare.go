@@ -35,6 +35,7 @@ type PromptArgs struct {
 // buildClaudePromptAndArgs function.
 type PrepareInput struct {
 	ProjectInstructions  string
+	PathRules            string
 	Focus                string
 	Criteria             string
 	PRNumber             string
@@ -183,7 +184,11 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if criteria := strings.TrimSpace(in.Criteria); criteria != "" {
 		prompt += "\n\n## Additional Review Criteria\n\n" + criteria
 	}
-	if policy != "" {
+	pathRules := strings.TrimSpace(in.PathRules)
+	if pathRules != "" {
+		prompt += "\n\n## Scope-Specific Review Rules\n\n" + pathRules
+	}
+	if policy != "" || pathRules != "" {
 		prompt += "\n\n## Output Contract\n\n"
 	} else {
 		prompt += " "
