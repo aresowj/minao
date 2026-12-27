@@ -412,26 +412,51 @@ func validHost(value string) bool {
 				return false
 			}
 		}
-		if host == "" {
+		if !validHostname(host) {
 			return false
 		}
-		for _, r := range host {
-			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
-				r == '-' || r == '.' || r == '_') {
+	}
+	if port != "" && !validPort(port) {
+		return false
+	}
+	return host != ""
+}
+
+func validHostname(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if !isASCIIAlnum(label[0]) || !isASCIIAlnum(label[len(label)-1]) {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			if !isASCIIAlnum(label[i]) && label[i] != '-' {
 				return false
 			}
 		}
-		if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+	}
+	return true
+}
+
+func validPort(port string) bool {
+	if port == "" {
+		return false
+	}
+	for i := 0; i < len(port); i++ {
+		if port[i] < '0' || port[i] > '9' {
 			return false
 		}
 	}
-	if port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return false
-		}
-	}
-	return host != ""
+	n, err := strconv.ParseUint(port, 10, 16)
+	return err == nil && n >= 1
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
 func validOpaqueLocator(value string) bool {

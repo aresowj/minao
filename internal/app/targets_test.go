@@ -26,6 +26,15 @@ func TestTargetSpecValidatesTaggedUnion(t *testing.T) {
 		{Kind: TargetKindChange, Change: &ChangeTarget{
 			IntegrationID: "github", Host: "github.com:8443", Project: "owner/repo", ChangeID: "42",
 		}},
+		{Kind: TargetKindChange, Change: &ChangeTarget{
+			IntegrationID: "github", Host: "[::1]", Project: "owner/repo", ChangeID: "42",
+		}},
+		{Kind: TargetKindChange, Change: &ChangeTarget{
+			IntegrationID: "github", Host: "[::1]:8443", Project: "owner/repo", ChangeID: "42",
+		}},
+		{Kind: TargetKindChange, Change: &ChangeTarget{
+			IntegrationID: "github", Host: "[2001:db8::1]:443", Project: "owner/repo", ChangeID: "42",
+		}},
 	}
 	for i, target := range valid {
 		if err := target.Validate(); err != nil {
@@ -76,6 +85,22 @@ func TestTargetSpecValidatesTaggedUnion(t *testing.T) {
 		{"change host fragment", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com#fragment", Project: "a/b", ChangeID: "1"}}},
 		{"change host escape", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com\x1b", Project: "a/b", ChangeID: "1"}}},
 		{"change host bad port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com:99999", Project: "a/b", ChangeID: "1"}}},
+		{"change host zero port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com:0", Project: "a/b", ChangeID: "1"}}},
+		{"change host signed port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com:+443", Project: "a/b", ChangeID: "1"}}},
+		{"change host negative port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com:-443", Project: "a/b", ChangeID: "1"}}},
+		{"change host option-like", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "--help", Project: "a/b", ChangeID: "1"}}},
+		{"change host leading hyphen", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "-x", Project: "a/b", ChangeID: "1"}}},
+		{"change host trailing hyphen", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "example.com-", Project: "a/b", ChangeID: "1"}}},
+		{"change host label leading hyphen", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "example.-com", Project: "a/b", ChangeID: "1"}}},
+		{"change host underscore", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "example_host", Project: "a/b", ChangeID: "1"}}},
+		{"change host double dot", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "example..com", Project: "a/b", ChangeID: "1"}}},
+		{"change host trailing dot", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "example.com.", Project: "a/b", ChangeID: "1"}}},
+		{"change ipv6 empty brackets", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "[]", Project: "a/b", ChangeID: "1"}}},
+		{"change ipv6 missing bracket", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "[::1", Project: "a/b", ChangeID: "1"}}},
+		{"change ipv6 trailing junk", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "[::1]junk", Project: "a/b", ChangeID: "1"}}},
+		{"change ipv6 empty port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "[::1]:", Project: "a/b", ChangeID: "1"}}},
+		{"change ipv6 signed port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "[::1]:+80", Project: "a/b", ChangeID: "1"}}},
+		{"change ipv6 zero port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "[::1]:0", Project: "a/b", ChangeID: "1"}}},
 		{"change missing project", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com", ChangeID: "1"}}},
 		{"change option change ID", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com", Project: "a/b", ChangeID: "--pr"}}},
 		{"change NUL project", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com", Project: "a\x00b", ChangeID: "1"}}},
