@@ -252,8 +252,10 @@ and Claude Action compatibility.
 
 Every job requires a self-hosted runner labeled `self-hosted` and `linux`.
 Use an isolated runner for each job and discard it afterward so untrusted
-PR content cannot persist into later jobs. Equip each runner with Bash, Git, `curl`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js,
-npm, and the Claude composite action bundled in the verified archive.
+PR content cannot persist into later jobs. Equip each runner with Bash, Git,
+`curl`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js, and npm.
+The workflow extracts the Claude composite action from the verified release
+archive and stages it for Claude reviews.
 
 Configure these values in the consumer repository's Actions settings before
 enabling the workflow:

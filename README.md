@@ -261,9 +261,10 @@ Before enabling either workflow, [verify the archive against an independent chec
 - **On-demand PR reviews** — Set up isolated, single-job Linux runners
   labeled `self-hosted` and `linux`. Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
   and [pin the version and SHA-256 checksum](docs/release.md#configuring-the-advanced-consumer-workflow).
-  Enable publishing or guarded fixes explicitly. Set `MINAO_RELEASE_TOKEN`
-  only if the repository hosting the release (`aresowj/minao` by default)
-  is private. For Claude, see the [Claude composite action](actions/claude/action.yml).
+  Enable publishing or guarded fixes explicitly. The workflow downloads releases
+  from `aresowj/minao`. To use a mirror, edit both download paths in the workflow.
+  Set `MINAO_RELEASE_TOKEN` only if the release repository is private.
+  For Claude, see the [Claude composite action](actions/claude/action.yml).
 
 ## Contribute to Minao
 
