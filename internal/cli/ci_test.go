@@ -161,8 +161,11 @@ func readGitHubOutputs(t *testing.T, path string) map[string]string {
 		if line == "" {
 			continue
 		}
-		if key, rest, ok := strings.Cut(line, "<<"); ok {
-			delimiter := strings.TrimSpace(rest)
+		eq := strings.IndexByte(line, '=')
+		heredoc := strings.Index(line, "<<")
+		if heredoc >= 0 && (eq < 0 || heredoc < eq) {
+			key := line[:heredoc]
+			delimiter := strings.TrimSpace(line[heredoc+2:])
 			var body []string
 			for i++; i < len(lines) && lines[i] != delimiter; i++ {
 				body = append(body, lines[i])
@@ -170,8 +173,8 @@ func readGitHubOutputs(t *testing.T, path string) map[string]string {
 			out[key] = strings.Join(body, "\n")
 			continue
 		}
-		if key, value, ok := strings.Cut(line, "="); ok {
-			out[key] = value
+		if eq >= 0 {
+			out[line[:eq]] = line[eq+1:]
 		}
 	}
 	return out
@@ -657,5 +660,47 @@ func TestPlanClaudeActionThreadsShellPermissionsLocal(t *testing.T) {
 	}
 	if !strings.Contains(full.Args, "'Bash'") || strings.Contains(full.Args, "Bash(git diff:*)") {
 		t.Fatalf("full plan args = %q", full.Args)
+	}
+}
+
+func TestAppendGitHubOutputsEncodesSingleLineDoubleAngle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-output")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	value := "C++ stream cout << value and delimiter MINAO_EOF"
+	if err := appendGitHubOutputs(path, [][2]string{
+		{"claude_prompt", value},
+		{"claude_args", "single=line"},
+		{"plain", "ok"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "claude_prompt="+value) {
+		t.Fatalf("single-line << value was emitted as ambiguous key=value: %q", text)
+	}
+	if !strings.HasPrefix(text, "claude_prompt<<MINAO_EOF_X\n") ||
+		!strings.Contains(text, "\nMINAO_EOF_X\nclaude_args=single=line\nplain=ok\n") {
+		t.Fatalf("unexpected heredoc output: %q", text)
+	}
+	parsed := readGitHubOutputs(t, path)
+	if parsed["claude_prompt"] != value || parsed["claude_args"] != "single=line" || parsed["plain"] != "ok" {
+		t.Fatalf("parsed outputs = %#v", parsed)
+	}
+}
+
+func TestReadGitHubOutputsMatchesRunnerEqualsPrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-output")
+	if err := os.WriteFile(path, []byte("plain=value<<notdelimiter\nother=ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parsed := readGitHubOutputs(t, path)
+	if parsed["plain"] != "value<<notdelimiter" || parsed["other"] != "ok" {
+		t.Fatalf("parsed outputs = %#v", parsed)
 	}
 }

@@ -163,7 +163,7 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	}
 	prompt += fmt.Sprintf(" %s/pull/%s — Return your complete review in your final response. Do NOT post comments to GitHub directly. Run all subagents synchronously (never use run_in_background or async agents), and do not end your turn until all subagents have returned and your complete review is written.", in.GitHubRepository, in.PRNumber)
 	if in.ReviewMode == "incremental" {
-		prompt += fmt.Sprintf(" INCREMENTAL REVIEW: this PR was reviewed up to commit %s; the head is now %s. Report new findings only for changes made after %s. Then check each finding of the previous AI review (read it with `gh pr view %s --json reviews`) and include a Previous Findings section with evidence for each status (Addressed, Not addressed, or Unclear). Keep unresolved blockers in the verdict. Report missing review history as a limitation.", in.LastReviewedSHA, in.ReviewHead, in.LastReviewedSHA, in.PRNumber)
+		prompt += fmt.Sprintf(" INCREMENTAL REVIEW: this PR was reviewed up to commit %s; the head is now %s. Report new findings only for changes made after %s. Then check each finding of the previous AI review (read it with `gh pr view %s --json reviews`) and record it in the structured previous_findings array with its previous-context location, description, status (addressed, not_addressed, or unclear), and evidence. Keep unresolved blockers in the verdict. Report missing review history as a limitation.", in.LastReviewedSHA, in.ReviewHead, in.LastReviewedSHA, in.PRNumber)
 		if in.ReviewBase != "" && in.ReviewBase != in.LastReviewedSHA {
 			prompt += fmt.Sprintf(" The base branch was merged into this PR since %s, so `git log %s..%s` also lists the base branch's own commits. Those belong to other PRs: do not review or report findings on them. The PR's own changes since the last review are exactly `git diff %s..%s` (%s is a local commit: %s with that merge applied); conflict resolutions in the merge commit are in scope.", in.LastReviewedSHA, in.LastReviewedSHA, in.ReviewHead, in.ReviewBase, in.ReviewHead, in.ReviewBase, in.LastReviewedSHA)
 		} else {
@@ -611,7 +611,10 @@ func writeUsage(w io.Writer) {
 func writeGitHubOutputValues(w io.Writer, prompt, args string) (int, error) {
 	var b bytes.Buffer
 	writeValue := func(key, value string) {
-		if !strings.ContainsAny(value, "\r\n") {
+		// GitHub output parsers reserve key<<delimiter for multiline values.
+		// Heredoc-encode whenever the value contains CR/LF or "<<" so a
+		// single-line value containing "<<" can never be reinterpreted.
+		if !strings.ContainsAny(value, "\r\n") && !strings.Contains(value, "<<") {
 			fmt.Fprintf(&b, "%s=%s\n", key, value)
 			return
 		}

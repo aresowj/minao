@@ -128,7 +128,7 @@ func TestComposeWithoutGitOrOptionalLayers(t *testing.T) {
 			t.Errorf("prompt unexpectedly contains %q", unwanted)
 		}
 	}
-	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract", "canonical structured result", "fenced code block", "minao-review", `"version":1`, "limitations"} {
+	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract", "canonical structured result", "fenced code block", "minao-review", `"version":1`, "previous_findings", "limitations"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("prompt missing %q", want)
 		}

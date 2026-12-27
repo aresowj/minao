@@ -68,6 +68,9 @@ func (e *Engine) parseResponse(result review.ExecutionResult, material review.Re
 			if len(parsed.Findings) == 0 && len(result.Findings) > 0 {
 				parsed.Findings = append([]review.Finding(nil), result.Findings...)
 			}
+			if len(parsed.PreviousFindings) == 0 && len(result.PreviousFindings) > 0 {
+				parsed.PreviousFindings = append([]review.PreviousFinding(nil), result.PreviousFindings...)
+			}
 			parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
 			if !parsed.Verdict.Valid() {
 				parsed.Verdict = review.VerdictComment
@@ -91,6 +94,7 @@ func (e *Engine) parseResponse(result review.ExecutionResult, material review.Re
 func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, profile *effectiveProfile) (review.ReviewResult, error) {
 	limitations := mergeUniqueStrings(parsed.Limitations, material.Limitations)
 	findings := output.SortFindings(parsed.Findings)
+	previous := output.SortPreviousFindings(parsed.PreviousFindings)
 	verdict := parsed.Verdict
 	if !verdict.Valid() {
 		verdict = review.VerdictComment
@@ -104,20 +108,31 @@ func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review
 		verdict = review.VerdictComment
 		limitations = appendUniqueString(limitations, "approval withheld because findings or limitations were reported")
 	}
+	unresolvedPrevious, blockingPrevious := previousFindingPolicy(previous, policy.blockingSeverity)
+	if verdict == review.VerdictPass && unresolvedPrevious {
+		verdict = review.VerdictComment
+		limitations = appendUniqueString(limitations, "approval withheld because previous findings remain unresolved")
+	}
 	if policy.blockingSeverity != "" && hasBlockingFinding(findings, policy.blockingSeverity) && verdict != review.VerdictChangesRequested {
 		verdict = review.VerdictChangesRequested
 		limitations = appendUniqueString(limitations,
 			fmt.Sprintf("trusted severity gate escalated verdict to changes_requested because a finding at or above %s severity was reported", policy.blockingSeverity))
 	}
+	if blockingPrevious && verdict != review.VerdictChangesRequested {
+		verdict = review.VerdictChangesRequested
+		limitations = appendUniqueString(limitations,
+			fmt.Sprintf("trusted severity gate escalated verdict to changes_requested because an unresolved previous finding at or above %s severity was reported", policy.blockingSeverity))
+	}
 	final := review.ReviewResult{
-		Status:      review.StatusCompleted,
-		Verdict:     verdict,
-		Summary:     parsed.Summary,
-		Findings:    findings,
-		Limitations: limitations,
-		Attempts:    append([]review.Attempt(nil), attempts...),
+		Status:           review.StatusCompleted,
+		Verdict:          verdict,
+		Summary:          parsed.Summary,
+		Findings:         findings,
+		PreviousFindings: previous,
+		Limitations:      limitations,
+		Attempts:         append([]review.Attempt(nil), attempts...),
 	}.Normalize()
-	final.Markdown = output.CanonicalMarkdown(final.Verdict, final.Summary, final.Findings, final.Limitations)
+	final.Markdown = output.CanonicalReviewMarkdown(final.Verdict, final.Summary, final.Findings, final.PreviousFindings, final.Limitations)
 	if err := final.Validate(); err != nil {
 		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate", err)
 	}
@@ -134,6 +149,20 @@ func incompleteLimitationCount(limitations []string) int {
 		count++
 	}
 	return count
+}
+
+func previousFindingPolicy(previous []review.PreviousFinding, threshold review.Severity) (unresolved, blocking bool) {
+	minimum := output.SeverityRank(threshold)
+	for _, finding := range previous {
+		if finding.Status == review.PreviousFindingAddressed {
+			continue
+		}
+		unresolved = true
+		if minimum > 0 && output.SeverityRank(finding.Severity) >= minimum {
+			blocking = true
+		}
+	}
+	return unresolved, blocking
 }
 
 func hasBlockingFinding(findings []review.Finding, threshold review.Severity) bool {

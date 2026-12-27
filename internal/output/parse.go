@@ -26,6 +26,7 @@ const (
 	DowngradeWarning      = "Pass verdict downgraded to comment because findings or limitations were reported."
 	downgradeWarning      = DowngradeWarning
 	legacyApprovalWarning = "Legacy Markdown review verdict cannot approve; submitting as COMMENT."
+	legacyResponseWarning = "Legacy Markdown review response lacks a validated structured minao-review result; findings and limitations were not machine-validated."
 )
 
 // VerdictParse is the result of porting the legacy review_event_from_file
@@ -101,12 +102,13 @@ type ParseOptions struct {
 // current canonical shape; omitted version 0 is accepted for compatibility.
 // Markdown is ignored for machine output and never overrides validated fields.
 type Envelope struct {
-	Version     int              `json:"version,omitempty"`
-	Verdict     string           `json:"verdict,omitempty"`
-	Summary     string           `json:"summary,omitempty"`
-	Findings    []review.Finding `json:"findings,omitempty"`
-	Limitations []string         `json:"limitations,omitempty"`
-	Markdown    string           `json:"markdown,omitempty"`
+	Version          int                      `json:"version,omitempty"`
+	Verdict          string                   `json:"verdict,omitempty"`
+	Summary          string                   `json:"summary,omitempty"`
+	Findings         []review.Finding         `json:"findings,omitempty"`
+	PreviousFindings []review.PreviousFinding `json:"previous_findings,omitempty"`
+	Limitations      []string                 `json:"limitations,omitempty"`
+	Markdown         string                   `json:"markdown,omitempty"`
 }
 
 // ParseResponse decodes a backend's final response into an execution result.
@@ -158,6 +160,7 @@ func parseLegacyResponse(response string, opts ParseOptions) review.ExecutionRes
 		Status:         review.StatusCompleted,
 		ResponseFormat: review.ResponseFormatMarkdown,
 		Verdict:        review.VerdictComment,
+		Summary:        legacyProseSummary(response),
 	}
 	warning := ""
 	switch {
@@ -166,6 +169,7 @@ func parseLegacyResponse(response string, opts ParseOptions) review.ExecutionRes
 		warning = legacyApprovalWarning
 	case vp.Found && vp.Verdict.Valid():
 		result.Verdict = vp.Verdict
+		warning = legacyResponseWarning
 	default:
 		result.Verdict = review.VerdictComment
 		warning = vp.Warning
@@ -180,20 +184,38 @@ func parseLegacyResponse(response string, opts ParseOptions) review.ExecutionRes
 	return result
 }
 
+func legacyProseSummary(response string) string {
+	lines := strings.Split(strings.ReplaceAll(response, "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	for _, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.Contains(line, "Review verdict:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	summary := strings.TrimSpace(strings.Join(kept, "\n"))
+	if summary == "" {
+		return ""
+	}
+	return summary
+}
+
 func parseStructuredEnvelope(env Envelope, outerProse string, opts ParseOptions) (review.ExecutionResult, error) {
 	if err := validateEnvelope(&env); err != nil {
 		return review.ExecutionResult{}, err
 	}
 	summary := strings.TrimSpace(env.Summary)
-	if summary == "" && len(env.Findings) == 0 && len(env.Limitations) == 0 {
-		return review.ExecutionResult{}, malformed("structured result has no summary, findings, or limitations")
+	if summary == "" && len(env.Findings) == 0 && len(env.PreviousFindings) == 0 && len(env.Limitations) == 0 {
+		return review.ExecutionResult{}, malformed("structured result has no summary, findings, previous findings, or limitations")
 	}
 	result := review.ExecutionResult{
-		Status:         review.StatusCompleted,
-		ResponseFormat: review.ResponseFormatStructured,
-		Summary:        summary,
-		Findings:       append([]review.Finding(nil), env.Findings...),
-		Limitations:    append([]string(nil), env.Limitations...),
+		Status:           review.StatusCompleted,
+		ResponseFormat:   review.ResponseFormatStructured,
+		Summary:          summary,
+		Findings:         append([]review.Finding(nil), env.Findings...),
+		PreviousFindings: append([]review.PreviousFinding(nil), env.PreviousFindings...),
+		Limitations:      append([]string(nil), env.Limitations...),
 	}
 
 	warning := ""
@@ -241,7 +263,7 @@ func parseStructuredEnvelope(env Envelope, outerProse string, opts ParseOptions)
 }
 
 func canonicalExecutionMarkdown(result review.ExecutionResult) string {
-	return CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations)
+	return CanonicalReviewMarkdown(result.Verdict, result.Summary, result.Findings, result.PreviousFindings, result.Limitations)
 }
 
 func applyWarning(result *review.ExecutionResult, warning string, diagnostics io.Writer) {
@@ -290,6 +312,11 @@ func validateEnvelope(env *Envelope) error {
 		}
 	}
 	env.Findings = SortFindings(env.Findings)
+	previous, err := normalizePreviousFindings(env.PreviousFindings)
+	if err != nil {
+		return err
+	}
+	env.PreviousFindings = previous
 	limitations := make([]string, 0, len(env.Limitations))
 	seen := make(map[string]bool, len(env.Limitations))
 	for i, limitation := range env.Limitations {
@@ -305,6 +332,44 @@ func validateEnvelope(env *Envelope) error {
 	}
 	env.Limitations = limitations
 	return nil
+}
+
+func normalizePreviousFindings(values []review.PreviousFinding) ([]review.PreviousFinding, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	out := make([]review.PreviousFinding, len(values))
+	for i, finding := range values {
+		finding.Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(finding.Severity))))
+		finding.Location.Path = strings.TrimSpace(finding.Location.Path)
+		finding.Description = strings.TrimSpace(finding.Description)
+		finding.Recommendation = strings.TrimSpace(finding.Recommendation)
+		finding.Evidence = strings.TrimSpace(finding.Evidence)
+		finding.Status = normalizePreviousFindingStatus(finding.Status)
+		if err := finding.Validate(); err != nil {
+			return nil, malformed("previous_findings[%d]: %v", i, err)
+		}
+		out[i] = finding
+	}
+	return SortPreviousFindings(out), nil
+}
+
+func normalizePreviousFindingStatus(status review.PreviousFindingStatus) review.PreviousFindingStatus {
+	normalized := strings.ToLower(strings.TrimSpace(string(status)))
+	normalized = strings.NewReplacer("-", "_", " ", "_").Replace(normalized)
+	for strings.Contains(normalized, "__") {
+		normalized = strings.ReplaceAll(normalized, "__", "_")
+	}
+	switch normalized {
+	case "addressed":
+		return review.PreviousFindingAddressed
+	case "not_addressed", "notaddressed", "unaddressed", "blocked":
+		return review.PreviousFindingNotAddressed
+	case "unclear", "unknown":
+		return review.PreviousFindingUnclear
+	default:
+		return review.PreviousFindingStatus(strings.TrimSpace(string(status)))
+	}
 }
 
 func parseEnvelopeVerdict(value string) (review.Verdict, bool) {

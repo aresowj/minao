@@ -138,3 +138,138 @@ func TestCanonicalMarkdownSanitizesVerdictInjection(t *testing.T) {
 		t.Fatalf("canonical Markdown does not end with generated verdict:\n%s", markdown)
 	}
 }
+
+func TestValidateLocationsDiffHunkBoundariesAndChangedFilesMembership(t *testing.T) {
+	material := review.ReviewContext{
+		Git: &review.GitScope{
+			BaseSHA: "1111111111111111111111111111111111111111",
+			HeadSHA: "2222222222222222222222222222222222222222",
+		},
+		Text: []review.LabeledText{
+			{Label: "git:changed-files", Text: "real.go"},
+			{Label: "git:diff", Text: "diff --git a/real.go b/real.go\n" +
+				"--- a/real.go\n" +
+				"+++ b/real.go\n" +
+				"@@ -1,1 +1,2 @@\n" +
+				" context\n" +
+				"+++ b/fabricated.go\n" +
+				"@@ -5,1 +6,1 @@\n" +
+				"-old\n" +
+				"+new\n"},
+		},
+	}
+	// The added line whose content starts with "++ " renders as a +++ header
+	// textually, but is inside a hunk and must not become a path. The second
+	// hunk must still belong to the real file.
+	if err := ValidateLocations(review.ExecutionResult{
+		Findings: []review.Finding{findingAt("real.go", 6, 6)},
+	}, material); err != nil {
+		t.Fatalf("real hunk after fabricated content rejected: %v", err)
+	}
+	if err := ValidateLocations(review.ExecutionResult{
+		Findings: []review.Finding{findingAt("fabricated.go", 0, 0)},
+	}, material); err == nil {
+		t.Fatal("diff content fabricated path was accepted")
+	}
+	// A genuine hunk header for a path outside git:changed-files must be
+	// ignored and its path rejected.
+	outside := material
+	outside.Text = append([]review.LabeledText(nil), material.Text...)
+	outside.Text[1].Text += "diff --git a/outside.go b/outside.go\n" +
+		"--- a/outside.go\n+++ b/outside.go\n@@ -1 +1 @@\n-a\n+b\n"
+	if err := ValidateLocations(review.ExecutionResult{
+		Findings: []review.Finding{findingAt("outside.go", 1, 1)},
+	}, outside); err == nil {
+		t.Fatal("diff path outside git:changed-files was accepted")
+	}
+}
+
+func TestValidateLocationsGitQuotedAndDeletedPaths(t *testing.T) {
+	material := review.ReviewContext{
+		Git: &review.GitScope{
+			BaseSHA: "1111111111111111111111111111111111111111",
+			HeadSHA: "2222222222222222222222222222222222222222",
+		},
+		Text: []review.LabeledText{
+			{Label: "git:changed-files", Text: "é.go\ngone.go"},
+			{Label: "git:diff", Text: "diff --git \"a/\\303\\251.go\" \"b/\\303\\251.go\"\n" +
+				"--- \"a/\\303\\251.go\"\n" +
+				"+++ \"b/\\303\\251.go\"\n" +
+				"@@ -1,2 +1,3 @@\n" +
+				" one\n" +
+				" two\n" +
+				"+three\n" +
+				"diff --git a/gone.go b/gone.go\n" +
+				"deleted file mode 100644\n" +
+				"--- a/gone.go\n" +
+				"+++ /dev/null\n" +
+				"@@ -1,2 +0,0 @@\n" +
+				"-old one\n" +
+				"-old two\n"},
+		},
+	}
+	for _, location := range []review.Location{
+		{Path: "é.go", StartLine: 1, EndLine: 3},
+		{Path: "gone.go", StartLine: 1, EndLine: 2},
+		{Path: "gone.go"},
+	} {
+		if err := ValidateLocations(review.ExecutionResult{
+			Findings: []review.Finding{findingAt(location.Path, location.StartLine, location.EndLine)},
+		}, material); err != nil {
+			t.Errorf("ValidateLocations(%+v) = %v, want nil", location, err)
+		}
+	}
+	if err := ValidateLocations(review.ExecutionResult{
+		Findings: []review.Finding{findingAt("gone.go", 3, 3)},
+	}, material); err == nil {
+		t.Fatal("deleted file line outside old hunk range was accepted")
+	}
+}
+
+func TestValidateLocationsPreviousReviewContext(t *testing.T) {
+	material := review.ReviewContext{
+		Git: &review.GitScope{
+			BaseSHA: "1111111111111111111111111111111111111111",
+			HeadSHA: "2222222222222222222222222222222222222222",
+		},
+		Text: []review.LabeledText{
+			{Label: "git:changed-files", Text: "current.go"},
+			{Label: "git:diff", Text: "diff --git a/current.go b/current.go\n--- a/current.go\n+++ b/current.go\n@@ -1 +1 @@\n-a\n+b\n"},
+			{Label: "pr:previous-review", Text: "Last reviewed commit: abcdef\n" +
+				"- **[HIGH]** `old/widget.go:10-12` — Widget closed twice.\n" +
+				"Review verdict: REQUEST_CHANGES\n"},
+		},
+	}
+	previous := review.PreviousFinding{
+		Severity:    review.SeverityHigh,
+		Location:    review.Location{Path: "old/widget.go", StartLine: 10, EndLine: 12},
+		Description: "Widget closed twice.",
+		Status:      review.PreviousFindingNotAddressed,
+		Evidence:    "Still double closed.",
+	}
+	if err := ValidateLocations(review.ExecutionResult{
+		PreviousFindings: []review.PreviousFinding{previous},
+	}, material); err != nil {
+		t.Fatalf("previous-context location rejected: %v", err)
+	}
+	outside := previous
+	outside.Location = review.Location{Path: "not/previous.go", StartLine: 1}
+	if err := ValidateLocations(review.ExecutionResult{
+		PreviousFindings: []review.PreviousFinding{outside},
+	}, material); err == nil {
+		t.Fatal("previous finding outside previous context was accepted")
+	}
+	outOfRange := previous
+	outOfRange.Location = review.Location{Path: "old/widget.go", StartLine: 20, EndLine: 21}
+	if err := ValidateLocations(review.ExecutionResult{
+		PreviousFindings: []review.PreviousFinding{outOfRange},
+	}, material); err == nil {
+		t.Fatal("previous finding outside previous-context line range was accepted")
+	}
+	noPrevious := review.ReviewContext{Text: []review.LabeledText{{Label: "current.go", Text: "a\n"}}}
+	if err := ValidateLocations(review.ExecutionResult{
+		PreviousFindings: []review.PreviousFinding{previous},
+	}, noPrevious); err == nil {
+		t.Fatal("previous finding without previous review context was accepted")
+	}
+}

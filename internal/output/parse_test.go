@@ -104,10 +104,13 @@ func TestParseResponseRetainsMarkdownAndMapsVerdict(t *testing.T) {
 	if !strings.Contains(result.Markdown, "Review verdict: REQUEST_CHANGES") {
 		t.Errorf("canonical Markdown missing verdict: %q", result.Markdown)
 	}
-	if len(result.Findings) != 0 || len(result.Limitations) != 0 {
+	if len(result.Findings) != 0 || !containsString(result.Limitations, legacyResponseWarning) {
 		t.Errorf("unexpected findings/limitations: %+v %+v", result.Findings, result.Limitations)
 	}
-	if diagnostics.Len() != 0 {
+	if result.Summary == "" || !strings.Contains(result.Summary, "Looks good with caveats.") {
+		t.Errorf("legacy prose summary was not preserved: %q", result.Summary)
+	}
+	if !strings.Contains(diagnostics.String(), "WARN: "+legacyResponseWarning) {
 		t.Errorf("unexpected diagnostics: %q", diagnostics.String())
 	}
 }
@@ -582,5 +585,35 @@ func TestParseResponseStructuredPassWithFindingAndLimitationNeverPasses(t *testi
 	}
 	if !strings.Contains(result.Markdown, "Widget is closed twice.") || !strings.Contains(result.Markdown, "Binary asset skipped.") {
 		t.Fatalf("canonical Markdown missing structured evidence: %q", result.Markdown)
+	}
+}
+
+func TestParseResponseStructuredPreviousFindings(t *testing.T) {
+	input := "```minao-review\n" +
+		`{"version":1,"verdict":"request_changes","summary":"Prior issue remains.","findings":[],"previous_findings":[{"severity":"high","location":{"path":"old/widget.go","start_line":10,"end_line":12},"description":"Widget closed twice.","status":"Not addressed","evidence":"Close still runs on both paths."}],"limitations":[]}` +
+		"\n```\n"
+	result, err := ParseResponse(input, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.PreviousFindings) != 1 {
+		t.Fatalf("previous findings = %+v", result.PreviousFindings)
+	}
+	if result.PreviousFindings[0].Status != review.PreviousFindingNotAddressed {
+		t.Fatalf("status = %q", result.PreviousFindings[0].Status)
+	}
+	if !strings.Contains(result.Markdown, "## Previous Findings") ||
+		!strings.Contains(result.Markdown, "**Status:** Not addressed") ||
+		!strings.Contains(result.Markdown, "Close still runs on both paths.") {
+		t.Fatalf("canonical Markdown missing previous findings: %q", result.Markdown)
+	}
+	for _, malformedInput := range []string{
+		`{"version":1,"verdict":"comment","summary":"x","previous_findings":[{"severity":"high","location":{"path":"a.go"},"description":"x"}]}`,
+		`{"version":1,"verdict":"comment","summary":"x","previous_findings":[{"severity":"high","description":"x","status":"addressed"}]}`,
+		`{"version":1,"verdict":"comment","summary":"x","previous_findings":[{"severity":"bogus","location":{"path":"a.go"},"description":"x","status":"addressed"}]}`,
+	} {
+		if _, err := ParseResponse(malformedInput, ParseOptions{}); !errors.Is(err, ErrMalformedResponse) {
+			t.Errorf("ParseResponse(%q) = %v, want ErrMalformedResponse", malformedInput, err)
+		}
 	}
 }

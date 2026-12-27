@@ -23,6 +23,12 @@ const StructuredBlockTag = "minao-review"
 // from the same normalized fields, and the only standalone verdict line is the
 // generated final line.
 func CanonicalMarkdown(verdict review.Verdict, summary string, findings []review.Finding, limitations []string) string {
+	return CanonicalReviewMarkdown(verdict, summary, findings, nil, limitations)
+}
+
+// CanonicalReviewMarkdown generates deterministic Markdown including the
+// structured Previous Findings section when incremental review evidence exists.
+func CanonicalReviewMarkdown(verdict review.Verdict, summary string, findings []review.Finding, previous []review.PreviousFinding, limitations []string) string {
 	if !verdict.Valid() {
 		verdict = review.VerdictComment
 	}
@@ -48,6 +54,26 @@ func CanonicalMarkdown(verdict review.Verdict, summary string, findings []review
 				fmt.Fprintf(&b, "\n  - **Recommendation:** %s", recommendation)
 			}
 			if i < len(findings)-1 {
+				b.WriteString("\n")
+			}
+		}
+	}
+	if len(previous) > 0 {
+		b.WriteString("\n\n## Previous Findings\n\n")
+		for i, finding := range previous {
+			description := strings.TrimSpace(sanitizeVerdictLines(finding.Description))
+			fmt.Fprintf(&b, "- **[%s]** `%s` — %s",
+				strings.ToUpper(string(finding.Severity)),
+				sanitizeVerdictLines(finding.Location.String()),
+				description)
+			fmt.Fprintf(&b, "\n  - **Status:** %s", previousStatusLabel(finding.Status))
+			if recommendation := strings.TrimSpace(sanitizeVerdictLines(finding.Recommendation)); recommendation != "" {
+				fmt.Fprintf(&b, "\n  - **Recommendation:** %s", recommendation)
+			}
+			if evidence := strings.TrimSpace(sanitizeVerdictLines(finding.Evidence)); evidence != "" {
+				fmt.Fprintf(&b, "\n  - **Evidence:** %s", evidence)
+			}
+			if i < len(previous)-1 {
 				b.WriteString("\n")
 			}
 		}
@@ -140,6 +166,49 @@ func SortFindings(findings []review.Finding) []review.Finding {
 			return a.Description < b.Description
 		}
 		return a.Recommendation < b.Recommendation
+	})
+	return out
+}
+
+func previousStatusLabel(status review.PreviousFindingStatus) string {
+	switch status {
+	case review.PreviousFindingAddressed:
+		return "Addressed"
+	case review.PreviousFindingNotAddressed:
+		return "Not addressed"
+	default:
+		return "Unclear"
+	}
+}
+
+// SortPreviousFindings returns a deterministic copy ordered by severity,
+// verification status, location, and description.
+func SortPreviousFindings(findings []review.PreviousFinding) []review.PreviousFinding {
+	if len(findings) == 0 {
+		return nil
+	}
+	out := append([]review.PreviousFinding(nil), findings...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if ra, rb := SeverityRank(a.Severity), SeverityRank(b.Severity); ra != rb {
+			return ra > rb
+		}
+		if a.Status != b.Status {
+			return a.Status < b.Status
+		}
+		if a.Location.Path != b.Location.Path {
+			return a.Location.Path < b.Location.Path
+		}
+		if a.Location.StartLine != b.Location.StartLine {
+			return a.Location.StartLine < b.Location.StartLine
+		}
+		if a.Location.EndLine != b.Location.EndLine {
+			return a.Location.EndLine < b.Location.EndLine
+		}
+		if a.Description != b.Description {
+			return a.Description < b.Description
+		}
+		return a.Evidence < b.Evidence
 	})
 	return out
 }

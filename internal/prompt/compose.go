@@ -46,21 +46,29 @@ const outputContract = `## Output Contract
 - Return exactly one canonical structured result as a fenced code block tagged
   minao-review (using triple backticks or tildes). The block must contain
   exactly one JSON object with this shape:
-  {"version":1,"verdict":"pass|comment|changes_requested","summary":"...","findings":[{"severity":"critical|high|medium|low","location":{"path":"...","start_line":1,"end_line":2},"description":"...","recommendation":"..."}],"limitations":["..."]}
+  {"version":1,"verdict":"pass|comment|changes_requested","summary":"...","findings":[{"severity":"critical|high|medium|low","location":{"path":"...","start_line":1,"end_line":2},"description":"...","recommendation":"..."}],"previous_findings":[{"severity":"critical|high|medium|low","location":{"path":"...","start_line":1,"end_line":2},"description":"...","recommendation":"...","status":"addressed|not_addressed|unclear","evidence":"..."}],"limitations":["..."]}
 - version must be 1. verdict must be pass, comment, or changes_requested.
-  summary is required. findings and limitations must be explicit arrays (empty
-  arrays when none); report every finding and every limitation inside the
-  structured object, not only in prose.
+  summary is required. findings, previous_findings, and limitations must be
+  explicit arrays (empty arrays when none); report every finding, previous
+  finding status, and limitation inside the structured object, not only in
+  prose.
 - Order findings by severity: critical, high, medium, low. Each finding must
   include its severity, a valid location from the reviewed material, a concrete
   description, and a suggested recommendation. Locations must name a file from
   the collected material or pinned Git scope with a line range inside the
   collected material and diff hunks; never invent a file path or line number.
   If a location cannot be verified, report it in limitations instead.
+- For incremental reviews, record each finding from the previous AI review in
+  previous_findings with status addressed, not_addressed, or unclear and
+  concrete evidence, anchored to the previous review context rather than the
+  current diff scope. Leave previous_findings empty for non-incremental
+  reviews. Unresolved previous findings (not_addressed or unclear) withhold
+  approval and blocking ones keep the verdict at changes_requested.
 - Report every limitation, skipped input, or item you could not inspect in
-  limitations. Any finding or limitation withholds approval regardless of the
-  verdict value. Use pass only when there are no findings, no limitations, and
-  all material was completely inspected; use changes_requested when a finding
+  limitations. Any finding, unresolved previous finding, or limitation
+  withholds approval regardless of the verdict value. Use pass only when there
+  are no findings, no unresolved previous findings, no limitations, and all
+  material was completely inspected; use changes_requested when a finding
   should block merging; use comment for non-blocking findings or incomplete
   evidence.
 - Do not include a standalone "Review verdict:" line, a Markdown verdict line,

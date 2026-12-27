@@ -607,3 +607,23 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteGitHubOutputValuesEncodesDoubleAngleAndDelimiters(t *testing.T) {
+	var buf bytes.Buffer
+	prompt := "single line with C++ cout << value and MINAO_EOF"
+	args := "--model opus --arg value<<suffix"
+	n, err := writeGitHubOutputValues(&buf, prompt, args)
+	if err != nil || n != len(buf.Bytes()) {
+		t.Fatalf("writeGitHubOutputValues = %d, %v", n, err)
+	}
+	text := buf.String()
+	if strings.Contains(text, "claude_prompt="+prompt) || strings.Contains(text, "claude_args="+args) {
+		t.Fatalf("ambiguous single-line << output: %q", text)
+	}
+	if !strings.HasPrefix(text, "claude_prompt<<MINAO_EOF_X\n"+prompt+"\nMINAO_EOF_X\n") {
+		t.Fatalf("prompt heredoc malformed: %q", text)
+	}
+	if !strings.Contains(text, "claude_args<<MINAO_EOF\n"+args+"\nMINAO_EOF\n") {
+		t.Fatalf("args heredoc malformed: %q", text)
+	}
+}

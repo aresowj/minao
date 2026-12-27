@@ -91,9 +91,10 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 		review.NotifyObserver(observer, review.Progress{Stage: "opencode.error", Message: "provider failed ci-canary-deepseek-secret"})
 		capturedReq = request
 		return review.ExecutionResult{
-			Status:   review.StatusCompleted,
-			Verdict:  review.VerdictComment,
-			Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+			Status:         review.StatusCompleted,
+			ResponseFormat: review.ResponseFormatStructured,
+			Verdict:        review.VerdictComment,
+			Summary:        "Looks fine.",
 		}, nil
 	}
 	result, err := h.runner.Execute(context.Background(), h.runRequest())

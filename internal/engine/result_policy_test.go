@@ -278,3 +278,121 @@ func TestEngineRejectsLocationsOutsideMaterialScope(t *testing.T) {
 		}
 	}
 }
+
+func previousPolicyContext() review.ReviewContext {
+	material := policyContext()
+	material.Text = append(material.Text, review.LabeledText{
+		Label: "pr:previous-review",
+		Text: "Last reviewed commit: abcdef\n- **[HIGH]** `old/widget.go:10-12` — Widget closed twice.\n" +
+			"Review verdict: REQUEST_CHANGES\n",
+	})
+	return material
+}
+
+func TestStructuredPreviousFindingsPolicyAndLegacyProseGate(t *testing.T) {
+	previousBase := review.PreviousFinding{
+		Severity:    review.SeverityHigh,
+		Location:    review.Location{Path: "old/widget.go", StartLine: 10, EndLine: 12},
+		Description: "Widget closed twice.",
+		Status:      review.PreviousFindingNotAddressed,
+		Evidence:    "Still double closed.",
+	}
+	t.Run("unresolved high previous finding blocks and escalates", func(t *testing.T) {
+		result, err := runPolicyBackend(t, previousPolicyContext(), review.ExecutionResult{
+			Status:           review.StatusCompleted,
+			ResponseFormat:   review.ResponseFormatStructured,
+			Verdict:          review.VerdictPass,
+			Summary:          "Everything else is fine.",
+			PreviousFindings: []review.PreviousFinding{previousBase},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Verdict != review.VerdictChangesRequested || result.Approved() {
+			t.Fatalf("result = %+v", result)
+		}
+		if len(result.PreviousFindings) != 1 || result.PreviousFindings[0].Status != review.PreviousFindingNotAddressed {
+			t.Fatalf("previous findings = %+v", result.PreviousFindings)
+		}
+		if !containsText(result.Limitations, "previous findings remain unresolved") ||
+			!containsText(result.Limitations, "unresolved previous finding") {
+			t.Fatalf("limitations = %v", result.Limitations)
+		}
+		if !strings.Contains(result.Markdown, "## Previous Findings") ||
+			!strings.Contains(result.Markdown, "**Status:** Not addressed") {
+			t.Fatalf("Markdown missing previous findings: %q", result.Markdown)
+		}
+	})
+	t.Run("unresolved medium previous finding blocks approval without escalation", func(t *testing.T) {
+		previous := previousBase
+		previous.Severity = review.SeverityMedium
+		result, err := runPolicyBackend(t, previousPolicyContext(), review.ExecutionResult{
+			Status:           review.StatusCompleted,
+			ResponseFormat:   review.ResponseFormatStructured,
+			Verdict:          review.VerdictPass,
+			Summary:          "Unclear prior item.",
+			PreviousFindings: []review.PreviousFinding{previous},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Verdict != review.VerdictComment || result.Approved() {
+			t.Fatalf("result = %+v", result)
+		}
+		if !containsText(result.Limitations, "previous findings remain unresolved") {
+			t.Fatalf("limitations = %v", result.Limitations)
+		}
+	})
+	t.Run("addressed previous finding allows clean pass", func(t *testing.T) {
+		previous := previousBase
+		previous.Status = review.PreviousFindingAddressed
+		result, err := runPolicyBackend(t, previousPolicyContext(), review.ExecutionResult{
+			Status:           review.StatusCompleted,
+			ResponseFormat:   review.ResponseFormatStructured,
+			Verdict:          review.VerdictPass,
+			Summary:          "Prior issue fixed.",
+			PreviousFindings: []review.PreviousFinding{previous},
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Verdict != review.VerdictPass || !result.Approved() {
+			t.Fatalf("result = %+v", result)
+		}
+	})
+	t.Run("fail gate rejects legacy prose response of any verdict", func(t *testing.T) {
+		reg := mustDefaultRegistry(t)
+		profile := resolvedTestProfile(t, reg, provider.ReviewProfile{
+			Provider:         "deepseek",
+			Model:            "deepseek/deepseek-flash",
+			IncompleteReview: "fail",
+		})
+		result, err := runPolicyBackend(t, policyContext(), review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Verdict:  review.VerdictComment,
+			Markdown: "## Summary\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+		}, &profile)
+		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete {
+			t.Fatalf("err = %v class=%s", err, review.ErrorClassOf(err))
+		}
+		if result.Status != review.StatusFailed || result.Approved() {
+			t.Fatalf("result = %+v", result)
+		}
+	})
+	t.Run("legacy prose preserves summary and warning on default gate", func(t *testing.T) {
+		result, err := runPolicyBackend(t, policyContext(), review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Verdict:  review.VerdictComment,
+			Markdown: "## Summary\n\nLooks fine with caveats.\n\nReview verdict: COMMENT\n",
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Status != review.StatusCompleted || result.Approved() || !strings.Contains(result.Summary, "Looks fine with caveats.") {
+			t.Fatalf("result = %+v", result)
+		}
+		if !containsText(result.Limitations, "Legacy Markdown review response lacks a validated structured") {
+			t.Fatalf("limitations = %v", result.Limitations)
+		}
+	})
+}

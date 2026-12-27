@@ -70,8 +70,12 @@ entries are recorded in `ReviewContext.Limitations` (bounded to 64 entries).
 Because limitations prevent `ReviewResult.Approved()`, incomplete collection
 never becomes an unconditional approval. Structured model findings are also
 validated against the collected material: paths must match a collected file
-and line ranges must fit its collected lines (and, for Git targets, the pinned
-changed-file scope and diff hunks), otherwise the result fails as incomplete.
+and line ranges must fit its collected lines (and, for Git targets, exact
+membership in the pinned changed-file scope and collected old/new diff hunks,
+including Git C-quoted paths and deleted files), otherwise the result fails as
+incomplete. Structured previous findings from an incremental review are
+validated separately against the previous review context block rather than the
+current diff scope.
 
 ## Media validation
 

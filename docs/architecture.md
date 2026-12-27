@@ -90,6 +90,15 @@ object) with `version: 1` and these fields:
       "recommendation": "Suggested fix."
     }
   ],
+  "previous_findings": [
+    {
+      "severity": "high",
+      "location": {"path": "previous/context/path", "start_line": 10, "end_line": 12},
+      "description": "Prior finding description.",
+      "status": "addressed | not_addressed | unclear",
+      "evidence": "Current-head evidence for the status."
+    }
+  ],
   "limitations": ["Skipped input or unverified item."]
 }
 ```
@@ -103,13 +112,19 @@ machine output. `version` and additive Go/JSON fields keep older machine
 consumers compatible; canonical Markdown generation, legacy prose downgrade,
 and structured location/policy enforcement are documented behavioral changes.
 
-The engine then validates every finding location against collected material
-(for non-Git inputs: matching path and line count; for Git targets: the pinned
-changed-file scope and collected diff hunks), derives policy-gated verdicts,
-and regenerates a single canonical Markdown body whose final
-`Review verdict: ...` line always matches the JSON verdict. Legacy raw Markdown
-responses can map only to `comment` or `changes_requested`; a legacy
-`APPROVE` line becomes `comment` with a warning.
+The engine validates current finding locations against collected material (for
+non-Git inputs: matching path and line count; for Git targets: exact
+membership in the pinned `git:changed-files` scope and line ranges inside
+collected old/new diff hunks, handling Git C-quoted paths and deleted files).
+Structured `previous_findings` locations are validated separately against the
+previous review context (`pr:previous-review`) rather than the current diff,
+and unresolved previous findings withhold approval or escalate through the
+same trusted severity gate. The engine regenerates a single canonical Markdown
+body (including Previous Findings when present) whose final
+`Review verdict: ...` line always matches the JSON verdict. Every legacy raw
+Markdown response preserves its prose summary, adds an explicit non-structured
+warning limitation, and can map only to `comment` or `changes_requested`; a
+legacy `APPROVE` line becomes `comment` with a warning.
 
 ## Supported extension surface
 

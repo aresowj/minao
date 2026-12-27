@@ -328,11 +328,11 @@ Profile fields:
   `medium`, `high` (default), or `critical`. Model verdicts cannot downgrade a
   finding at or above this threshold; the engine records a limitation when it
   escalates the verdict. `none` disables severity escalation.
-- `incompleteReview`: trusted gate for results with limitations or
-  warnings. `comment` (default) downgrades a would-be approval to `comment`;
-  `fail` rejects the review as an `incomplete` error so incomplete or
-  partly-inspected work cannot be reported as a successful review. Neither
-  mode can approve incomplete evidence.
+- `incompleteReview`: trusted gate for results with limitations, warnings, or
+  legacy non-structured responses. `comment` (default) downgrades a would-be
+  approval to `comment`; `fail` rejects the review as an `incomplete` error so
+  incomplete, legacy, or partly-inspected work cannot be reported as a
+  successful review. Neither mode can approve incomplete evidence.
 - Profiles cannot declare executable hooks, command paths, endpoints,
   credentials, or permission/capability changes.
 

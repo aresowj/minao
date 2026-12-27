@@ -43,6 +43,9 @@ func NormalizeExecutionResult(result review.ExecutionResult, opts ParseOptions) 
 	if len(parsed.Findings) == 0 && len(result.Findings) > 0 {
 		parsed.Findings = append([]review.Finding(nil), result.Findings...)
 	}
+	if len(parsed.PreviousFindings) == 0 && len(result.PreviousFindings) > 0 {
+		parsed.PreviousFindings = append([]review.PreviousFinding(nil), result.PreviousFindings...)
+	}
 	parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
 	return normalizeStructuredResult(parsed)
 }
@@ -63,6 +66,11 @@ func normalizeStructuredResult(result review.ExecutionResult) (review.ExecutionR
 		}
 	}
 	out.Findings = SortFindings(out.Findings)
+	previous, err := normalizePreviousFindings(out.PreviousFindings)
+	if err != nil {
+		return review.ExecutionResult{}, err
+	}
+	out.PreviousFindings = previous
 	out.Summary = strings.TrimSpace(out.Summary)
 	limitations := make([]string, 0, len(out.Limitations))
 	seen := make(map[string]bool, len(out.Limitations))
@@ -87,7 +95,7 @@ func normalizeStructuredResult(result review.ExecutionResult) (review.ExecutionR
 		out.Limitations = appendUniqueString(out.Limitations, downgradeWarning)
 	}
 	out.ResponseFormat = review.ResponseFormatStructured
-	out.Markdown = CanonicalMarkdown(out.Verdict, out.Summary, out.Findings, out.Limitations)
+	out.Markdown = CanonicalReviewMarkdown(out.Verdict, out.Summary, out.Findings, out.PreviousFindings, out.Limitations)
 	return out, nil
 }
 
@@ -95,7 +103,7 @@ func hasMeaningfulContent(result review.ExecutionResult) bool {
 	if strings.TrimSpace(result.Summary) != "" || strings.TrimSpace(result.Markdown) != "" {
 		return true
 	}
-	if len(result.Findings) > 0 {
+	if len(result.Findings) > 0 || len(result.PreviousFindings) > 0 {
 		return true
 	}
 	for _, limitation := range result.Limitations {
@@ -109,6 +117,7 @@ func hasMeaningfulContent(result review.ExecutionResult) bool {
 func copyExecutionResult(result review.ExecutionResult) review.ExecutionResult {
 	out := result
 	out.Findings = append([]review.Finding(nil), result.Findings...)
+	out.PreviousFindings = append([]review.PreviousFinding(nil), result.PreviousFindings...)
 	out.Limitations = append([]string(nil), result.Limitations...)
 	return out
 }
