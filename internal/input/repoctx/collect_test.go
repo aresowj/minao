@@ -256,6 +256,57 @@ func TestCollectContextByteLimitIsBounded(t *testing.T) {
 	}
 }
 
+func TestCollectSnippetTruncationIsReportedInLimitationsAndCoverage(t *testing.T) {
+	tree := &fakeTree{
+		label: "index",
+		files: map[string]string{
+			"changed.go": "package x\nfunc Target() {}\n",
+			"caller.go": `package x
+func A() { Target() }
+// gap 1
+// gap 2
+// gap 3
+// gap 4
+func B() { Target() }
+// gap 5
+// gap 6
+// gap 7
+// gap 8
+func C() { Target() }
+// gap 9
+// gap 10
+// gap 11
+// gap 12
+func D() { Target() }
+`,
+		},
+	}
+	diff := "diff --git a/changed.go b/changed.go\n--- a/changed.go\n+++ b/changed.go\n@@ -1,1 +1,2 @@\n package x\n+func Target() {}\n"
+
+	// Anchor limit: more matching locations than MaxSnippetsPerFile.
+	result := collectResult(t, tree, []string{"changed.go"}, diff, Limits{MaxSnippetsPerFile: 1, MaxSnippetLines: 4})
+	joinedLimits := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joinedLimits, "matched location") || !strings.Contains(joinedLimits, "snippet limit") {
+		t.Fatalf("anchor truncation limitation missing: %+v", result.Limitations)
+	}
+	if _, coverage, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(coverage, "Snippet anchor limit truncated 1") {
+		t.Fatalf("coverage missing anchor truncation: %q", coverage)
+	}
+
+	// Line cap: four non-overlapping anchors with maxLines = MaxSnippetLines*2.
+	result = collectResult(t, tree, []string{"changed.go"}, diff, Limits{MaxSnippetsPerFile: 4, MaxSnippetLines: 2})
+	joinedLimits = strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joinedLimits, "excerpt output at the") || !strings.Contains(joinedLimits, "line limit") {
+		t.Fatalf("snippet line truncation limitation missing: %+v", result.Limitations)
+	}
+	if _, text, ok := blockByPrefix(result, "repo:caller:caller.go"); !ok || !strings.Contains(text, "more matches omitted") {
+		t.Fatalf("caller block missing line-cap marker: %q", text)
+	}
+	if _, coverage, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(coverage, "Snippet line limit truncated 1") {
+		t.Fatalf("coverage missing line truncation: %q", coverage)
+	}
+}
+
 func TestCollectValidatesInputsAndHonorsCancellation(t *testing.T) {
 	if _, err := Collect(context.Background(), Request{}); err == nil {
 		t.Fatal("expected error for nil tree")

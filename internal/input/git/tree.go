@@ -129,7 +129,11 @@ func NewWorktreeTree(ctx context.Context, repoDir string) (*WorktreeTree, error)
 	if err != nil {
 		return nil, err
 	}
-	return &WorktreeTree{root: r.dir, repo: r}, nil
+	root := r.dir
+	if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil && resolved != "" {
+		root = resolved
+	}
+	return &WorktreeTree{root: root, repo: r}, nil
 }
 
 // Label identifies the working-tree source in collected context.
@@ -151,8 +155,9 @@ func (t *WorktreeTree) List(ctx context.Context, limit int) ([]string, bool, err
 	return paths, truncated || cut, nil
 }
 
-// Read returns one regular file from the working tree. Symlinks are rejected
-// so context collection cannot follow links outside the repository root.
+// Read returns one regular file from the working tree. Every path component
+// is checked for symlinks and os.Root enforces containment, so a tracked file
+// under a replaced parent directory can never read outside the repository.
 func (t *WorktreeTree) Read(ctx context.Context, filePath string, maxBytes int64) ([]byte, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
@@ -161,35 +166,75 @@ func (t *WorktreeTree) Read(ctx context.Context, filePath string, maxBytes int64
 	if err != nil {
 		return nil, false, err
 	}
-	if filepath.IsAbs(filepath.FromSlash(cleaned)) || filepath.VolumeName(filepath.FromSlash(cleaned)) != "" {
+	relOS := filepath.FromSlash(cleaned)
+	if filepath.IsAbs(relOS) || filepath.VolumeName(relOS) != "" {
 		return nil, false, repoctx.ErrNotFound
 	}
-	full := filepath.Join(t.root, filepath.FromSlash(cleaned))
+	full := filepath.Join(t.root, relOS)
 	rel, err := filepath.Rel(t.root, full)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, false, repoctx.ErrNotFound
 	}
-	info, err := os.Lstat(full)
+	root, err := os.OpenRoot(t.root)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, repoctx.ErrNotFound
 		}
 		return nil, false, review.WrapError(review.ClassUnavailable, "git.WorktreeTree.Read", err)
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+	defer root.Close()
+	parts := strings.Split(cleaned, "/")
+	for i := range parts {
+		prefix := filepath.FromSlash(strings.Join(parts[:i+1], "/"))
+		info, lstatErr := root.Lstat(prefix)
+		if lstatErr != nil {
+			if errors.Is(lstatErr, os.ErrNotExist) {
+				return nil, false, repoctx.ErrNotFound
+			}
+			return nil, false, review.WrapError(review.ClassUnavailable, "git.WorktreeTree.Read", lstatErr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil, false, repoctx.ErrNotFound
+		}
+		if i < len(parts)-1 {
+			if !info.IsDir() {
+				return nil, false, repoctx.ErrNotFound
+			}
+		} else if !info.Mode().IsRegular() {
+			return nil, false, repoctx.ErrNotFound
+		}
+	}
+	resolved, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, repoctx.ErrNotFound
+		}
+		return nil, false, review.WrapError(review.ClassUnavailable, "git.WorktreeTree.Read", err)
+	}
+	resolvedRel, relErr := filepath.Rel(t.root, resolved)
+	if relErr != nil || resolvedRel == ".." || strings.HasPrefix(resolvedRel, ".."+string(filepath.Separator)) {
+		return nil, false, repoctx.ErrNotFound
+	}
+	f, err := root.Open(relOS)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
+			return nil, false, repoctx.ErrNotFound
+		}
+		// os.Root reports containment failures as path errors; fail closed so
+		// context never falls back to an outside file.
+		return nil, false, repoctx.ErrNotFound
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, review.WrapError(review.ClassUnavailable, "git.WorktreeTree.Read", err)
+	}
+	if !info.Mode().IsRegular() {
 		return nil, false, repoctx.ErrNotFound
 	}
 	if maxBytes > 0 && info.Size() > maxBytes {
 		return nil, true, nil
 	}
-	f, err := os.Open(full)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, repoctx.ErrNotFound
-		}
-		return nil, false, review.WrapError(review.ClassUnavailable, "git.WorktreeTree.Read", err)
-	}
-	defer f.Close()
 	var reader io.Reader = f
 	if maxBytes > 0 {
 		reader = io.LimitReader(f, maxBytes+1)

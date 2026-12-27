@@ -63,12 +63,14 @@ func categoryLabel(name string) string {
 }
 
 type collector struct {
-	req         Request
-	limits      Limits
-	tree        FileTree
-	limitations []string
-	limSeen     map[string]bool
-	defRegex    map[string]*regexp.Regexp
+	req                      Request
+	limits                   Limits
+	tree                     FileTree
+	limitations              []string
+	limSeen                  map[string]bool
+	defRegex                 map[string]*regexp.Regexp
+	snippetAnchorTruncations int
+	snippetLineTruncations   int
 }
 
 func (c *collector) addLimitation(message string) {
@@ -242,6 +244,12 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 		lines = append(lines, "Included related files: "+strings.Join(countParts, ", "))
 		if len(missing) > 0 {
 			lines = append(lines, "No related context found for: "+strings.Join(missing, ", "))
+		}
+		if c.snippetAnchorTruncations > 0 {
+			lines = append(lines, fmt.Sprintf("Snippet anchor limit truncated %d related file(s).", c.snippetAnchorTruncations))
+		}
+		if c.snippetLineTruncations > 0 {
+			lines = append(lines, fmt.Sprintf("Snippet line limit truncated %d related file(s).", c.snippetLineTruncations))
 		}
 		for cat, count := range omitted {
 			if count > 0 {
@@ -622,7 +630,18 @@ func (c *collector) renderFileBlock(ctx context.Context, treeLabel, category str
 		fmt.Fprintf(&b, "Matched: %s\n", truncateUTF8Bytes(strings.Join(symbols, ", "), 240))
 	}
 	b.WriteString("Excerpt:\n")
-	for _, line := range c.extractSnippets(ctx, fm) {
+	snippets := c.extractSnippets(ctx, fm)
+	if snippets.omittedAnchors > 0 {
+		c.snippetAnchorTruncations++
+		c.addLimitation(fmt.Sprintf("repository context for %s file %q omitted %d matched location(s) beyond the %d-snippet limit",
+			category, fm.path, snippets.omittedAnchors, c.limits.MaxSnippetsPerFile))
+	}
+	if snippets.truncatedLines {
+		c.snippetLineTruncations++
+		c.addLimitation(fmt.Sprintf("repository context for %s file %q truncated excerpt output at the %d-line limit",
+			category, fm.path, c.limits.MaxSnippetLines*2))
+	}
+	for _, line := range snippets.lines {
 		line = strings.ReplaceAll(line, "\r", "")
 		line = truncateUTF8Bytes(line, 300)
 		b.WriteString(line)
@@ -635,14 +654,20 @@ func (c *collector) renderFileBlock(ctx context.Context, treeLabel, category str
 	}
 }
 
-func (c *collector) extractSnippets(ctx context.Context, fm *fileMatch) []string {
+type snippetResult struct {
+	lines          []string
+	omittedAnchors int
+	truncatedLines bool
+}
+
+func (c *collector) extractSnippets(ctx context.Context, fm *fileMatch) snippetResult {
 	data, tooLarge, err := c.tree.Read(ctx, fm.path, c.limits.MaxFileBytes)
 	if err != nil || tooLarge || !validText(data) {
-		return []string{"(file content unavailable)"}
+		return snippetResult{lines: []string{"(file content unavailable)"}}
 	}
 	lines := splitSourceLines(data)
 	if len(lines) == 0 {
-		return nil
+		return snippetResult{}
 	}
 	anchors := append([]anchor(nil), fm.anchors...)
 	sort.Slice(anchors, func(i, j int) bool { return anchors[i].line < anchors[j].line })
@@ -663,7 +688,9 @@ func (c *collector) extractSnippets(ctx context.Context, fm *fileMatch) []string
 		}
 		deduped = append(deduped, a)
 	}
+	result := snippetResult{}
 	if len(deduped) > c.limits.MaxSnippetsPerFile {
+		result.omittedAnchors = len(deduped) - c.limits.MaxSnippetsPerFile
 		deduped = deduped[:c.limits.MaxSnippetsPerFile]
 	}
 	type lineRange struct{ start, end int } // 0-based inclusive
@@ -691,7 +718,7 @@ func (c *collector) extractSnippets(ctx context.Context, fm *fileMatch) []string
 		ranges = append(ranges, lineRange{start: start, end: end})
 	}
 	if len(ranges) == 0 {
-		return nil
+		return result
 	}
 	sort.Slice(ranges, func(i, j int) bool { return ranges[i].start < ranges[j].start })
 	var merged []lineRange
@@ -714,13 +741,16 @@ func (c *collector) extractSnippets(ctx context.Context, fm *fileMatch) []string
 		for i := r.start; i <= r.end; i++ {
 			if shown >= maxLines {
 				out = append(out, "[... more matches omitted ...]")
-				return out
+				result.lines = out
+				result.truncatedLines = true
+				return result
 			}
 			out = append(out, fmt.Sprintf("%d: %s", i+1, lines[i]))
 			shown++
 		}
 	}
-	return out
+	result.lines = out
+	return result
 }
 
 func firstDeclarationLine(lines []string) int {

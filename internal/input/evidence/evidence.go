@@ -182,9 +182,9 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 		if rawPath == "" || strings.ContainsRune(rawPath, 0) {
 			return Result{}, review.WrapError(review.ClassInvalidRequest, op, errors.New("evidence path must be non-empty without NUL"))
 		}
-		base := filepath.Base(rawPath)
-		if reason := repoctx.SensitivePath(base); reason != "" {
-			addLimitation("evidence %q was skipped because it is a %s", base, reason)
+		base, sensitiveReason := evidencePathSensitiveReason(rawPath)
+		if sensitiveReason != "" {
+			addLimitation("evidence %q was skipped because it is a %s", base, sensitiveReason)
 			continue
 		}
 		info, err := os.Lstat(rawPath)
@@ -212,8 +212,7 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 			addLimitation("evidence %q was skipped because it is empty, binary, or not valid UTF-8", base)
 			continue
 		}
-		remainingTotal := limits.MaxTotalBytes - totalBytes
-		if remainingTotal <= 0 {
+		if limits.MaxTotalBytes-totalBytes <= 0 {
 			addLimitation("evidence collection stopped at the %d-byte total limit", limits.MaxTotalBytes)
 			break
 		}
@@ -227,37 +226,67 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 				blocks = append(blocks, block)
 			}
 		} else {
-			blocks = append(blocks, summarizeTextEvidence(base, data, changed, limits))
+			block, lims := summarizeTextEvidence(base, data, changed, limits)
+			for _, lim := range lims {
+				addLimitation("%s", lim)
+			}
+			blocks = append(blocks, block)
 		}
+		stopped := false
 		for _, block := range blocks {
 			if err := ctx.Err(); err != nil {
 				return Result{}, review.WrapError(review.ErrorClassOf(err), op, err)
 			}
+			remainingTotal := limits.MaxTotalBytes - totalBytes
+			if remainingTotal <= 0 {
+				addLimitation("evidence collection stopped at the %d-byte total limit", limits.MaxTotalBytes)
+				stopped = true
+				break
+			}
 			textBudget := remainingTotal - int64(len(block.Label))
 			if textBudget <= 0 {
 				addLimitation("evidence collection stopped at the %d-byte total limit", limits.MaxTotalBytes)
+				stopped = true
 				break
 			}
 			if int64(len(block.Text)) > textBudget {
-				notice := "\n[... evidence truncated at the total byte limit ...]"
-				cut := int(textBudget) - len(notice)
-				if cut < 0 {
-					cut = 0
+				const notice = "\n[... evidence truncated at the total byte limit ...]"
+				if textBudget <= int64(len(notice)) {
+					addLimitation("evidence %q was omitted because only %d byte(s) remained before the %d-byte total limit", base, textBudget, limits.MaxTotalBytes)
+					stopped = true
+					break
 				}
+				cut := int(textBudget) - len(notice)
 				block.Text = truncateUTF8(block.Text, cut) + notice
 				addLimitation("evidence %q was truncated at the %d-byte total limit", base, limits.MaxTotalBytes)
 			}
 			result.Blocks = append(result.Blocks, block)
 			totalBytes += int64(len(block.Label) + len(block.Text))
 			if totalBytes >= limits.MaxTotalBytes {
+				stopped = true
 				break
 			}
 		}
-		if totalBytes >= limits.MaxTotalBytes {
+		if stopped {
 			break
 		}
 	}
 	return result, nil
+}
+
+func evidencePathSensitiveReason(rawPath string) (string, string) {
+	cleaned := filepath.Clean(rawPath)
+	base := filepath.Base(cleaned)
+	relative := cleaned
+	if volume := filepath.VolumeName(relative); volume != "" {
+		relative = strings.TrimPrefix(relative, volume)
+	}
+	relative = strings.TrimLeft(relative, `/\`)
+	relative = filepath.ToSlash(relative)
+	if relative == "" {
+		return base, "invalid path"
+	}
+	return base, repoctx.SensitivePath(relative)
 }
 
 func readBoundedFile(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
@@ -350,10 +379,15 @@ func parseSARIF(base string, data []byte, changed []string, limits Limits) (revi
 	relevantResults := 0
 	includedResults := 0
 	truncated := false
+	truncatedLines := 0
 	for _, run := range log.Runs {
 		tool := strings.TrimSpace(run.Tool.Driver.Name)
 		if tool != "" {
-			lines = append(lines, "Tool: "+sanitizeLine(tool, limits.MaxLineBytes))
+			formattedTool, wasTruncated := sanitizeLineBounded(tool, limits.MaxLineBytes)
+			if wasTruncated {
+				truncatedLines++
+			}
+			lines = append(lines, "Tool: "+formattedTool)
 		}
 		for _, result := range run.Results {
 			totalResults++
@@ -381,7 +415,10 @@ func parseSARIF(base string, data []byte, changed []string, limits Limits) (revi
 			if rule == "" {
 				rule = "result"
 			}
-			message := sanitizeLine(result.Message.Text, limits.MaxLineBytes)
+			message, messageTruncated := sanitizeLineBounded(result.Message.Text, limits.MaxLineBytes)
+			if messageTruncated {
+				truncatedLines++
+			}
 			location := uri
 			if line > 0 {
 				location = fmt.Sprintf("%s:%d", uri, line)
@@ -400,6 +437,9 @@ func parseSARIF(base string, data []byte, changed []string, limits Limits) (revi
 	if truncated {
 		lims = append(lims, fmt.Sprintf("SARIF evidence %q exceeded the %d-result limit; later results were omitted", base, limits.MaxResults))
 		lines = append(lines, "[... SARIF results truncated ...]")
+	}
+	if truncatedLines > 0 {
+		lims = append(lims, fmt.Sprintf("SARIF evidence %q had %d line(s) truncated at the %d-byte line limit", base, truncatedLines, limits.MaxLineBytes))
 	}
 	return review.LabeledText{
 		Label: "evidence:sarif:" + sanitizeLabelPart(base, 120),
@@ -436,7 +476,7 @@ func sarifMatchesChanged(uri string, changed []string) bool {
 	return false
 }
 
-func summarizeTextEvidence(base string, data []byte, changed []string, limits Limits) review.LabeledText {
+func summarizeTextEvidence(base string, data []byte, changed []string, limits Limits) (review.LabeledText, []string) {
 	kind := "file"
 	lower := strings.ToLower(base)
 	switch {
@@ -450,6 +490,7 @@ func summarizeTextEvidence(base string, data []byte, changed []string, limits Li
 	var selected []string
 	omitted := 0
 	relevantLines := 0
+	truncatedLines := 0
 	for i, raw := range rawLines {
 		line := strings.TrimSpace(raw)
 		if line == "" {
@@ -480,7 +521,11 @@ func summarizeTextEvidence(base string, data []byte, changed []string, limits Li
 			omitted++
 			continue
 		}
-		selected = append(selected, fmt.Sprintf("%d: %s", i+1, sanitizeLine(line, limits.MaxLineBytes)))
+		formatted, wasTruncated := sanitizeLineBounded(line, limits.MaxLineBytes)
+		if wasTruncated {
+			truncatedLines++
+		}
+		selected = append(selected, fmt.Sprintf("%d: %s", i+1, formatted))
 	}
 	var lines []string
 	lines = append(lines, "Bounded "+kind+" evidence (untrusted data): "+base)
@@ -495,8 +540,15 @@ func summarizeTextEvidence(base string, data []byte, changed []string, limits Li
 	if omitted > 0 {
 		lines = append(lines, fmt.Sprintf("[... %d more evidence line(s) omitted at the %d-line limit ...]", omitted, limits.MaxLines))
 	}
+	var lims []string
+	if omitted > 0 {
+		lims = append(lims, fmt.Sprintf("text evidence %q exceeded the %d-line limit; %d matching line(s) were omitted", base, limits.MaxLines, omitted))
+	}
+	if truncatedLines > 0 {
+		lims = append(lims, fmt.Sprintf("text evidence %q had %d line(s) truncated at the %d-byte line limit", base, truncatedLines, limits.MaxLineBytes))
+	}
 	labelKind := "evidence:" + kind + ":" + sanitizeLabelPart(base, 120)
-	return review.LabeledText{Label: labelKind, Text: strings.Join(lines, "\n")}
+	return review.LabeledText{Label: labelKind, Text: strings.Join(lines, "\n")}, lims
 }
 
 func sanitizeLine(value string, max int) string {
@@ -509,6 +561,14 @@ func sanitizeLine(value string, max int) string {
 		value = truncateUTF8(value, max)
 	}
 	return value
+}
+
+func sanitizeLineBounded(value string, max int) (string, bool) {
+	cleaned := sanitizeLine(value, 0)
+	if max > 0 && len(cleaned) > max {
+		return truncateUTF8(cleaned, max), true
+	}
+	return cleaned, false
 }
 
 func sanitizeLabelPart(value string, max int) string {

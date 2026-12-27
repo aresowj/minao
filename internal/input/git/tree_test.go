@@ -144,3 +144,49 @@ func TestWorktreeTreeIncludesDirtyAndUntrackedButNotIgnored(t *testing.T) {
 		t.Fatalf("symlink read error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestWorktreeTreeRejectsSymlinkedParentDirectoryEscape(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	repo.commit(map[string]string{"src/caller.go": "package src\nfunc Caller() {}\n"}, "base")
+	outsideDir := filepath.Join(t.TempDir(), "outside")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canary := "OUTSIDE_PARENT_SYMLINK_CANARY\n"
+	if err := os.WriteFile(filepath.Join(outsideDir, "caller.go"), []byte(canary), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Replace the tracked parent directory with a symlink pointing outside the
+	// repository. git ls-files still reports src/caller.go from the index.
+	if err := os.RemoveAll(filepath.Join(repo.dir, "src")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(repo.dir, "src")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	tree, err := NewWorktreeTree(ctx, repo.dir)
+	if err != nil {
+		t.Fatalf("NewWorktreeTree: %v", err)
+	}
+	paths, _, err := tree.List(ctx, 100)
+	if err != nil {
+		t.Fatalf("WorktreeTree.List: %v", err)
+	}
+	found := false
+	for _, p := range paths {
+		if p == "src/caller.go" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("tracked path under replaced directory not listed: %v", paths)
+	}
+	data, tooLarge, err := tree.Read(ctx, "src/caller.go", 1024)
+	if !errors.Is(err, repoctx.ErrNotFound) {
+		t.Fatalf("Read through symlinked parent = data:%q tooLarge:%v err:%v, want ErrNotFound", data, tooLarge, err)
+	}
+	if strings.Contains(string(data), "OUTSIDE_PARENT_SYMLINK_CANARY") {
+		t.Fatalf("Read leaked outside file through symlinked parent: %q", data)
+	}
+}

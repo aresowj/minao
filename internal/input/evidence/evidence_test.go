@@ -13,6 +13,9 @@ import (
 func writeEvidenceFile(t *testing.T, dir, name, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +158,11 @@ func TestCollectSkipsSecretAndBinaryEvidence(t *testing.T) {
 	dir := t.TempDir()
 	envPath := writeEvidenceFile(t, dir, ".env", "TOKEN=evidence-secret-canary\n")
 	binaryPath := writeEvidenceFile(t, dir, "report.bin", "abc\x00def")
+	gitConfigPath := writeEvidenceFile(t, filepath.Join(dir, ".git"), "config", "[remote \"origin\"]\nurl=https://user:git-secret-canary@example.test/repo.git\n")
+	sshPath := writeEvidenceFile(t, filepath.Join(dir, ".ssh"), "config", "Host *\nIdentityFile ~/.ssh/id_rsa\n")
+	secretsPath := writeEvidenceFile(t, filepath.Join(dir, "secrets"), "report.txt", "evidence-secret-canary\n")
 	result, err := Collect(context.Background(), Options{
-		Paths:        []string{envPath, binaryPath},
+		Paths:        []string{envPath, binaryPath, gitConfigPath, sshPath, secretsPath},
 		ChangedFiles: []string{"src/app.go"},
 	})
 	if err != nil {
@@ -168,6 +174,99 @@ func TestCollectSkipsSecretAndBinaryEvidence(t *testing.T) {
 	joined := strings.Join(result.Limitations, "\n")
 	if !strings.Contains(joined, "skipped") {
 		t.Fatalf("limitations = %s", joined)
+	}
+	for _, path := range []string{".git/config", ".ssh/config", "secrets/report.txt"} {
+		if !strings.Contains(joined, filepath.Base(path)) && !strings.Contains(joined, "secret") {
+			t.Fatalf("sensitive path %q was not reported: %s", path, joined)
+		}
+	}
+	if strings.Contains(joined, "git-secret-canary") || strings.Contains(joined, "evidence-secret-canary") {
+		t.Fatalf("sensitive content leaked into limitations: %s", joined)
+	}
+}
+
+func TestCollectTextEvidenceTruncationReportsLimitations(t *testing.T) {
+	dir := t.TempDir()
+	var many strings.Builder
+	for i := 0; i < 12; i++ {
+		many.WriteString("src/app.go: ERROR line ")
+		many.WriteString(strings.Repeat("x", 40))
+		many.WriteString("\n")
+	}
+	manyPath := writeEvidenceFile(t, dir, "lint-many.txt", many.String())
+	result, err := Collect(context.Background(), Options{
+		Paths:        []string{manyPath},
+		ChangedFiles: []string{"src/app.go"},
+		Limits:       Limits{MaxLines: 3, MaxTotalBytes: 1 << 20},
+	})
+	if err != nil {
+		t.Fatalf("Collect many lines: %v", err)
+	}
+	if len(result.Blocks) != 1 || !strings.Contains(result.Blocks[0].Text, "more evidence line(s) omitted") {
+		t.Fatalf("many-line block = %+v", result.Blocks)
+	}
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "3-line limit") || !strings.Contains(joined, "omitted") {
+		t.Fatalf("line limit not reported in limitations: %s", joined)
+	}
+
+	longLine := "src/app.go: ERROR " + strings.Repeat("y", 200) + "\n"
+	longPath := writeEvidenceFile(t, dir, "lint-long.txt", longLine)
+	result, err = Collect(context.Background(), Options{
+		Paths:        []string{longPath},
+		ChangedFiles: []string{"src/app.go"},
+		Limits:       Limits{MaxLineBytes: 32, MaxLines: 10, MaxTotalBytes: 1 << 20},
+	})
+	if err != nil {
+		t.Fatalf("Collect long line: %v", err)
+	}
+	if len(result.Blocks) != 1 || strings.Contains(result.Blocks[0].Text, strings.Repeat("y", 100)) {
+		t.Fatalf("long-line block not truncated: %+v", result.Blocks)
+	}
+	joined = strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "truncated at the 32-byte line limit") {
+		t.Fatalf("long-line truncation not reported: %s", joined)
+	}
+}
+
+func TestCollectEvidenceTotalByteBudgetBoundaryNeverExceedsLimit(t *testing.T) {
+	dir := t.TempDir()
+	firstPath := writeEvidenceFile(t, dir, "first.txt", "src/app.go: ERROR first\n")
+	secondPath := writeEvidenceFile(t, dir, "second.txt", "src/app.go: ERROR second\n")
+	baseline, err := Collect(context.Background(), Options{
+		Paths:        []string{firstPath, secondPath},
+		ChangedFiles: []string{"src/app.go"},
+		Limits:       Limits{MaxTotalBytes: 1 << 20},
+	})
+	if err != nil || len(baseline.Blocks) != 2 {
+		t.Fatalf("baseline = %+v err=%v", baseline, err)
+	}
+	firstCost := int64(len(baseline.Blocks[0].Label) + len(baseline.Blocks[0].Text))
+	secondLabelLen := int64(len(baseline.Blocks[1].Label))
+	// Leave ten text bytes for the second block: less than the truncation
+	// notice, so the block must be skipped rather than exceeding the budget.
+	limit := firstCost + secondLabelLen + 10
+	result, err := Collect(context.Background(), Options{
+		Paths:        []string{firstPath, secondPath},
+		ChangedFiles: []string{"src/app.go"},
+		Limits:       Limits{MaxTotalBytes: limit},
+	})
+	if err != nil {
+		t.Fatalf("Collect boundary: %v", err)
+	}
+	total := int64(0)
+	for _, block := range result.Blocks {
+		total += int64(len(block.Label) + len(block.Text))
+	}
+	if total > limit {
+		t.Fatalf("evidence total %d exceeded limit %d: %+v", total, limit, result.Blocks)
+	}
+	if len(result.Blocks) != 1 {
+		t.Fatalf("boundary blocks = %+v, want first block only", result.Blocks)
+	}
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "omitted") || !strings.Contains(joined, "total limit") {
+		t.Fatalf("boundary omission not reported: %s", joined)
 	}
 }
 
