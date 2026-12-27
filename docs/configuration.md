@@ -363,9 +363,11 @@ review agents. The default is strictly read-only:
   (`*`, `**`, `* *`, or whitespace plus `*`; use `"shell": "full"` instead).
 - `shell: "allowlist"` keeps the read-only shell deny and adds one allow rule
   per entry plus the bounded git read rules and dangerous git flag denies.
-  Claude allowlist mode keeps bounded git read commands (`git status`,
-  `git ls-files`, `git diff`, `git log`, `git show`) and `gh pr` inspection
-  allowed so incremental action reviews remain usable. For OpenCode,
+  Claude action allowlist mode allows `gh pr` inspection and only the exact
+  bounded `git diff <base>..<head>` / `git log <last>..<head>` commands named
+  by the trusted review prompt (plus safe `git status`/`git ls-files` reads),
+  rather than broad `git diff`/`git log`/`git show` patterns; dangerous git
+  flag denies are emitted as defense in depth. For OpenCode,
   `shell: "full"` allows shell broadly while keeping `.env` read denies,
   external-directory denial, and question/subagent denies; because unrestricted
   shell can still read files such as `.env`, those tool-level denies are

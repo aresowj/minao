@@ -472,12 +472,16 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
 		for _, want := range []string{
 			"Read", "Grep", "Glob", "Bash(git status:*)",
-			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
 			"Bash(gh pr view:*)", "Bash(gh pr diff:*)",
 			"Bash(go test:*)", "Bash(npm run lint)",
 		} {
 			if !containsToken(allowed, want) {
 				t.Errorf("allowlist allowed missing %q: %v", want, allowed)
+			}
+		}
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if containsToken(allowed, forbidden) {
+				t.Errorf("action allowlist must not grant broad %q: %v", forbidden, allowed)
 			}
 		}
 		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
@@ -487,11 +491,6 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 		} {
 			if !containsToken(denied, want) {
 				t.Errorf("allowlist denied missing %q: %v", want, denied)
-			}
-		}
-		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
-			if containsToken(denied, forbidden) {
-				t.Errorf("action allowlist must not deny %q: %v", forbidden, denied)
 			}
 		}
 		if !strings.HasSuffix(got.ClaudeArgs, "--permission-mode dontAsk") {
@@ -522,19 +521,19 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 		}
 		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
 		for _, want := range []string{
-			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+			"Bash(git diff cccc..bbbb)", "Bash(git log aaaa..bbbb)",
 			"Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(go test:*)",
 		} {
 			if !containsToken(allowed, want) {
 				t.Errorf("incremental allowlist allowed missing %q: %v", want, allowed)
 			}
 		}
-		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
 		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
-			if containsToken(denied, forbidden) {
-				t.Errorf("incremental allowlist must not deny %q: %v", forbidden, denied)
+			if containsToken(allowed, forbidden) {
+				t.Errorf("incremental allowlist must not grant broad %q: %v", forbidden, allowed)
 			}
 		}
+		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
 		for _, want := range []string{
 			"Bash(git *--no-index*)", "Bash(git *--output*)", "Bash(git *--ext-diff*)",
 		} {

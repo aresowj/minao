@@ -216,7 +216,7 @@ func buildClaudeArgsString(in PrepareInput) string {
 			parts = append(parts, quoteShell(rule))
 		}
 	case widenedReview:
-		allowed, disallowed := claudeActionReviewRules(shellMode, in.AllowedShellCommands)
+		allowed, disallowed := claudeActionReviewRules(in)
 		parts = append(parts, "--allowedTools")
 		for _, rule := range allowed {
 			parts = append(parts, quoteShell(rule))
@@ -248,9 +248,11 @@ func buildClaudeArgsString(in PrepareInput) string {
 
 // claudeActionReviewRules returns the explicit tool allow/deny lists for the
 // Claude action review path. Unlike the local native review helper, the action
-// prompt and /code-review command need bounded git read commands and gh pr
-// inspection, so allowlist mode allows those instead of denying them.
-func claudeActionReviewRules(shellMode string, allowedShellCommands []string) ([]string, []string) {
+// prompt and /code-review command need gh pr inspection and a few bounded
+// exact git read commands. Allowlist mode never grants broad git diff/log/show
+// rules: exact head/base ranges come from the validated review scope, and
+// dangerous git flags remain denied as defense in depth.
+func claudeActionReviewRules(in PrepareInput) ([]string, []string) {
 	allowed := []string{
 		"Read",
 		"Grep",
@@ -267,14 +269,19 @@ func claudeActionReviewRules(shellMode string, allowedShellCommands []string) ([
 		"Bash(gh pr list:*)",
 	}
 	disallowed := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
-	switch strings.TrimSpace(shellMode) {
+	switch strings.TrimSpace(in.ShellMode) {
 	case "allowlist":
-		allowed = append(allowed,
-			"Bash(git diff:*)",
-			"Bash(git log:*)",
-			"Bash(git show:*)",
-		)
-		for _, command := range allowedShellCommands {
+		// Allow only the exact bounded commands named by the trusted review
+		// prompt, never broad git diff/log/show patterns that could carry
+		// dangerous flags past textual checks.
+		if in.LastReviewedSHA != "" && in.ReviewHead != "" && in.LastReviewedSHA != in.ReviewHead {
+			allowed = append(allowed, "Bash(git log "+in.LastReviewedSHA+".."+in.ReviewHead+")")
+		}
+		if in.ReviewBase != "" && in.ReviewHead != "" && in.ReviewBase != in.ReviewHead &&
+			(in.LastReviewedSHA == "" || in.ReviewBase != in.LastReviewedSHA) {
+			allowed = append(allowed, "Bash(git diff "+in.ReviewBase+".."+in.ReviewHead+")")
+		}
+		for _, command := range in.AllowedShellCommands {
 			allowed = append(allowed, claudeShellRule(command))
 		}
 		disallowed = append(disallowed,
