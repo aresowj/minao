@@ -70,33 +70,39 @@ jobs:
           set -euo pipefail
           echo "dir=$(mktemp -d "${RUNNER_TEMP}/minao-trusted.XXXXXXXX")" >> "$GITHUB_OUTPUT"
 
+      - &setup_go
+        name: Set up Go
+        if: github.event_name != 'pull_request' || github.event.action != 'closed'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.0"
+          cache: false
+
       - &install
-        name: Install verified Minao bundle
+        name: Build Minao from main
         if: github.event_name != 'pull_request' || github.event.action != 'closed'
         shell: bash
         working-directory: ${{ steps.trusted.outputs.dir }}
         env:
           GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          RELEASE_VERSION: ${{ vars.MINAO_VERSION }}
-          SHA256_AMD64: ${{ vars.MINAO_SHA256_AMD64 }}
-          SHA256_ARM64: ${{ vars.MINAO_SHA256_ARM64 }}
+          MINAO_REPOSITORY: ${{ github.repository }}
+          MINAO_REF: main
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?Missing MINAO_RELEASE_TOKEN}"
-          [[ "$RELEASE_VERSION" =~ ^[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?([+][a-zA-Z0-9.-]+)?$ ]] || { echo "Invalid MINAO_VERSION" >&2; exit 1; }
-          case "$RUNNER_ARCH" in
-            X64) arch=amd64; expected="$SHA256_AMD64" ;;
-            ARM64) arch=arm64; expected="$SHA256_ARM64" ;;
-            *) echo "Unsupported Linux runner architecture" >&2; exit 1 ;;
-          esac
-          [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Missing or invalid SHA-256 pin" >&2; exit 1; }
-          archive="minao_${RELEASE_VERSION}_linux_${arch}.tar.gz"
-          gh release download "v${RELEASE_VERSION}" --repo aresowj/minao --pattern "$archive"
+          : "${GH_TOKEN:?Missing GH_TOKEN}"
+          src="$PWD/.minao-source"
+          rm -rf -- "$src"
+          gh repo clone "$MINAO_REPOSITORY" "$src" -- --depth 1 --branch "$MINAO_REF" --quiet
           unset GH_TOKEN
-          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
-          tar -xzf "$archive" --no-same-owner minao actions/claude/action.yml
+          mkdir -p actions/claude
+          cp "$src/actions/claude/action.yml" actions/claude/action.yml
+          (
+            cd "$src"
+            CGO_ENABLED=0 go build -trimpath -o "$PWD/../minao" ./cmd/minao
+          )
+          rm -rf -- "$src"
           version="$(./minao --version)"
-          [[ "$version" == "minao $RELEASE_VERSION" ]] || { echo "Release version mismatch" >&2; exit 1; }
+          [[ "$version" == "minao dev" ]] || { echo "Unexpected Minao version: $version" >&2; exit 1; }
 
       - name: Decide whether a review for this PR is already running
         id: decide
@@ -142,9 +148,10 @@ jobs:
       concurrency_group: ${{ steps.decide.outputs.concurrency_group }}
     steps:
       - *trusted
+      - *setup_go
       - *install
 
-      # The pinned CLI handles opened events, including the draft check.
+      # The main-branch CLI handles opened events, including the draft check.
       - &retarget
         name: Treat a base change as a newly opened PR
         if: github.event_name == 'pull_request' && github.event.action == 'edited'
@@ -244,6 +251,7 @@ jobs:
     if: always() && !cancelled() && needs.debounce.outputs.skip != 'true' && needs.gate.outputs.should_run == 'true'
     steps:
       - *trusted
+      - *setup_go
       - *install
 
       - *retarget
