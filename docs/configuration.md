@@ -335,15 +335,16 @@ from the separate policy root.
 
 ### Profile opt-in and compatibility
 
-Profiles are opt-in: defining `profiles` in a version 2 document has no effect
-until a layer selects one with top-level `profile` or the CLI uses
-`--profile <name>`. Without a selected profile, the legacy embedded defaults,
-top-level provider/model selection, and fallback behavior apply unchanged.
-Selecting an unknown profile fails validation before backend execution.
-Profile `focus`, `criteria`, and limits are read only from the selected
-resolved profile; unsafe or untrusted configuration cannot define profiles
-because untrusted project config is ignored entirely and CI reads only its
-separate policy root.
+Profiles are opt-in: defining `profiles` in a version 2 document is validated
+whenever the document is loaded (an invalid unselected profile fails
+configuration loading), but a profile has no effect on a run until a layer
+selects one with top-level `profile` or the CLI uses `--profile <name>`.
+Without a selected profile, the legacy embedded defaults, top-level
+provider/model selection, and fallback behavior apply unchanged. Selecting an
+unknown profile fails validation before backend execution. Profile `focus`,
+`criteria`, and limits are applied only from the selected resolved profile;
+unsafe or untrusted configuration cannot define profiles because untrusted
+project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
 semantics; version 2 adds profiles. Both versions are parsed strictly, reject

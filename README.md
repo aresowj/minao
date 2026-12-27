@@ -10,7 +10,8 @@ compiled-in Go adapters provide:
   catalog.
 - **Review targets:** local files, directories, stdin, local Git changes,
   staged changes, pinned base ranges, and GitHub pull requests. Material
-  reviews need no repository, Git/GitHub binaries, credentials, or publisher.
+  reviews need no repository, Git/GitHub binaries, forge credentials, or
+  publisher (model-provider credentials are still required).
 - **GitHub integration:** event intake and trigger policy, pinned PR target
   preparation, comments/status phases/reviewer requests, optional guarded
   fixes, multi-phase Actions state, and Claude Action hosting.
