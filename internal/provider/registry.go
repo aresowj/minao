@@ -48,17 +48,29 @@ var defaultSkillsJSON []byte
 
 // Registry is the provider routing data: providers, harnesses, fallback order,
 // labels, aliases, and the fixed policy fields.
+//
+// AllowCommentModelOverride, AllowedCommentAssociations, and ReviewLabels are
+// legacy GitHub trigger configuration compatibility fields. They are validated
+// here so configuration cannot weaken policy, but runtime GitHub code
+// (internal/integration/github/intake) owns their interpretation; provider
+// resolution and the review engine do not consume them.
 type Registry struct {
-	Schema                     string              `json:"$schema,omitempty"`
-	Version                    int                 `json:"version"`
-	DefaultProvider            string              `json:"defaultProvider"`
-	AllowCommentModelOverride  bool                `json:"allowCommentModelOverride"`
-	FallbackList               []FallbackEntry     `json:"fallbackList"`
-	AllowedCommentAssociations []string            `json:"allowedCommentAssociations,omitempty"`
-	ReviewLabels               map[string]string   `json:"reviewLabels,omitempty"`
-	Aliases                    map[string]string   `json:"aliases,omitempty"`
-	Providers                  map[string]Provider `json:"providers"`
-	Harnesses                  map[string]Harness  `json:"harnesses"`
+	Schema          string `json:"$schema,omitempty"`
+	Version         int    `json:"version"`
+	DefaultProvider string `json:"defaultProvider"`
+	// AllowCommentModelOverride is a legacy GitHub trigger configuration
+	// compatibility field; validated here, interpreted by GitHub runtime code.
+	AllowCommentModelOverride bool            `json:"allowCommentModelOverride"`
+	FallbackList              []FallbackEntry `json:"fallbackList"`
+	// AllowedCommentAssociations is a legacy GitHub trigger configuration
+	// compatibility field; validated here, interpreted by GitHub runtime code.
+	AllowedCommentAssociations []string `json:"allowedCommentAssociations,omitempty"`
+	// ReviewLabels is a legacy GitHub trigger configuration compatibility
+	// field; validated here, interpreted by GitHub runtime code.
+	ReviewLabels map[string]string   `json:"reviewLabels,omitempty"`
+	Aliases      map[string]string   `json:"aliases,omitempty"`
+	Providers    map[string]Provider `json:"providers"`
+	Harnesses    map[string]Harness  `json:"harnesses"`
 }
 
 // FallbackEntry is one ordered automatic candidate.

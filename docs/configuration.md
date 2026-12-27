@@ -179,6 +179,29 @@ The six original providers are preserved with the original fallback order:
 Opus. Model overrides in PR comments remain ignored
 (`allowCommentModelOverride: false`).
 
+### GitHub trigger policy
+
+GitHub runtime code (`internal/integration/github/intake`) interprets the
+trusted, resolved registry as an immutable `TriggerPolicy` built from the
+provider catalog, `defaultProvider`, aliases, `reviewLabels`, and
+`allowedCommentAssociations`. `allowCommentModelOverride`,
+`allowedCommentAssociations`, and `reviewLabels` are legacy GitHub trigger
+compatibility fields: they are validated with the registry so configuration
+cannot weaken policy, but provider resolution and the review engine do not
+consume them.
+
+- Authorized `/review` comments (allowed author association, non-bot, on a PR)
+  and operator `workflow_dispatch` inputs may explicitly name any configured
+  provider, including opt-in `http` or `codex` providers and aliases; names are
+  canonicalized and unknown names fail before status comments or model calls.
+- Automatic PR triggers never pin a provider, manual-only providers never
+  become the default or enter automatic routing, and comment model/effort
+  overrides remain ignored.
+- Label triggers keep the gate's default eligibility (`ai-review` generic and
+  mapped `ai-review:<provider>` labels); arbitrary custom label triggers are
+  not added. Trigger policy is loaded only from trusted configuration, never
+  from the reviewed checkout.
+
 ### Built-in harnesses and opt-in profiles
 
 - `claude` (Claude Code CLI, opens with `@anthropic-ai/claude-code@2.1.330`)
