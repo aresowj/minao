@@ -119,6 +119,12 @@ func TestTargetCatalogDispatchesByIntegrationAndKind(t *testing.T) {
 	if _, err := catalog.Lookup(change); err != nil {
 		t.Fatalf("Lookup(github): %v", err)
 	}
+	if got, err := catalog.LookupKey("github", TargetKindChange); err != nil || got != githubPreparer {
+		t.Fatalf("LookupKey(github): %v, %v", got, err)
+	}
+	if _, err := catalog.LookupKey("gitlab", TargetKindChange); !errors.Is(err, review.ErrUnsupported) {
+		t.Fatalf("LookupKey(unknown) error = %v, want unsupported", err)
+	}
 	if _, err := catalog.Prepare(ctx, change, opts); err != nil {
 		t.Fatalf("Prepare(github): %v", err)
 	}

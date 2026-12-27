@@ -177,11 +177,11 @@ func runReview(ctx context.Context, app *App, args []string) int {
 }
 
 func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {
-	target, err := a.targetSpecForReview(ctx, cfg, reg, opts, bs)
+	catalog, err := a.targetCatalog(cfg, reg, bs)
 	if err != nil {
 		return nil, err
 	}
-	catalog, err := a.targetCatalog(cfg, reg, bs)
+	target, err := a.targetSpecForReview(ctx, catalog, opts)
 	if err != nil {
 		return nil, err
 	}

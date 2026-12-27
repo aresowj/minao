@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,14 +27,35 @@ type lazyTargetPreparer struct {
 	err   error
 }
 
-func (p *lazyTargetPreparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.PrepareOptions) (*app.PreparedTarget, error) {
+func (p *lazyTargetPreparer) resolve() (app.TargetPreparer, error) {
 	p.once.Do(func() {
 		p.inner, p.err = p.build()
 	})
 	if p.err != nil {
 		return nil, p.err
 	}
-	return p.inner.Prepare(ctx, target, opts)
+	return p.inner, nil
+}
+
+func (p *lazyTargetPreparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.PrepareOptions) (*app.PreparedTarget, error) {
+	inner, err := p.resolve()
+	if err != nil {
+		return nil, err
+	}
+	return inner.Prepare(ctx, target, opts)
+}
+
+func (p *lazyTargetPreparer) ResolveProject(ctx context.Context, explicit string) (string, error) {
+	inner, err := p.resolve()
+	if err != nil {
+		return "", err
+	}
+	resolver, ok := inner.(app.TargetProjectResolver)
+	if !ok {
+		return "", review.WrapError(review.ClassUnsupported, "cli.target",
+			errors.New("selected target preparer cannot resolve a default project"))
+	}
+	return resolver.ResolveProject(ctx, explicit)
 }
 
 // targetCatalog registers the compiled-in local and GitHub target preparers.
@@ -96,16 +118,21 @@ func (a *App) githubTargetPreparer(cfg provider.Config, reg *provider.Registry, 
 // contract dispatched through the target catalog. --pr is the compatibility
 // spelling for a GitHub change target; --change carries an opaque adapter-owned
 // change locator.
-func (a *App) targetSpecForReview(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (app.TargetSpec, error) {
+func (a *App) targetSpecForReview(ctx context.Context, catalog *app.TargetCatalog, opts ReviewOptions) (app.TargetSpec, error) {
 	switch {
 	case opts.PRSet:
 		repository := strings.TrimSpace(opts.Repo)
 		if repository == "" {
-			preparer, err := a.githubTargetPreparer(cfg, reg, bs)
+			preparer, err := catalog.LookupKey(githubtarget.IntegrationID, app.TargetKindChange)
 			if err != nil {
 				return app.TargetSpec{}, err
 			}
-			repository, err = preparer.ResolveRepository(ctx, "")
+			resolver, ok := preparer.(app.TargetProjectResolver)
+			if !ok {
+				return app.TargetSpec{}, review.WrapError(review.ClassInvalidRequest, "cli.target",
+					errors.New("--pr requires --repo for the selected GitHub target preparer"))
+			}
+			repository, err = resolver.ResolveProject(ctx, "")
 			if err != nil {
 				return app.TargetSpec{}, err
 			}

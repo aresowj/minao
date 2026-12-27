@@ -502,3 +502,117 @@ func TestReviewChangeSpellingDrivesBuiltInGitHubAdapter(t *testing.T) {
 		t.Fatalf("sanity repository validation: %v", err)
 	}
 }
+func TestReviewPRExplicitRepositoryDispatchesThroughCatalog(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	var mu sync.Mutex
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/example/explicit/pulls/42" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Explicit repository", "user": map[string]any{"login": "octocat"},
+				"head":              map[string]any{"sha": repo.headOID, "ref": "feat/pr", "repo": map[string]any{"full_name": "example/explicit"}},
+				"base":              map[string]any{"sha": repo.baseOID, "ref": "main", "repo": map[string]any{"full_name": "example/explicit"}},
+				"isCrossRepository": false,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	}))
+	defer server.Close()
+
+	opts := isolatedOptions(t,
+		"MINAO_GITHUB_API_URL="+server.URL,
+		"GITHUB_REPOSITORY=host/should-not-use",
+		"GITHUB_TOKEN=host-secret-should-not-use",
+	)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--repo", "example/explicit",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --pr --repo = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("explicit repository result = %+v", result)
+	}
+	if backend.callCount() != 1 {
+		t.Fatalf("backend calls = %d, want 1", backend.callCount())
+	}
+	req := backend.captured()[0]
+	if req.Context.Git == nil || req.Context.Git.HeadSHA != repo.headOID || req.Context.Git.BaseSHA != repo.baseOID {
+		t.Fatalf("explicit repository Git scope = %+v", req.Context.Git)
+	}
+	mu.Lock()
+	gotPaths := append([]string(nil), paths...)
+	mu.Unlock()
+	if len(gotPaths) != 1 || gotPaths[0] != "GET /repos/example/explicit/pulls/42" {
+		t.Fatalf("explicit repository requests = %v, want only explicit repository PR", gotPaths)
+	}
+
+	// Explicit --repo still uses adapter-owned owner/name validation before any
+	// transport request.
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--repo", "not-an-owner-name",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitInvalid || stdout != "" || stderr == "" {
+		t.Fatalf("review --pr invalid --repo = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != len(gotPaths) {
+		t.Fatalf("invalid explicit repository made transport requests: %v", paths)
+	}
+	if backend.callCount() != 1 {
+		t.Fatalf("invalid explicit repository executed backend: calls=%d", backend.callCount())
+	}
+}
+
+func TestReviewPRResolutionUsesInjectedTargetCatalog(t *testing.T) {
+	preparer := &fixtureForgePreparer{publisher: &fixtureForgePublisher{}}
+	catalog, err := app.NewTargetCatalog(app.TargetDefinition{
+		IntegrationID: fixtureForgeIntegration,
+		Kind:          app.TargetKindChange,
+		Preparer:      preparer,
+	})
+	if err != nil {
+		t.Fatalf("NewTargetCatalog: %v", err)
+	}
+
+	opts := isolatedOptions(t,
+		"MINAO_GITHUB_API_URL=://invalid-host",
+		"GITHUB_REPOSITORY=not a valid repository",
+		"GITHUB_TOKEN=host-secret-should-not-use",
+	)
+	opts.TargetCatalog = catalog
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	for _, args := range [][]string{
+		{"review", "--pr", "42", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json"},
+		{"review", "--pr", "42", "--repo", "example/review", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json"},
+	} {
+		code, stdout, stderr := runCLIWithOptions(t, opts, args...)
+		if code != ExitUnavailable || stdout != "" || !strings.Contains(stderr, "unknown target integration") {
+			t.Fatalf("injected catalog %v = %d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+		if strings.Contains(stderr, "invalid-host") || strings.Contains(stderr, "not a valid repository") || strings.Contains(stderr, "host-secret") {
+			t.Fatalf("injected catalog %v read host GitHub configuration: %q", args, stderr)
+		}
+	}
+	if calls, _, _ := preparer.snapshot(); calls != 0 {
+		t.Fatalf("replacement catalog received unrelated --pr call: calls=%d", calls)
+	}
+	if backend.callCount() != 0 {
+		t.Fatalf("replacement catalog executed backend: calls=%d", backend.callCount())
+	}
+}

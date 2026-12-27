@@ -211,7 +211,9 @@ Public helpers: `cli.NewRegistry()`, `cli.RegisterCommands(*Registry)`,
 HTTP/TempParent injection), and the `cli.Exit*` constants. An injected
 `TargetCatalog` (`app.NewTargetCatalog`) replaces the default explicit catalog
 of local material/Git and GitHub change preparers for tests and compiled-in
-integrations; it is not a dynamic plugin loader.
+integrations; it is not a dynamic plugin loader. A change preparer that can
+resolve a default project for omitted `--repo` (such as the `--pr`
+compatibility spelling) may also implement `app.TargetProjectResolver`.
 
 ## Verification
 

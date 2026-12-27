@@ -12,6 +12,12 @@ import (
 	rt "github.com/aresowj/minao/internal/runtime"
 )
 
+// ResolveProject implements app.TargetProjectResolver for GitHub change
+// targets.
+func (p *Preparer) ResolveProject(ctx context.Context, explicit string) (string, error) {
+	return p.ResolveRepository(ctx, explicit)
+}
+
 // ResolveRepository resolves the repository for a GitHub change target from an
 // explicit owner/name, GITHUB_REPOSITORY, or a github.com origin remote.
 func (p *Preparer) ResolveRepository(ctx context.Context, explicit string) (string, error) {

@@ -887,47 +887,6 @@ func nonEmptyOr(value, fallback string) string {
 	return value
 }
 
-func reviewUsage() string {
-	return `Usage:
-  minao review <file|dir|-> [inputs...] [flags]
-  minao review --changes [flags]
-  minao review --staged [flags]
-  minao review --base <rev> [flags]
-  minao review --pr <number> [flags]
-
-Review files, directories, stdin, local Git changes, or a GitHub pull request.
-Flags may appear before or after positional inputs. Defaults to read-only,
-nonpublishing, one selected backend.
-
-Input flags:
-  --changes            Review staged, unstaged, and untracked local changes.
-  --staged             Review only the staged index.
-  --base <rev>         Review changes from the merge-base with <rev> to HEAD.
-  --pr <number>        Review a trusted same-repository GitHub PR head.
-  --attach <path>      Attach an image (PNG/JPEG/WebP); repeatable.
-  -                    Read review material from stdin (positional).
-
-Review flags:
-  --instructions <text>  Trusted subject-specific review intent.
-  --focus <text>         Trusted emphasis for the review.
-  --profile <name>       Trusted named review profile from configuration.
-  --provider <name>      Explicit provider selection (no fallback).
-  --backend <id>         Require a specific backend adapter.
-  --model <id>           Explicit model selection (no fallback).
-  --effort <value>       Model effort override.
-  --format json|markdown Output format (default markdown).
-  --dry-run              Print a safe preview; no model call, auth, or setup.
-  --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
-  --publish              Explicitly publish the PR review and status comment.
-  --reviewer <@user|@org/team> Explicit human reviewer; repeatable; requires --publish.
-  --fix                  Request guarded auto-fix on a validated PR target.
-  --help, -h             Show this help.
-
-Exit codes: 0 clean/nonblocking or skip, 1 blocking verdict, 2 invalid,
-3 execution/integration failure, 4 unavailable capability.
-`
-}
-
 func doctorUsage() string {
 	return `Usage:
   minao doctor [--discovery-only] [flags]

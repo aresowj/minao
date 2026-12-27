@@ -58,14 +58,22 @@ func NewTargetCatalog(definitions ...TargetDefinition) (*TargetCatalog, error) {
 
 // Lookup returns the preparer registered for target's integration and kind.
 func (c *TargetCatalog) Lookup(target TargetSpec) (TargetPreparer, error) {
+	if err := target.Validate(); err != nil {
+		return nil, err
+	}
+	return c.LookupKey(target.IntegrationID(), target.Kind)
+}
+
+// LookupKey returns the preparer registered for an integration ID and target
+// kind without validating a complete target spec. It lets callers resolve
+// adapter-owned locator fields that a compatibility flag may omit before
+// constructing a validated TargetSpec.
+func (c *TargetCatalog) LookupKey(integrationID string, kind TargetKind) (TargetPreparer, error) {
 	if c == nil {
 		return nil, review.WrapError(review.ClassUnsupported, "target.catalog",
 			errors.New("target catalog is nil"))
 	}
-	if err := target.Validate(); err != nil {
-		return nil, err
-	}
-	key := TargetKey{IntegrationID: target.IntegrationID(), Kind: target.Kind}
+	key := TargetKey{IntegrationID: integrationID, Kind: kind}
 	preparer, ok := c.preparers[key]
 	if !ok {
 		return nil, review.WrapError(review.ClassUnsupported, "target.catalog",

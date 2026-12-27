@@ -291,6 +291,15 @@ type TargetPreparer interface {
 	Prepare(ctx context.Context, target TargetSpec, opts PrepareOptions) (*PreparedTarget, error)
 }
 
+// TargetProjectResolver is an optional interface for change target preparers
+// that can resolve a default adapter-owned project locator from trusted host
+// configuration when the caller omits an explicit project (for example the
+// CLI --pr compatibility spelling). Implementations must validate locator
+// syntax and must not derive trust from target content.
+type TargetProjectResolver interface {
+	ResolveProject(ctx context.Context, explicit string) (string, error)
+}
+
 // PreparedTarget is the owned result of target preparation. Close is
 // idempotent and releases optional owned workspace resources.
 type PreparedTarget struct {
