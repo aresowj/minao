@@ -1114,7 +1114,7 @@ func TestFinalizeActionExecutionFileBridge(t *testing.T) {
 	}
 	approve := writeFile(t, `[
 		{"type":"user","message":"tool result: 401 unauthorized rate limit"},
-		{"type":"result","subtype":"success","is_error":false,"result":"## Review\nClean.\nReview verdict: APPROVE"}
+		{"type":"result","subtype":"success","is_error":false,"result":"## Review\n\n~~~minao-review\n{\"version\":1,\"verdict\":\"pass\",\"summary\":\"Clean.\",\"findings\":[],\"limitations\":[]}\n~~~\n"}
 	]`)
 	result, err := adapter.Finalize(context.Background(), FinalizeInput{Request: baseRequest(), ExecutionFile: approve})
 	if err != nil {
@@ -1122,6 +1122,14 @@ func TestFinalizeActionExecutionFileBridge(t *testing.T) {
 	}
 	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictPass || len(result.Limitations) != 0 {
 		t.Fatalf("approve result = %+v", result)
+	}
+	legacyApprove := writeFile(t, `{"type":"result","subtype":"success","is_error":false,"result":"## Review\nClean.\nReview verdict: APPROVE"}`)
+	legacy, err := adapter.Finalize(context.Background(), FinalizeInput{Request: baseRequest(), ExecutionFile: legacyApprove})
+	if err != nil {
+		t.Fatalf("Finalize legacy approve: %v", err)
+	}
+	if legacy.Status != review.StatusCompleted || legacy.Verdict != review.VerdictComment || len(legacy.Limitations) == 0 {
+		t.Fatalf("legacy prose must not approve: %+v", legacy)
 	}
 
 	req := baseRequest()

@@ -155,12 +155,22 @@ func readGitHubOutputs(t *testing.T, path string) map[string]string {
 		t.Fatalf("read GITHUB_OUTPUT: %v", err)
 	}
 	out := make(map[string]string)
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		if line == "" {
 			continue
 		}
-		key, value, ok := strings.Cut(line, "=")
-		if ok {
+		if key, rest, ok := strings.Cut(line, "<<"); ok {
+			delimiter := strings.TrimSpace(rest)
+			var body []string
+			for i++; i < len(lines) && lines[i] != delimiter; i++ {
+				body = append(body, lines[i])
+			}
+			out[key] = strings.Join(body, "\n")
+			continue
+		}
+		if key, value, ok := strings.Cut(line, "="); ok {
 			out[key] = value
 		}
 	}
@@ -469,7 +479,7 @@ func TestCICLIResumeOAuthActionPublishesApproval(t *testing.T) {
 	}
 
 	executionFile := filepath.Join(t.TempDir(), "execution.json")
-	writeCLIFile(t, executionFile, `{"type":"result","subtype":"success","is_error":false,"result":"## Review\n\nLooks fine.\n\nReview verdict: APPROVE\n"}`)
+	writeCLIFile(t, executionFile, `{"type":"result","subtype":"success","is_error":false,"result":"## Review\n\n~~~minao-review\n{\"version\":1,\"verdict\":\"pass\",\"summary\":\"Looks fine.\",\"findings\":[],\"limitations\":[]}\n~~~\n"}`)
 	code, stdout, stderr = runCLIWithRegistry(t, opts, reg,
 		"ci", "resume",
 		"--state-dir", stateDir,

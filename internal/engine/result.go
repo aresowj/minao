@@ -11,57 +11,103 @@ import (
 
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 	rt "github.com/aresowj/minao/internal/runtime"
 )
 
-func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionResult, error) {
+type resultPolicy struct {
+	blockingSeverity review.Severity
+	incompleteReview string
+}
+
+func resultPolicyFor(profile *effectiveProfile) resultPolicy {
+	policy := resultPolicy{
+		blockingSeverity: review.SeverityHigh,
+		incompleteReview: provider.IncompleteReviewComment,
+	}
+	if profile == nil {
+		return policy
+	}
+	switch value := strings.ToLower(strings.TrimSpace(profile.profile.BlockingSeverity)); value {
+	case provider.BlockingSeverityNone:
+		policy.blockingSeverity = ""
+	case "":
+		policy.blockingSeverity = review.SeverityHigh
+	case string(review.SeverityCritical), string(review.SeverityHigh), string(review.SeverityMedium), string(review.SeverityLow):
+		policy.blockingSeverity = review.Severity(value)
+	}
+	if value := strings.ToLower(strings.TrimSpace(profile.profile.IncompleteReview)); value == provider.IncompleteReviewFail {
+		policy.incompleteReview = provider.IncompleteReviewFail
+	}
+	return policy
+}
+
+func (e *Engine) parseResponse(result review.ExecutionResult, material review.ReviewContext) (review.ExecutionResult, error) {
 	parseOpts := output.ParseOptions{Diagnostics: e.opts.Diagnostics}
+	var parsed review.ExecutionResult
+	var err error
 	if result.ResponseFormat != review.ResponseFormatMarkdown {
-		return output.NormalizeExecutionResult(result, parseOpts)
+		parsed, err = output.NormalizeExecutionResult(result, parseOpts)
+	} else {
+		if strings.TrimSpace(result.Markdown) == "" {
+			return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "engine.parse",
+				errors.New("completed review response is empty"))
+		}
+		parsed, err = e.parser.Parse(result.Markdown, parseOpts)
+		if err == nil {
+			if parsed.Status == "" {
+				parsed.Status = review.StatusCompleted
+			}
+			if parsed.Status != review.StatusCompleted {
+				return parsed, review.WrapError(review.ClassIncomplete, "engine.parse", errors.New("parser returned an incomplete result"))
+			}
+			if parsed.Summary == "" {
+				parsed.Summary = result.Summary
+			}
+			if len(parsed.Findings) == 0 && len(result.Findings) > 0 {
+				parsed.Findings = append([]review.Finding(nil), result.Findings...)
+			}
+			parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
+			if !parsed.Verdict.Valid() {
+				parsed.Verdict = review.VerdictComment
+			}
+			parsed.ResponseFormat = review.ResponseFormatStructured
+			parsed, err = output.NormalizeExecutionResult(parsed, parseOpts)
+		}
 	}
-	if strings.TrimSpace(result.Markdown) == "" {
-		return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "engine.parse",
-			errors.New("completed review response is empty"))
-	}
-	parsed, err := e.parser.Parse(result.Markdown, parseOpts)
 	if err != nil {
 		if review.ErrorClassOf(err) == review.ClassInternal {
 			return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "engine.parse", err)
 		}
 		return review.ExecutionResult{}, err
 	}
-	if parsed.Status == "" {
-		parsed.Status = review.StatusCompleted
+	if err := output.ValidateLocations(parsed, material); err != nil {
+		return review.ExecutionResult{}, err
 	}
-	if parsed.Status != review.StatusCompleted {
-		return parsed, review.WrapError(review.ClassIncomplete, "engine.parse", errors.New("parser returned an incomplete result"))
-	}
-	if parsed.Summary == "" {
-		parsed.Summary = result.Summary
-	}
-	if len(parsed.Findings) == 0 && len(result.Findings) > 0 {
-		parsed.Findings = append([]review.Finding(nil), result.Findings...)
-	}
-	parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
-	parsed.Markdown = result.Markdown
-	if !parsed.Verdict.Valid() {
-		parsed.Verdict = review.VerdictComment
-	}
-	parsed.ResponseFormat = review.ResponseFormatStructured
-	return output.NormalizeExecutionResult(parsed, parseOpts)
+	return parsed, nil
 }
 
-func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext) (review.ReviewResult, error) {
+func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, profile *effectiveProfile) (review.ReviewResult, error) {
 	limitations := mergeUniqueStrings(parsed.Limitations, material.Limitations)
-	findings := append([]review.Finding(nil), parsed.Findings...)
+	findings := output.SortFindings(parsed.Findings)
 	verdict := parsed.Verdict
-	if verdict == "" {
+	if !verdict.Valid() {
 		verdict = review.VerdictComment
+	}
+	policy := resultPolicyFor(profile)
+	if incomplete := incompleteLimitationCount(limitations); policy.incompleteReview == provider.IncompleteReviewFail && incomplete > 0 {
+		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate",
+			fmt.Errorf("incomplete review rejected by trusted policy: %d limitation(s) reported", incomplete))
 	}
 	if verdict == review.VerdictPass && (len(findings) > 0 || len(limitations) > 0) {
 		verdict = review.VerdictComment
 		limitations = appendUniqueString(limitations, "approval withheld because findings or limitations were reported")
+	}
+	if policy.blockingSeverity != "" && hasBlockingFinding(findings, policy.blockingSeverity) && verdict != review.VerdictChangesRequested {
+		verdict = review.VerdictChangesRequested
+		limitations = appendUniqueString(limitations,
+			fmt.Sprintf("trusted severity gate escalated verdict to changes_requested because a finding at or above %s severity was reported", policy.blockingSeverity))
 	}
 	final := review.ReviewResult{
 		Status:      review.StatusCompleted,
@@ -70,12 +116,37 @@ func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review
 		Findings:    findings,
 		Limitations: limitations,
 		Attempts:    append([]review.Attempt(nil), attempts...),
-		Markdown:    parsed.Markdown,
 	}.Normalize()
+	final.Markdown = output.CanonicalMarkdown(final.Verdict, final.Summary, final.Findings, final.Limitations)
 	if err := final.Validate(); err != nil {
 		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate", err)
 	}
 	return final, nil
+}
+
+func incompleteLimitationCount(limitations []string) int {
+	count := 0
+	for _, limitation := range limitations {
+		trimmed := strings.TrimSpace(limitation)
+		if trimmed == "" || trimmed == output.DowngradeWarning {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+func hasBlockingFinding(findings []review.Finding, threshold review.Severity) bool {
+	minimum := output.SeverityRank(threshold)
+	if minimum == 0 {
+		return false
+	}
+	for _, finding := range findings {
+		if output.SeverityRank(finding.Severity) >= minimum {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) failoverEligible(result review.ExecutionResult, err error) bool {

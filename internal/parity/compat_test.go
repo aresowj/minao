@@ -293,6 +293,20 @@ func TestReviewEventCompatibilityFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseResponse: %v", err)
 			}
+			if vp.Verdict == review.VerdictPass {
+				// Legacy Markdown prose retains ParseVerdict compatibility but
+				// ParseResponse requires a validated structured result to approve.
+				if ex.Warning {
+					t.Fatal("unexpected warning fixture for approval")
+				}
+				if parsed.Verdict != review.VerdictComment {
+					t.Fatalf("legacy prose approval parsed as %q, want comment", parsed.Verdict)
+				}
+				if diagnostics.Len() == 0 {
+					t.Fatal("expected a legacy approval warning diagnostic")
+				}
+				return
+			}
 			if parsed.Verdict != vp.Verdict {
 				t.Fatalf("ParseResponse verdict = %q, want %q", parsed.Verdict, vp.Verdict)
 			}

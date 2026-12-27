@@ -343,6 +343,9 @@ func (f Finding) Validate() error {
 	if f.Location.StartLine < 0 || f.Location.EndLine < 0 {
 		return invalid(op, "location lines must not be negative")
 	}
+	if f.Location.EndLine > 0 && f.Location.StartLine == 0 {
+		return invalid(op, "location.end_line requires start_line")
+	}
 	if f.Location.EndLine > 0 && f.Location.EndLine < f.Location.StartLine {
 		return invalid(op, "location.end_line must not precede start_line")
 	}

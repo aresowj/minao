@@ -6,6 +6,7 @@
 package claude
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	reviewprompt "github.com/aresowj/minao/internal/prompt"
 )
 
 const (
@@ -183,12 +186,7 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if criteria := strings.TrimSpace(in.Criteria); criteria != "" {
 		prompt += "\n\n## Additional Review Criteria\n\n" + criteria
 	}
-	if policy != "" {
-		prompt += "\n\n## Output Contract\n\n"
-	} else {
-		prompt += " "
-	}
-	prompt += "End with exactly one standalone line, choosing exactly one of these values: Review verdict: APPROVE; Review verdict: COMMENT; Review verdict: REQUEST_CHANGES. APPROVE only when there are no actionable findings; REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking findings. The runner uses this line to choose the GitHub review event."
+	prompt += "\n\n" + reviewprompt.OutputContractText()
 
 	args := buildClaudeArgsString(in)
 	return PromptArgs{ClaudePrompt: prompt, ClaudeArgs: args}, nil
@@ -593,7 +591,7 @@ func RunPrepare(args []string, getenv func(string) string, stdout, stderr io.Wri
 		fmt.Fprintf(stderr, "ERROR: prepare failed: %v\n", err)
 		return 2
 	}
-	_, writeErr := fmt.Fprintf(f, "claude_prompt=%s\nclaude_args=%s\n", prepared.ClaudePrompt, prepared.ClaudeArgs)
+	_, writeErr := writeGitHubOutputValues(f, prepared.ClaudePrompt, prepared.ClaudeArgs)
 	closeErr := f.Close()
 	if writeErr != nil || closeErr != nil {
 		if writeErr != nil {
@@ -608,4 +606,23 @@ func RunPrepare(args []string, getenv func(string) string, stdout, stderr io.Wri
 
 func writeUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: prepare [--json]")
+}
+
+func writeGitHubOutputValues(w io.Writer, prompt, args string) (int, error) {
+	var b bytes.Buffer
+	writeValue := func(key, value string) {
+		if !strings.ContainsAny(value, "\r\n") {
+			fmt.Fprintf(&b, "%s=%s\n", key, value)
+			return
+		}
+		delimiter := "MINAO_EOF"
+		for strings.Contains(value, delimiter) {
+			delimiter += "_X"
+		}
+		fmt.Fprintf(&b, "%s<<%s\n%s\n%s\n", key, delimiter, value, delimiter)
+	}
+	writeValue("claude_prompt", prompt)
+	writeValue("claude_args", args)
+	n, err := w.Write(b.Bytes())
+	return n, err
 }

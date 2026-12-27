@@ -68,7 +68,10 @@ unreadable `.gitignore` files are treated the same way.
 Ignored paths, excluded directories, secrets, skipped links, and non-regular
 entries are recorded in `ReviewContext.Limitations` (bounded to 64 entries).
 Because limitations prevent `ReviewResult.Approved()`, incomplete collection
-never becomes an unconditional approval.
+never becomes an unconditional approval. Structured model findings are also
+validated against the collected material: paths must match a collected file
+and line ranges must fit its collected lines (and, for Git targets, the pinned
+changed-file scope and diff hunks), otherwise the result fails as incomplete.
 
 ## Media validation
 

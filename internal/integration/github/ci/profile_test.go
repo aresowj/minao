@@ -35,7 +35,9 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 	      "criteria": "ci original criteria canary",
 	      "maxAttempts": 2,
 	      "attemptTimeoutSeconds": 30,
-	      "totalBudgetSeconds": 120
+	      "totalBudgetSeconds": 120,
+	      "blockingSeverity": "critical",
+	      "incompleteReview": "fail"
 	    }
 	  }
 	}`)
@@ -58,7 +60,8 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 	if snapshot.Provider != "deepseek" || snapshot.Model != "deepseek/deepseek-flash" || snapshot.Effort != "high" ||
 		snapshot.MaxAttempts != 2 || snapshot.AttemptTimeoutSeconds != 30 || snapshot.TotalBudgetSeconds != 120 ||
 		len(snapshot.FallbackList) != 1 || snapshot.FallbackList[0].Provider != "openrouter" ||
-		snapshot.Focus != "ci original focus canary" || snapshot.Criteria != "ci original criteria canary" {
+		snapshot.Focus != "ci original focus canary" || snapshot.Criteria != "ci original criteria canary" ||
+		snapshot.BlockingSeverity != "critical" || snapshot.IncompleteReview != "fail" {
 		t.Fatalf("profile snapshot = %+v", snapshot)
 	}
 	scanDirFor(t, h.stateDir, "ghp_ci_secret_canary_123456")

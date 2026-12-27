@@ -18,6 +18,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/output"
+	reviewprompt "github.com/aresowj/minao/internal/prompt"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/runtime"
 )
@@ -1033,8 +1035,8 @@ func buildTrustedSystemPrompt(request review.ExecutionRequest, mode Mode, policy
 	if mode == ModeNativeReview {
 		b.WriteString("The first line invokes Claude's native /review command for the pinned Git revision range. Inspect the checkout and that range.\n")
 	}
-	b.WriteString("\nOutput contract:\n")
-	b.WriteString("Return your complete review in your final response. Do NOT post comments to GitHub directly. End with exactly one standalone line, choosing exactly one of these values: Review verdict: APPROVE; Review verdict: COMMENT; Review verdict: REQUEST_CHANGES. APPROVE only when there are no actionable findings; REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking findings. The runner uses this line to choose the GitHub review event.")
+	b.WriteString("\nReturn your complete review in your final response. Do NOT post comments to GitHub directly.\n\n")
+	b.WriteString(reviewprompt.OutputContractText())
 	return b.String()
 }
 
@@ -1181,33 +1183,36 @@ func (a *Adapter) Finalize(ctx context.Context, input FinalizeInput) (review.Exe
 	}
 
 	markdown := redactor.Redact(record.Result)
-	limitations := make([]string, 0, len(input.Request.Context.Limitations)+2)
+	contextLimitations := make([]string, 0, len(input.Request.Context.Limitations))
 	for _, limitation := range input.Request.Context.Limitations {
-		limitations = append(limitations, redactor.Redact(limitation))
+		contextLimitations = append(contextLimitations, redactor.Redact(limitation))
 	}
 	if strings.TrimSpace(markdown) == "" {
 		return review.ExecutionResult{
 			Status:      review.StatusFailed,
 			Reason:      "claude returned no review output",
-			Limitations: limitations,
+			Limitations: contextLimitations,
 		}, review.WrapError(review.ClassIncomplete, op, errors.New("claude returned no review output"))
 	}
-	verdict, verdictOK := ParseVerdict(markdown)
-	if !verdictOK {
-		verdict = review.VerdictComment
-		limitations = append(limitations, "review verdict missing or ambiguous; treated as comment")
+	parsed, parseErr := output.ParseResponse(markdown, output.ParseOptions{})
+	if parseErr != nil {
+		return review.ExecutionResult{
+			Status:      review.StatusFailed,
+			Reason:      "claude returned malformed review output",
+			Limitations: contextLimitations,
+		}, parseErr
 	}
-	if verdict == review.VerdictPass && len(limitations) > 0 {
-		verdict = review.VerdictComment
-		limitations = append(limitations, "approval withheld because limitations were reported")
+	for _, limitation := range contextLimitations {
+		if !containsLimit(parsed.Limitations, limitation) {
+			parsed.Limitations = append(parsed.Limitations, limitation)
+		}
 	}
-	return review.ExecutionResult{
-		Status:      review.StatusCompleted,
-		Verdict:     verdict,
-		Summary:     summaryLine(markdown),
-		Limitations: limitations,
-		Markdown:    markdown,
-	}, nil
+	if parsed.Verdict == review.VerdictPass && len(parsed.Limitations) > 0 {
+		parsed.Verdict = review.VerdictComment
+		parsed.Limitations = append(parsed.Limitations, "approval withheld because limitations were reported")
+	}
+	parsed.Markdown = output.CanonicalMarkdown(parsed.Verdict, parsed.Summary, parsed.Findings, parsed.Limitations)
+	return parsed, nil
 }
 
 func readExecutionFile(ctx context.Context, path string, limit int64) ([]byte, error) {
@@ -1265,18 +1270,13 @@ func (a *Adapter) redactorFor(prepared *PreparedExecution) *runtime.Redactor {
 	return runtime.NewRedactor(secrets...)
 }
 
-func summaryLine(markdown string) string {
-	for _, line := range strings.Split(strings.ReplaceAll(markdown, "\r\n", "\n"), "\n") {
-		cleaned := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#>-*_ "))
-		if cleaned == "" {
-			continue
+func containsLimit(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
 		}
-		if len(cleaned) > 240 {
-			cleaned = cleaned[:240]
-		}
-		return cleaned
 	}
-	return ""
+	return false
 }
 
 // Execute prepares, runs the local Claude binary in its isolated environment,
