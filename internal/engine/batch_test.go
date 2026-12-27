@@ -530,3 +530,288 @@ func TestBatchedUsageAndCostAreAggregatedWhenReported(t *testing.T) {
 		}
 	}
 }
+
+func TestSingleBatchUnitOnlyEvidenceIsSentToBackend(t *testing.T) {
+	patch := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+UNIQUE_UNIT_ONLY_HUNK\n"
+	material := review.ReviewContext{
+		Text: []review.LabeledText{
+			{Label: "git:changed-files", Text: "a.go"},
+			{Label: "git:stat", Text: " a.go | 2 +-"},
+		},
+		Units: []review.ReviewUnit{{
+			ID: "a.go#1", Label: "git:diff:a.go#1", SourceLabel: "git:diff", Path: "a.go",
+			Kind: "file", Text: patch, Index: 1, Count: 1,
+		}},
+		Coverage: &review.Coverage{Selected: 1},
+	}
+	backend := passStructuredBackend("opencode", 1<<20, nil, nil)
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requests := backend.captured()
+	if len(requests) != 1 {
+		t.Fatalf("calls = %d, want single batch", len(requests))
+	}
+	joined := ""
+	for _, block := range requests[0].Context.Text {
+		joined += block.Text + "\n"
+	}
+	if !strings.Contains(joined, "UNIQUE_UNIT_ONLY_HUNK") {
+		t.Fatalf("backend received no unit patch evidence: %+v", requests[0].Context.Text)
+	}
+	if outcome.Result.Coverage == nil || outcome.Result.Coverage.Reviewed != 1 || !outcome.Result.Approved() {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+}
+
+func TestOmittedSplitChunkMarksOriginalFileTruncated(t *testing.T) {
+	var units []review.ReviewUnit
+	for i := 1; i <= 18; i++ {
+		text := fmt.Sprintf("diff --git a/big.go b/big.go\n--- a/big.go\n+++ b/big.go\n@@ -%d,1 +%d,1 @@\n-old%d\n+new%d %s\n", i, i, i, i, strings.Repeat("x", 180))
+		units = append(units, review.ReviewUnit{
+			ID: fmt.Sprintf("big.go#%d", i), Label: fmt.Sprintf("git:diff:big.go#%d", i), SourceLabel: "git:diff",
+			Path: "big.go", Kind: "hunk", Text: text, Index: i, Count: 18,
+		})
+	}
+	material := review.ReviewContext{Units: units, Coverage: &review.Coverage{Selected: 1}}
+	backend := passStructuredBackend("opencode", 8000, nil, nil)
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1, MaxRequests: 1,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if outcome.Result.Status != review.StatusCompleted || outcome.Result.Verdict != review.VerdictComment || outcome.Result.Approved() {
+		t.Fatalf("omitted chunk must not approve: %+v", outcome.Result)
+	}
+	if outcome.Result.Coverage == nil || outcome.Result.Coverage.Selected != 1 ||
+		outcome.Result.Coverage.Truncated != 1 || outcome.Result.Coverage.Reviewed != 0 {
+		t.Fatalf("coverage = %+v", outcome.Result.Coverage)
+	}
+	if len(outcome.Result.Limitations) == 0 {
+		t.Fatal("missing coverage limitation")
+	}
+}
+
+func TestActionModeReceivesUnitOnlyEvidenceAndCompleteCoverage(t *testing.T) {
+	patch := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+ACTION_UNIT_HUNK\n"
+	material := review.ReviewContext{
+		Text: []review.LabeledText{{Label: "git:changed-files", Text: "a.go"}},
+		Units: []review.ReviewUnit{{
+			ID: "a.go#1", Label: "git:diff:a.go#1", SourceLabel: "git:diff", Path: "a.go",
+			Kind: "file", Text: patch, Index: 1, Count: 1,
+		}},
+		Coverage: &review.Coverage{Selected: 1},
+	}
+	var preparedContext review.ReviewContext
+	bridge := &ActionBridge{
+		Prepare: func(_ context.Context, request review.ExecutionRequest) (PreparedAction, error) {
+			preparedContext = request.Context
+			return &fakePrep{}, nil
+		},
+		Resume: func(context.Context, review.ExecutionRequest, PreparedAction, ActionCompletion) (review.ExecutionResult, error) {
+			return review.ExecutionResult{
+				Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured,
+				Verdict: review.VerdictPass, Summary: "Action complete.",
+			}, nil
+		},
+	}
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Action: bridge,
+		Backends: map[string]review.Backend{"deepseek": &fakeBackend{id: "opencode"}},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+		ActionCompletion: &ActionCompletion{ExitCode: 0},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	joined := ""
+	for _, block := range preparedContext.Text {
+		joined += block.Text + "\n"
+	}
+	if !strings.Contains(joined, "ACTION_UNIT_HUNK") {
+		t.Fatalf("action prepare received no unit evidence: %+v", preparedContext.Text)
+	}
+	if outcome.Result.Status != review.StatusCompleted || outcome.Result.Verdict != review.VerdictPass || !outcome.Result.Approved() {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+	if outcome.Result.Coverage == nil || outcome.Result.Coverage.Reviewed != 1 || outcome.Result.Coverage.Truncated != 0 {
+		t.Fatalf("coverage = %+v", outcome.Result.Coverage)
+	}
+}
+
+func TestMaxRequestsOnePreventsSingleBatchFailover(t *testing.T) {
+	first := &fakeBackend{
+		id: "opencode",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{}, quotaFailure()
+		},
+	}
+	second := &fakeBackend{id: "opencode"}
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: commandcodeDeepseekDiscovery(t),
+		Source:   &fakeSource{context: sampleContext()},
+		Backends: map[string]review.Backend{"commandcode": first, "deepseek": second},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "commandcode",
+		ExplicitModel:    "commandcode/deepseek/deepseek-v4.1-flash",
+		MaxAttempts:      4,
+		MaxRequests:      1,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected request-budget failure")
+	}
+	if first.callCount() != 1 || second.callCount() != 0 {
+		t.Fatalf("calls first=%d second=%d, want 1/0", first.callCount(), second.callCount())
+	}
+	if outcome.Result.Status != review.StatusFailed || outcome.Result.Approved() {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+}
+
+func TestPlannerPreservesPreexistingCoverageFailuresAndTruncations(t *testing.T) {
+	t.Run("failed directory-style entry", func(t *testing.T) {
+		material := review.ReviewContext{
+			Text:     []review.LabeledText{{Label: "ok.go", Text: "package ok\n"}},
+			Units:    []review.ReviewUnit{{ID: "ok.go", Label: "ok.go", SourceLabel: "ok.go", Path: "ok.go", Text: "package ok\n"}},
+			Coverage: &review.Coverage{Selected: 2, Failed: 1},
+		}
+		backend := passStructuredBackend("opencode", 1<<20, nil, nil)
+		engine := mustEngine(t, Options{
+			Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+			Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+		})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		cov := outcome.Result.Coverage
+		if cov == nil || cov.Selected != 2 || cov.Failed != 1 || cov.Reviewed != 1 || cov.Complete() {
+			t.Fatalf("coverage = %+v", cov)
+		}
+		if outcome.Result.Verdict != review.VerdictComment || outcome.Result.Approved() {
+			t.Fatalf("result = %+v", outcome.Result)
+		}
+	})
+	t.Run("name-status style truncation with complete parsed units", func(t *testing.T) {
+		material := review.ReviewContext{
+			Text:     []review.LabeledText{{Label: "ok.go", Text: "package ok\n"}},
+			Units:    []review.ReviewUnit{{ID: "ok.go", Label: "ok.go", SourceLabel: "ok.go", Path: "ok.go", Text: "package ok\n"}},
+			Coverage: &review.Coverage{Selected: 1, Truncated: 1},
+		}
+		backend := passStructuredBackend("opencode", 1<<20, nil, nil)
+		engine := mustEngine(t, Options{
+			Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+			Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+		})
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		cov := outcome.Result.Coverage
+		if cov == nil || cov.Selected != 1 || cov.Truncated != 1 || cov.Complete() {
+			t.Fatalf("coverage = %+v", cov)
+		}
+		if outcome.Result.Verdict != review.VerdictComment || outcome.Result.Approved() {
+			t.Fatalf("result = %+v", outcome.Result)
+		}
+	})
+}
+
+func TestAttachmentCoverageAndFailedAttachmentOnlyBatch(t *testing.T) {
+	unitText := "package a\n" + strings.Repeat("a", 800)
+	attachment := review.Attachment{
+		Name: "shot.png", MediaType: "image/png", Path: "/tmp/shot.png", SizeBytes: 1800, SHA256: "abc",
+	}
+	material := review.ReviewContext{
+		Text:        []review.LabeledText{{Label: "a.go", Text: unitText}},
+		Attachments: []review.Attachment{attachment},
+		Units:       []review.ReviewUnit{{ID: "a.go", Label: "a.go", SourceLabel: "a.go", Path: "a.go", Text: unitText}},
+		Coverage:    &review.Coverage{Selected: 2},
+	}
+	calls := 0
+	backend := &fakeBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 8000, MaxTimeoutSeconds: 1200, SupportedMediaTypes: []string{"image/png"}},
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			calls++
+			if calls == 2 {
+				return review.ExecutionResult{}, fmt.Errorf("attachment batch failed")
+			}
+			return review.ExecutionResult{Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured, Verdict: review.VerdictPass, Summary: "ok"}, nil
+		},
+	}
+	engine := mustEngine(t, Options{
+		Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+		Source: &fakeSource{context: material}, Backends: map[string]review.Backend{"deepseek": backend},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected attachment batch failure")
+	}
+	if calls != 2 {
+		t.Fatalf("calls = %d, want 2 (unit batch + attachment-only batch)", calls)
+	}
+	requests := backend.captured()
+	if len(requests) != 2 || len(requests[1].Context.Attachments) != 1 || len(requests[1].Context.Text) == 0 {
+		t.Fatalf("attachment batch requests = %+v", requests)
+	}
+	cov := outcome.Result.Coverage
+	if cov == nil || cov.Selected != 2 || cov.Failed != 1 || cov.Reviewed != 1 || cov.Truncated != 0 {
+		t.Fatalf("coverage = %+v", cov)
+	}
+	if outcome.Result.Status != review.StatusFailed || outcome.Result.Approved() {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+	t.Run("placed attachment counts reviewed", func(t *testing.T) {
+		smallAttach := attachment
+		smallAttach.SizeBytes = 10
+		material2 := review.ReviewContext{
+			Text:        []review.LabeledText{{Label: "a.go", Text: "package a\n"}},
+			Attachments: []review.Attachment{smallAttach},
+			Units:       []review.ReviewUnit{{ID: "a.go", Label: "a.go", SourceLabel: "a.go", Path: "a.go", Text: "package a\n"}},
+			Coverage:    &review.Coverage{Selected: 2},
+		}
+		backend2 := &fakeBackend{
+			id:   "opencode",
+			caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 1 << 20, MaxTimeoutSeconds: 1200, SupportedMediaTypes: []string{"image/png"}},
+			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+				return review.ExecutionResult{Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured, Verdict: review.VerdictPass, Summary: "ok"}, nil
+			},
+		}
+		engine2 := mustEngine(t, Options{
+			Registry: mustDefaultRegistry(t), Discovery: okDiscovery(t),
+			Source: &fakeSource{context: material2}, Backends: map[string]review.Backend{"deepseek": backend2},
+		})
+		outcome2, err := engine2.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek", ExplicitModel: "deepseek/deepseek-flash", MaxAttempts: 1,
+		}, nil)
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if outcome2.Result.Coverage == nil || outcome2.Result.Coverage.Selected != 2 || outcome2.Result.Coverage.Reviewed != 2 || !outcome2.Result.Approved() {
+			t.Fatalf("result = %+v coverage=%+v", outcome2.Result, outcome2.Result.Coverage)
+		}
+	})
+}

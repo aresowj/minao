@@ -211,6 +211,12 @@ func deriveSingleCoverage(material review.ReviewContext, completed bool) review.
 	var coverage review.Coverage
 	if material.Coverage != nil {
 		coverage = *material.Coverage
+	} else if len(material.Units) > 0 {
+		files := map[string]bool{}
+		for _, unit := range material.Units {
+			files[unitFileKey(unit)] = true
+		}
+		coverage.Selected = len(files) + len(material.Attachments)
 	} else {
 		coverage.Selected = len(material.Text) + len(material.Attachments)
 	}

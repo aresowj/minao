@@ -2,6 +2,9 @@ package material
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/aresowj/minao/internal/review"
@@ -85,4 +88,51 @@ func TestCollectCoverageCountsCapStopsAsTruncated(t *testing.T) {
 	if !zero.Complete() {
 		t.Fatal("zero coverage should be trivially complete; engine handles empty selections")
 	}
+}
+
+func TestCollectCoverageCountsAttachmentsAndUnreadableDirectoryEntries(t *testing.T) {
+	t.Run("attachment selected", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("body\n"))
+		pngPath := filepath.Join(root, "shot.png")
+		if err := os.WriteFile(pngPath, encodePNG(t, 2, 2), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, err := collectMaterial(t, Options{Inputs: []string{"a.txt"}, Attachments: []string{pngPath}})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 2 || ctx.Coverage.Excluded != 0 || ctx.Coverage.Failed != 0 || ctx.Coverage.Truncated != 0 {
+			t.Fatalf("coverage = %+v", ctx.Coverage)
+		}
+	})
+	t.Run("failed directory entry increments selected and failed", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("requires non-root POSIX permissions")
+		}
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "keep.txt", []byte("keep\n"))
+		if err := os.Mkdir(filepath.Join(root, "closed"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "closed", "hidden.txt"), []byte("hidden\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(root, "closed"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, "closed"), 0o700) })
+		ctx, err := collectMaterial(t, Options{Inputs: []string{"."}})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Failed != 1 || ctx.Coverage.Selected != 2 {
+			t.Fatalf("coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+		}
+		if ctx.Coverage.Complete() {
+			t.Fatal("failed entry must make coverage incomplete")
+		}
+	})
 }

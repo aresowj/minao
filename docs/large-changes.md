@@ -19,6 +19,11 @@ provider.
   truncated coverage gaps.
 - Small reviews keep the existing labeled `ReviewContext.Text` blocks, so
   single-request behavior and preview/result compatibility are preserved.
+  The single-request fast path is used only when every structured unit's
+  evidence is already present in `Text`; unit-only diffs above the legacy diff
+  limit are rendered from units into text blocks instead of sending metadata
+  alone. Action and other non-batched execution paths render unit evidence the
+  same way.
 
 ## Deterministic batching
 
@@ -51,14 +56,18 @@ an attachment that cannot fit is reported as an omitted coverage gap.
 Both dry-run previews (`engine.Preview`) and results (`review.ReviewResult`)
 carry:
 
-- `coverage.selected`: in-scope files/items selected for review.
-- `coverage.reviewed`: selected items fully reviewed by completed batches.
+- `coverage.selected`: in-scope files/items (including attachments) selected
+  for review.
+- `coverage.reviewed`: selected items (including placed attachments) fully
+  reviewed by completed batches.
 - `coverage.excluded`: deliberate policy exclusions (for example default Git
   lockfile/binary/generated pathspec exclusions, secret/ignored material).
   These are not coverage gaps.
-- `coverage.failed`: in-scope items whose batch failed or could not run.
+- `coverage.failed`: in-scope items (including failed attachment-only batches)
+  whose batch failed, plus pre-existing collection failures.
 - `coverage.truncated`: in-scope items with truncated or omitted evidence
-  (collection limits, request caps, total budgets).
+  (collection limits, request caps, total budgets, omitted split chunks, and
+  pre-existing collection truncations).
 - `budget`: batch/request counts, input bytes, per-request and total limits,
   elapsed time, and step/profile time budgets.
 - `usage`: provider-reported tokens/cost when available.
@@ -74,10 +83,11 @@ missing in-scope evidence or failed batches never produce an approval.
 Context cancellation and profile/step deadlines are checked before every batch
 and attempt; in-flight batch execution uses the same context deadline and
 cleans up normally. A failed batch fails closed with a failed review result and
-coverage gap, and stops further batch work. Publication happens once after the
-aggregated result is finalized; no per-batch publication occurs. Batch-aware
-fix runs respect write authorization and fail closed before model calls if
-auto-fix would span multiple requests.
+coverage gap, and stops further batch work. `--max-requests` bounds total model
+attempts for single-batch failover chains as well as multi-batch execution.
+Publication happens once after the aggregated result is finalized; no
+per-batch publication occurs. Batch-aware fix runs respect write authorization
+and fail closed before model calls if auto-fix would span multiple requests.
 
 ## Offline verification
 

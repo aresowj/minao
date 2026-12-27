@@ -38,24 +38,27 @@ type plannedBatch struct {
 	Context        review.ReviewContext
 	EstimatedBytes int64
 	FileKeys       []string
+	AttachmentKeys []string
 	unitIndexes    []int
 }
 
 type batchPlan struct {
-	Batches            []plannedBatch
-	Coverage           review.Coverage
-	Limitations        []string
-	MaxRequestBytes    int64
-	MaxRequests        int
-	MaxTotalInputBytes int64
-	TotalInputBytes    int64
-	SingleFull         bool
-	HasUnits           bool
-	omittedAttachments int
-	filesByBatch       []map[string]bool
-	reviewedFileSet    map[string]bool
-	truncatedFileSet   map[string]bool
-	batchesRun         int
+	Batches               []plannedBatch
+	Coverage              review.Coverage
+	Limitations           []string
+	MaxRequestBytes       int64
+	MaxRequests           int
+	MaxTotalInputBytes    int64
+	TotalInputBytes       int64
+	SingleFull            bool
+	HasUnits              bool
+	omittedAttachments    int
+	filesByBatch          []map[string]bool
+	attachmentsByBatch    []map[string]bool
+	reviewedFileSet       map[string]bool
+	reviewedAttachmentSet map[string]bool
+	truncatedFileSet      map[string]bool
+	batchesRun            int
 }
 
 func unitFileKey(u review.ReviewUnit) string {
@@ -157,6 +160,73 @@ func fitSharedContext(material review.ReviewContext, instructions string, maxReq
 	}
 	base.Text = kept
 	return base, estimateInputBytes(instructions, base), trimmed, nil
+}
+
+func textBlocksByLabel(blocks []review.LabeledText) map[string]string {
+	out := make(map[string]string, len(blocks))
+	for _, block := range blocks {
+		if existing, ok := out[block.Label]; ok && existing != "" {
+			out[block.Label] = existing + "\n" + block.Text
+		} else {
+			out[block.Label] = block.Text
+		}
+	}
+	return out
+}
+
+func unitRepresentedInText(unit review.ReviewUnit, blocks map[string]string) bool {
+	if block, ok := blocks[unit.Label]; ok && strings.TrimSpace(block) != "" {
+		if block == unit.Text || strings.Contains(block, unit.Text) {
+			return true
+		}
+	}
+	if source := unitSourceLabel(unit); source != "" {
+		if block, ok := blocks[source]; ok && strings.TrimSpace(block) != "" {
+			path := strings.TrimSpace(unit.Path)
+			if path == "" || strings.Contains(block, path) || strings.Contains(block, pathEscapedForDiff(path)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pathEscapedForDiff(value string) string {
+	// Git may quote paths containing unusual characters in diff headers; the
+	// path still appears verbatim in most cases. Keep the check conservative.
+	return strings.ReplaceAll(value, "\\", "/")
+}
+
+func unitEvidenceRepresented(material review.ReviewContext) bool {
+	if len(material.Units) == 0 {
+		return true
+	}
+	blocks := textBlocksByLabel(material.Text)
+	for _, unit := range material.Units {
+		if !unitRepresentedInText(unit, blocks) {
+			return false
+		}
+	}
+	return true
+}
+
+// materialForUnbatchedExecution renders unit-only evidence into Text blocks so
+// non-batched paths (legacy single execution and Action mode) receive the same
+// patch evidence as batched execution.
+func materialForUnbatchedExecution(material review.ReviewContext) review.ReviewContext {
+	out := cloneReviewContext(material)
+	if len(out.Units) == 0 {
+		return out
+	}
+	blocks := textBlocksByLabel(out.Text)
+	for _, unit := range out.Units {
+		if unitRepresentedInText(unit, blocks) {
+			continue
+		}
+		out.Text = append(out.Text, review.LabeledText{Label: unit.Label, Text: unit.Text})
+		blocks[unit.Label] = unit.Text
+	}
+	return out
 }
 
 func normalizedMaxRequests(opts RunOptions) int {
@@ -564,40 +634,33 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 				}
 			}
 			for _, unit := range g.units {
-				copyUnit := *unit
-				if copyUnit.weight > capacity {
-					trimmed, ok := truncateUnitToFit(copyUnit.unit, capacity)
+				if unit.weight > capacity {
+					trimmed, ok := truncateUnitToFit(unit.unit, capacity)
 					if !ok {
-						copyUnit.omitted = true
-						copyUnit.truncated = true
-						copyUnit.unit.Truncated = true
 						unit.omitted = true
 						unit.truncated = true
 						unit.unit.Truncated = true
 						continue
 					}
-					copyUnit.unit = trimmed
-					copyUnit.truncated = true
-					copyUnit.weight = unitBlockWeight(trimmed)
-					unit.truncated = true
 					unit.unit = trimmed
-					unit.unit.Truncated = true
-					unit.weight = copyUnit.weight
+					unit.truncated = true
+					unit.weight = unitBlockWeight(trimmed)
 				}
-				if chunkWeight > 0 && chunkWeight+copyUnit.weight > capacity {
+				if chunkWeight > 0 && chunkWeight+unit.weight > capacity {
 					flush()
 				}
-				chunk = append(chunk, &copyUnit)
-				chunkWeight += copyUnit.weight
+				chunk = append(chunk, unit)
+				chunkWeight += unit.weight
 			}
 			flush()
 		}
 	}
 
 	type pendingBatch struct {
-		units       []*plannedUnit
-		attachments []review.Attachment
-		weight      int64
+		units          []*plannedUnit
+		attachments    []review.Attachment
+		attachmentKeys []string
+		weight         int64
 	}
 	var pending []pendingBatch
 	var current pendingBatch
@@ -656,7 +719,6 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 	// per-request and total budgets. Unplaceable attachments are explicit
 	// truncated coverage gaps rather than silent omissions.
 	omittedAttachments := 0
-	omittedAttachmentNames := make([]string, 0)
 	pendingEstimate := func() int64 {
 		total := int64(0)
 		for _, b := range pending {
@@ -664,11 +726,11 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 		}
 		return total
 	}
-	for _, attachment := range material.Attachments {
+	for idx, attachment := range material.Attachments {
+		key := fmt.Sprintf("attachment#%d", idx)
 		weight := attachmentBlockWeight(attachment)
 		if weight > capacity {
 			omittedAttachments++
-			omittedAttachmentNames = append(omittedAttachmentNames, attachment.Name)
 			continue
 		}
 		placed := false
@@ -680,6 +742,7 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 				continue
 			}
 			pending[i].attachments = append(pending[i].attachments, attachment)
+			pending[i].attachmentKeys = append(pending[i].attachmentKeys, key)
 			pending[i].weight += weight
 			placed = true
 			break
@@ -688,23 +751,23 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 			continue
 		}
 		if len(pending) < maxRequests && pendingEstimate()+baseBytes+batchHeaderReserve+weight <= maxTotal {
-			pending = append(pending, pendingBatch{attachments: []review.Attachment{attachment}, weight: weight})
+			pending = append(pending, pendingBatch{attachments: []review.Attachment{attachment}, attachmentKeys: []string{key}, weight: weight})
 			continue
 		}
 		omittedAttachments++
-		omittedAttachmentNames = append(omittedAttachmentNames, attachment.Name)
 	}
-	_ = omittedAttachmentNames
 
 	// Build contexts and compute exact per-request estimates.
 	plan := &batchPlan{
-		MaxRequestBytes:    maxRequest,
-		MaxRequests:        maxRequests,
-		MaxTotalInputBytes: maxTotal,
-		HasUnits:           len(material.Units) > 0,
-		filesByBatch:       make([]map[string]bool, len(pending)),
-		reviewedFileSet:    map[string]bool{},
-		truncatedFileSet:   map[string]bool{},
+		MaxRequestBytes:       maxRequest,
+		MaxRequests:           maxRequests,
+		MaxTotalInputBytes:    maxTotal,
+		HasUnits:              len(material.Units) > 0,
+		filesByBatch:          make([]map[string]bool, len(pending)),
+		attachmentsByBatch:    make([]map[string]bool, len(pending)),
+		reviewedFileSet:       map[string]bool{},
+		reviewedAttachmentSet: map[string]bool{},
+		truncatedFileSet:      map[string]bool{},
 	}
 	totalBytes := int64(0)
 	for i, pb := range pending {
@@ -724,6 +787,7 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 		}
 		batch.Units = batchUnits
 		batch.Attachments = append([]review.Attachment(nil), pb.attachments...)
+		batch.AttachmentKeys = append([]string(nil), pb.attachmentKeys...)
 		ctx := review.ReviewContext{
 			Text:        append([]review.LabeledText(nil), baseCtx.Text...),
 			Attachments: append([]review.Attachment(nil), pb.attachments...),
@@ -753,32 +817,34 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 	plan.TotalInputBytes = totalBytes
 
 	// Coverage accounting: selected items partition into reviewed, failed, and
-	// truncated. Excluded remains deliberate policy exclusions.
+	// truncated. Excluded remains deliberate policy exclusions. Pre-existing
+	// collection failures/truncations are preserved independently of units.
 	selected := 0
 	excluded := 0
-	baseFailed := 0
+	priorFailed := 0
+	priorTruncated := 0
 	if material.Coverage != nil {
 		selected = material.Coverage.Selected
 		excluded = material.Coverage.Excluded
-		baseFailed = material.Coverage.Failed
+		priorFailed = material.Coverage.Failed
+		priorTruncated = material.Coverage.Truncated
 	}
 	unitFileSet := map[string]bool{}
+	originalUnitTruncatedSet := map[string]bool{}
 	for _, u := range units {
 		unitFileSet[u.fileKey] = true
+		if u.originalTrun {
+			originalUnitTruncatedSet[u.fileKey] = true
+		}
 	}
-	if selected < len(unitFileSet) {
-		selected = len(unitFileSet)
+	attachmentCount := len(material.Attachments)
+	minimumSelected := len(unitFileSet) + attachmentCount
+	if selected < minimumSelected {
+		selected = minimumSelected
 	}
-	structuralOmitted := selected - len(unitFileSet)
+	structuralOmitted := selected - minimumSelected
 	if structuralOmitted < 0 {
 		structuralOmitted = 0
-	}
-	if baseFailed > structuralOmitted {
-		baseFailed = structuralOmitted
-	}
-	truncatedStructural := structuralOmitted - baseFailed
-	if truncatedStructural > 0 {
-		plan.truncatedFileSet["__structural_omitted__"] = true
 	}
 	// Files whose units were truncated/omitted during planning or collection.
 	for _, u := range units {
@@ -788,9 +854,14 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 	}
 	// Files scheduled in at least one batch and not truncated count reviewed.
 	inBatch := map[string]bool{}
+	placedAttachments := map[string]bool{}
 	for _, batch := range plan.Batches {
 		for key := range batchFilesMap(batch) {
 			inBatch[key] = true
+		}
+		for _, key := range batch.AttachmentKeys {
+			placedAttachments[key] = true
+			plan.reviewedAttachmentSet[key] = true
 		}
 	}
 	for key := range inBatch {
@@ -805,30 +876,62 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 			delete(plan.reviewedFileSet, key)
 		}
 	}
-	for _, batch := range plan.Batches {
-		plan.filesByBatch[batch.Index-1] = batchFilesMap(batch)
-	}
-	truncatedCount := truncatedStructural
-	for key := range plan.truncatedFileSet {
-		if key != "__structural_omitted__" {
-			truncatedCount++
+	for i, batch := range plan.Batches {
+		plan.filesByBatch[i] = batchFilesMap(batch)
+		plan.attachmentsByBatch[i] = make(map[string]bool, len(batch.AttachmentKeys))
+		for _, key := range batch.AttachmentKeys {
+			plan.attachmentsByBatch[i][key] = true
 		}
 	}
+	plannedNewTruncated := 0
+	for key := range plan.truncatedFileSet {
+		if !originalUnitTruncatedSet[key] {
+			plannedNewTruncated++
+		}
+	}
+	structuralFailed := priorFailed
+	if structuralFailed > structuralOmitted {
+		structuralFailed = structuralOmitted
+	}
+	structuralTruncated := structuralOmitted - structuralFailed
+	minTruncated := structuralTruncated + len(originalUnitTruncatedSet)
+	baseTruncated := priorTruncated
+	if baseTruncated < minTruncated {
+		baseTruncated = minTruncated
+	}
+	finalFailed := priorFailed
+	finalTruncated := baseTruncated + plannedNewTruncated
+	if omittedAttachments > attachmentCount {
+		omittedAttachments = attachmentCount
+	}
+	finalTruncated += omittedAttachments
 	plan.omittedAttachments = omittedAttachments
 	if omittedAttachments > 0 {
 		plan.Limitations = append(plan.Limitations,
 			fmt.Sprintf("%d attachments could not fit within the request or total input budgets and were omitted", omittedAttachments))
 	}
+	reviewedCount := len(plan.reviewedFileSet) + len(placedAttachments)
+	maxReviewed := selected - finalFailed - finalTruncated
+	if maxReviewed < 0 {
+		maxReviewed = 0
+	}
+	if reviewedCount > maxReviewed {
+		reviewedCount = maxReviewed
+	}
 	plan.Coverage = review.Coverage{
-		Selected:  selected + omittedAttachments,
-		Reviewed:  len(plan.reviewedFileSet),
+		Selected:  selected,
+		Reviewed:  reviewedCount,
 		Excluded:  excluded,
-		Failed:    baseFailed,
-		Truncated: truncatedCount + omittedAttachments,
+		Failed:    finalFailed,
+		Truncated: finalTruncated,
 	}
 	if plan.Coverage.Truncated > 0 {
 		plan.Limitations = append(plan.Limitations,
 			fmt.Sprintf("review coverage is incomplete: %d of %d selected items were truncated or omitted before completion", plan.Coverage.Truncated, plan.Coverage.Selected))
+	}
+	if plan.Coverage.Failed > 0 {
+		plan.Limitations = append(plan.Limitations,
+			fmt.Sprintf("review coverage is incomplete: %d of %d selected items failed before completion", plan.Coverage.Failed, plan.Coverage.Selected))
 	}
 	if len(plan.Batches) == 0 {
 		plan.Limitations = append(plan.Limitations, "no review batch fits within the request and input budgets")
@@ -846,7 +949,7 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 					break
 				}
 			}
-			if !truncatedAny && truncatedStructural == 0 && baseFailed == 0 && !sharedTrimmed {
+			if !truncatedAny && structuralOmitted == 0 && priorFailed == 0 && priorTruncated == 0 && !sharedTrimmed && unitEvidenceRepresented(material) {
 				plan.SingleFull = true
 				batch.Context = cloneReviewContext(material)
 			}
@@ -921,12 +1024,18 @@ func (p *batchPlan) finalizeCoverage(failedBatches map[int]bool) review.Coverage
 		return coverage
 	}
 	failedFiles := map[string]bool{}
+	failedAttachments := map[string]bool{}
 	for batchIdx := range failedBatches {
 		if batchIdx-1 < 0 || batchIdx-1 >= len(p.filesByBatch) {
 			continue
 		}
 		for key := range p.filesByBatch[batchIdx-1] {
 			failedFiles[key] = true
+		}
+		if batchIdx-1 < len(p.attachmentsByBatch) {
+			for key := range p.attachmentsByBatch[batchIdx-1] {
+				failedAttachments[key] = true
+			}
 		}
 	}
 	for key := range failedFiles {
@@ -937,6 +1046,12 @@ func (p *batchPlan) finalizeCoverage(failedBatches map[int]bool) review.Coverage
 			coverage.Truncated--
 			coverage.Failed++
 		} else {
+			coverage.Failed++
+		}
+	}
+	for key := range failedAttachments {
+		if p.reviewedAttachmentSet[key] {
+			coverage.Reviewed--
 			coverage.Failed++
 		}
 	}

@@ -166,6 +166,7 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 	entries, err := os.ReadDir(dirAbs)
 	if err != nil {
 		if relDir != "" {
+			s.coverage.Selected++
 			s.coverage.Failed++
 			s.addLimitation("skipped unreadable directory %q: %v", sourceLabel(rootArg, relDir), err)
 			return nil
@@ -189,6 +190,7 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 
 		info, lstatErr := os.Lstat(absEntry)
 		if lstatErr != nil {
+			s.coverage.Selected++
 			s.coverage.Failed++
 			s.addLimitation("skipped entry %q: %v", label, lstatErr)
 			continue
@@ -209,6 +211,7 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 			}
 			targetInfo, statErr := os.Stat(resolved)
 			if statErr != nil {
+				s.coverage.Selected++
 				s.coverage.Failed++
 				s.addLimitation("skipped symlink %q: %v", label, statErr)
 				continue
@@ -220,6 +223,7 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 			}
 			targetRel, relErr := filepath.Rel(rootCanon, resolved)
 			if relErr != nil {
+				s.coverage.Selected++
 				s.coverage.Failed++
 				s.addLimitation("skipped symlink %q: %v", label, relErr)
 				continue

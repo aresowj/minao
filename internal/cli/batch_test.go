@@ -215,3 +215,39 @@ func TestReviewPRLargeChangeBatchesAndPublishesOnce(t *testing.T) {
 		t.Fatalf("publication posts review=%d comment=%d records=%+v", reviewPosts, commentPosts, records)
 	}
 }
+
+func TestReviewGitDiffAboveLegacyLimitSendsUnitHunksToBackend(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	body := "package large\n// LEGACY_LIMIT_MARKER\n" + strings.Repeat("line of code for batching\n", 50000)
+	writeCLIFile(t, filepath.Join(repo.dir, "large.txt"), body)
+	opts := isolatedOptions(t)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	opts.Stdin = strings.NewReader("")
+	backend := &testBackend{
+		id:   "opencode",
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 2 << 20, MaxTimeoutSeconds: 1200, SupportedMediaTypes: []string{"image/png"}},
+	}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--changes", "--provider", "commandcode",
+		"--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --changes = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	requests := backend.captured()
+	if len(requests) != 1 {
+		t.Fatalf("backend calls = %d, want one bounded batch for legacy-limit diff", len(requests))
+	}
+	joined := ""
+	for _, block := range requests[0].Context.Text {
+		joined += block.Label + "\n" + block.Text + "\n"
+	}
+	if !strings.Contains(joined, "LEGACY_LIMIT_MARKER") || !strings.Contains(joined, "diff --git") {
+		t.Fatalf("backend did not receive unit hunks above legacy diff limit: %d bytes of text", len(joined))
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.Coverage == nil || result.Coverage.Selected != 1 || result.Coverage.Reviewed != 1 || result.Coverage.Truncated != 0 {
+		t.Fatalf("coverage = %+v", result.Coverage)
+	}
+}

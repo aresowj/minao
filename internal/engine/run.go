@@ -97,6 +97,10 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(wrapped)}, wrapped
 	}
 	material = cloneReviewContext(material)
+	structured := len(material.Units) > 0 && opts.ActionCompletion == nil
+	if len(material.Units) > 0 && !structured {
+		material = materialForUnbatchedExecution(material)
+	}
 
 	composed, err := e.composePromptFor(request, material, profile)
 	if err != nil {
@@ -109,7 +113,6 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	notify("compose", "composed trusted instructions and delimited review material", 0, nil)
 
-	structured := len(material.Units) > 0 && opts.ActionCompletion == nil
 	makeRouteInput := func(estimated int64, media []string) RouteInput {
 		input := RouteInput{
 			ExplicitProvider:    opts.ExplicitProvider,
@@ -253,6 +256,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 
 	maxAttempts := opts.MaxAttempts
+	maxRequests := normalizedMaxRequests(opts)
 	seen := make(map[string]bool)
 	excludeList := normalizeExcludes(opts.Excludes)
 	attempts := make([]review.Attempt, 0, maxAttempts)
@@ -290,7 +294,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 
 		hasNext := false
 		var nextRoute RoutePlan
-		if attempt < maxAttempts {
+		if attempt < maxAttempts && attempt < maxRequests {
 			nextInput := routeInput
 			nextInput.ExplicitProvider = ""
 			nextInput.ExplicitModel = ""
