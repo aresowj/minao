@@ -332,7 +332,7 @@ func New(opts Options) (*Backend, error) {
 	if source == nil {
 		source = os.Environ()
 	}
-	source = append([]string(nil), source...)
+	source = rt.CloneEnv(source)
 
 	home := strings.TrimSpace(opts.Home)
 	if home == "" {

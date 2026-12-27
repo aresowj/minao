@@ -169,9 +169,7 @@ func New(opts Options) (*Adapter, error) {
 	opts.ToolDirs = append([]string(nil), opts.ToolDirs...)
 	opts.Credentials = cloneStringMap(opts.Credentials)
 	opts.ExtraEnv = cloneStringMap(opts.ExtraEnv)
-	if opts.SourceEnv != nil {
-		opts.SourceEnv = append([]string(nil), opts.SourceEnv...)
-	}
+	opts.SourceEnv = runtime.CloneEnv(opts.SourceEnv)
 	if opts.MaxInputBytes < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("MaxInputBytes must not be negative"))
 	}

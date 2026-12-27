@@ -249,9 +249,7 @@ func New(cfg Config) (*Backend, error) {
 		}
 		cfg.ModelOptions = normalized
 	}
-	if cfg.Source != nil {
-		cfg.Source = append([]string(nil), cfg.Source...)
-	}
+	cfg.Source = runtime.CloneEnv(cfg.Source)
 	if cfg.ToolDirs != nil {
 		cfg.ToolDirs = append([]string(nil), cfg.ToolDirs...)
 	}
@@ -776,7 +774,7 @@ func (b *Backend) effectiveSource() []string {
 	if source == nil {
 		source = os.Environ()
 	}
-	source = append([]string(nil), source...)
+	source = runtime.CloneEnv(source)
 	if b.cfg.PathEnv != "" {
 		source = setEnvValue(source, "PATH", b.cfg.PathEnv)
 	}
@@ -803,7 +801,7 @@ func (b *Backend) effectivePathEnv() string {
 	if value, ok := lookupEnvValue(b.effectiveSource(), "PATH"); ok {
 		return value
 	}
-	return os.Getenv("PATH")
+	return ""
 }
 
 func (b *Backend) buildEnvironment() (*runtime.Environment, error) {
