@@ -28,15 +28,18 @@ type attachmentSource struct {
 	collector *material.Collector
 }
 
-func wrapAttachments(base review.InputSource, attachments []string) review.InputSource {
+func wrapAttachments(base review.InputSource, attachments []string, limits material.Limits) review.InputSource {
 	if len(attachments) == 0 {
 		return base
+	}
+	if limits == (material.Limits{}) {
+		limits = material.DefaultLimits()
 	}
 	return attachmentSource{
 		base: base,
 		collector: material.New(material.Options{
 			Attachments: append([]string(nil), attachments...),
-			Limits:      material.DefaultLimits(),
+			Limits:      limits,
 		}),
 	}
 }

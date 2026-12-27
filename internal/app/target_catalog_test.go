@@ -37,6 +37,16 @@ func TestNewTargetCatalogRejectsInvalidDefinitions(t *testing.T) {
 			want:        "invalid integration ID",
 		},
 		{
+			name:        "padded integration ID",
+			definitions: []TargetDefinition{{IntegrationID: " local ", Kind: TargetKindMaterial, Preparer: preparer}},
+			want:        "invalid integration ID",
+		},
+		{
+			name:        "reserved local change integration",
+			definitions: []TargetDefinition{{IntegrationID: LocalIntegrationID, Kind: TargetKindChange, Preparer: preparer}},
+			want:        "reserved",
+		},
+		{
 			name:        "invalid kind",
 			definitions: []TargetDefinition{{IntegrationID: "local", Kind: TargetKind("bogus"), Preparer: preparer}},
 			want:        "invalid target kind",

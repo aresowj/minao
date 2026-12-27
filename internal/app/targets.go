@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,10 +124,13 @@ func (c ChangeTarget) Validate() error {
 		return review.WrapError(review.ClassInvalidRequest, op,
 			errors.New("integration_id is required and must not contain whitespace or control characters"))
 	}
-	host := strings.TrimSpace(c.Host)
-	if host == "" || strings.Contains(host, "://") || strings.ContainsAny(host, "/\\ \t\r\n\x00") {
+	if c.IntegrationID == LocalIntegrationID {
 		return review.WrapError(review.ClassInvalidRequest, op,
-			errors.New("host must be a non-empty host name"))
+			errors.New("integration_id \"local\" is reserved for local targets"))
+	}
+	if !validHost(c.Host) {
+		return review.WrapError(review.ClassInvalidRequest, op,
+			errors.New("host must be a non-empty host name with optional port"))
 	}
 	if !validOpaqueLocator(c.Project) {
 		return review.WrapError(review.ClassInvalidRequest, op,
@@ -361,6 +365,73 @@ func validIntegrationID(value string) bool {
 		}
 	}
 	return true
+}
+
+func validHost(value string) bool {
+	if value == "" || value != strings.TrimSpace(value) {
+		return false
+	}
+	for _, r := range value {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	if strings.ContainsAny(value, "/\\@?#") {
+		return false
+	}
+	var host, port string
+	if strings.HasPrefix(value, "[") {
+		end := strings.IndexByte(value, ']')
+		if end <= 1 {
+			return false
+		}
+		addr := value[1:end]
+		if net.ParseIP(addr) == nil || !strings.Contains(addr, ":") {
+			return false
+		}
+		rest := value[end+1:]
+		if rest != "" {
+			if !strings.HasPrefix(rest, ":") {
+				return false
+			}
+			port = rest[1:]
+			if port == "" {
+				return false
+			}
+		}
+		host = "[" + addr + "]"
+	} else {
+		if strings.ContainsAny(value, "[]") {
+			return false
+		}
+		host = value
+		if idx := strings.IndexByte(value, ':'); idx >= 0 {
+			host = value[:idx]
+			port = value[idx+1:]
+			if strings.Contains(port, ":") || port == "" {
+				return false
+			}
+		}
+		if host == "" {
+			return false
+		}
+		for _, r := range host {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+				r == '-' || r == '.' || r == '_') {
+				return false
+			}
+		}
+		if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
+			return false
+		}
+	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+	}
+	return host != ""
 }
 
 func validOpaqueLocator(value string) bool {

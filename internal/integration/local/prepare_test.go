@@ -454,6 +454,100 @@ func TestPrepareGitCleansUpOnError(t *testing.T) {
 	}
 }
 
+func TestPrepareGitBaseFromRepositorySubdirectory(t *testing.T) {
+	repo := newLocalGitRepo(t)
+	repo.commit(map[string]string{"src/base.go": "base\n"}, "base")
+	repo.run("checkout", "-q", "-b", "feature")
+	repo.commit(map[string]string{"src/feat.go": "feat\n"}, "feat")
+	subdir := filepath.Join(repo.dir, "nested", "work")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
+	preparer := NewPreparer(Options{RepoDir: subdir, TempParent: t.TempDir()})
+	prepared, err := preparer.Prepare(context.Background(), gitTarget(app.GitModeBase, "main"), app.PrepareOptions{RequestID: "req-subdir-base"})
+	if err != nil {
+		t.Fatalf("Prepare(base from subdir): %v", err)
+	}
+	if prepared.Snapshot == nil || prepared.Skip != nil {
+		t.Fatalf("base from subdir resources = %+v", prepared)
+	}
+	collected, err := prepared.Source.Collect(context.Background(), prepared.Request)
+	if err != nil {
+		t.Fatalf("Collect(base from subdir): %v", err)
+	}
+	assertContextContains(t, collected, "git:diff", "+feat")
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestPrepareGitBaseInstructionsIgnoreTargetBaseText(t *testing.T) {
+	repo := newLocalGitRepo(t)
+	baseOID := repo.commit(map[string]string{"src/base.go": "base\n"}, "base")
+	repo.run("checkout", "-q", "-b", "feature")
+	repo.commit(map[string]string{"src/feat.go": "feat\n"}, "feat")
+	repo.run("branch", "trunk", baseOID)
+	repo.run("branch", "release", baseOID)
+	preparer := NewPreparer(Options{RepoDir: repo.dir, TempParent: t.TempDir()})
+
+	var instructions []string
+	for _, base := range []string{"trunk", "release"} {
+		prepared, err := preparer.Prepare(context.Background(), gitTarget(app.GitModeBase, base), app.PrepareOptions{RequestID: "req-" + base})
+		if err != nil {
+			t.Fatalf("Prepare(base %s): %v", base, err)
+		}
+		if prepared.Request.Metadata["base"] != base {
+			t.Fatalf("metadata base = %q, want %q", prepared.Request.Metadata["base"], base)
+		}
+		if strings.Contains(prepared.Request.Instructions, base) {
+			t.Fatalf("instructions contain target-supplied base %q: %s", base, prepared.Request.Instructions)
+		}
+		instructions = append(instructions, prepared.Request.Instructions)
+		if err := prepared.Close(); err != nil {
+			t.Fatalf("Close(base %s): %v", base, err)
+		}
+	}
+	if instructions[0] != instructions[1] {
+		t.Fatalf("instructions varied with target base: %q vs %q", instructions[0], instructions[1])
+	}
+}
+
+func TestPrepareGitAttachmentsHonorConfiguredLimits(t *testing.T) {
+	repo := newLocalGitRepo(t)
+	repo.commit(map[string]string{"src/base.go": "base\n"}, "base")
+	repo.run("checkout", "-q", "-b", "feature")
+	repo.commit(map[string]string{"src/feat.go": "feat\n"}, "feat")
+	imageDir := t.TempDir()
+	first := filepath.Join(imageDir, "one.png")
+	second := filepath.Join(imageDir, "two.png")
+	writeLocalPNG(t, first)
+	writeLocalPNG(t, second)
+	preparer := NewPreparer(Options{
+		RepoDir:    repo.dir,
+		TempParent: t.TempDir(),
+		Limits:     material.Limits{MaxAttachments: 1},
+	})
+	for _, target := range []app.TargetSpec{
+		gitTarget(app.GitModeChanges, "", first, second),
+		gitTarget(app.GitModeBase, "main", first, second),
+	} {
+		prepared, err := preparer.Prepare(context.Background(), target, app.PrepareOptions{RequestID: "req-git-limits"})
+		if err != nil {
+			t.Fatalf("Prepare(%s): %v", target.Git.Mode, err)
+		}
+		if _, err := prepared.Source.Collect(context.Background(), prepared.Request); !errors.Is(err, review.ErrInvalidRequest) ||
+			!strings.Contains(err.Error(), "too many attachments") {
+			if closeErr := prepared.Close(); closeErr != nil {
+				t.Fatalf("Close(%s): %v", target.Git.Mode, closeErr)
+			}
+			t.Fatalf("%s attachment limit error = %v", target.Git.Mode, err)
+		}
+		if err := prepared.Close(); err != nil {
+			t.Fatalf("Close(%s): %v", target.Git.Mode, err)
+		}
+	}
+}
+
 func contextText(ctx review.ReviewContext, label string) string {
 	for _, block := range ctx.Text {
 		if block.Label == label {

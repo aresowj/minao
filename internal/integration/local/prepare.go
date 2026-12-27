@@ -135,7 +135,7 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	if err != nil {
 		return nil, err
 	}
-	wrapped := wrapAttachments(source, target.Attachments)
+	wrapped := wrapAttachments(source, target.Attachments, p.materialLimits())
 	if changes.Empty() && len(target.Attachments) == 0 {
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
 		return &app.PreparedTarget{Request: request, Source: wrapped, Skip: &skip}, nil
@@ -144,7 +144,10 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 }
 
 func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts app.PrepareOptions) (*app.PreparedTarget, error) {
-	repoDir := p.repoDir()
+	repoDir, err := gitinput.RepositoryRoot(ctx, p.repoDir())
+	if err != nil {
+		return nil, err
+	}
 	baseRef := strings.TrimSpace(target.Base)
 	headOID, err := gitinput.ResolveCommit(ctx, repoDir, "HEAD")
 	if err != nil {
@@ -164,6 +167,7 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 		return nil, err
 	}
 	subject := fmt.Sprintf("local Git changes from %s", baseRef)
+	instructions := fmt.Sprintf(gitInstructions, "local Git base changes")
 	changes, err := source.Changes(ctx)
 	if err != nil {
 		return nil, err
@@ -172,7 +176,7 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 		request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 			"input_mode": "base",
 			"base":       baseRef,
-		}, fmt.Sprintf(gitInstructions, subject))
+		}, instructions)
 		if err != nil {
 			return nil, err
 		}
@@ -196,11 +200,11 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 		}
 	}()
 	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
-	wrapped = wrapAttachments(wrapped, target.Attachments)
+	wrapped = wrapAttachments(wrapped, target.Attachments, p.materialLimits())
 	request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 		"input_mode": "base",
 		"base":       baseRef,
-	}, fmt.Sprintf(gitInstructions, subject))
+	}, instructions)
 	if err != nil {
 		return nil, err
 	}

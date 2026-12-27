@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -35,12 +34,15 @@ var _ TargetPreparer = (*TargetCatalog)(nil)
 func NewTargetCatalog(definitions ...TargetDefinition) (*TargetCatalog, error) {
 	catalog := &TargetCatalog{preparers: make(map[TargetKey]TargetPreparer, len(definitions))}
 	for i, def := range definitions {
-		integrationID := strings.TrimSpace(def.IntegrationID)
+		integrationID := def.IntegrationID
 		if !validIntegrationID(integrationID) {
 			return nil, fmt.Errorf("target catalog: definition %d has invalid integration ID %q", i, def.IntegrationID)
 		}
 		if !def.Kind.Valid() {
 			return nil, fmt.Errorf("target catalog: definition %d has invalid target kind %q", i, def.Kind)
+		}
+		if integrationID == LocalIntegrationID && def.Kind == TargetKindChange {
+			return nil, fmt.Errorf("target catalog: definition %d uses reserved integration ID %q for kind %q", i, integrationID, def.Kind)
 		}
 		if def.Preparer == nil {
 			return nil, fmt.Errorf("target catalog: definition %q/%q has no preparer", integrationID, def.Kind)

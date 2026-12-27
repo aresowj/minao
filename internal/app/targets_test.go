@@ -23,6 +23,9 @@ func TestTargetSpecValidatesTaggedUnion(t *testing.T) {
 		{Kind: TargetKindChange, Change: &ChangeTarget{
 			IntegrationID: "fixture", Host: "forge.example.test", Project: "group/sub/project", ChangeID: "MR-17",
 		}},
+		{Kind: TargetKindChange, Change: &ChangeTarget{
+			IntegrationID: "github", Host: "github.com:8443", Project: "owner/repo", ChangeID: "42",
+		}},
 	}
 	for i, target := range valid {
 		if err := target.Validate(); err != nil {
@@ -35,7 +38,7 @@ func TestTargetSpecValidatesTaggedUnion(t *testing.T) {
 	if got := (TargetSpec{Kind: TargetKindGit}).IntegrationID(); got != LocalIntegrationID {
 		t.Fatalf("git integration = %q", got)
 	}
-	if got := valid[len(valid)-1].IntegrationID(); got != "fixture" {
+	if got := valid[6].IntegrationID(); got != "fixture" {
 		t.Fatalf("change integration = %q", got)
 	}
 
@@ -63,8 +66,16 @@ func TestTargetSpecValidatesTaggedUnion(t *testing.T) {
 		{"git NUL attachment", TargetSpec{Kind: TargetKindGit, Git: &GitTarget{Mode: GitModeChanges, Attachments: []string{"a\x00b"}}}},
 		{"change missing integration", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{Host: "github.com", Project: "a/b", ChangeID: "1"}}},
 		{"change invalid integration", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "bad/id", Host: "github.com", Project: "a/b", ChangeID: "1"}}},
+		{"change reserved local integration", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "local", Host: "github.com", Project: "a/b", ChangeID: "1"}}},
+		{"change padded local integration", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: " local ", Host: "github.com", Project: "a/b", ChangeID: "1"}}},
 		{"change missing host", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Project: "a/b", ChangeID: "1"}}},
 		{"change host scheme", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "https://github.com", Project: "a/b", ChangeID: "1"}}},
+		{"change untrimmed host", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: " github.com ", Project: "a/b", ChangeID: "1"}}},
+		{"change host userinfo", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com@evil.example", Project: "a/b", ChangeID: "1"}}},
+		{"change host query", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com?x=1", Project: "a/b", ChangeID: "1"}}},
+		{"change host fragment", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com#fragment", Project: "a/b", ChangeID: "1"}}},
+		{"change host escape", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com\x1b", Project: "a/b", ChangeID: "1"}}},
+		{"change host bad port", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com:99999", Project: "a/b", ChangeID: "1"}}},
 		{"change missing project", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com", ChangeID: "1"}}},
 		{"change option change ID", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com", Project: "a/b", ChangeID: "--pr"}}},
 		{"change NUL project", TargetSpec{Kind: TargetKindChange, Change: &ChangeTarget{IntegrationID: "github", Host: "github.com", Project: "a\x00b", ChangeID: "1"}}},

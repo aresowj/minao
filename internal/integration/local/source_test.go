@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/aresowj/minao/internal/input/material"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -67,7 +68,7 @@ func TestWrapAttachmentsCombinesAndValidatesSources(t *testing.T) {
 		Text:        []review.LabeledText{{Label: "a.txt", Text: "body"}},
 		Limitations: []string{"skipped one entry"},
 	}}
-	wrapped := wrapAttachments(base, []string{imagePath})
+	wrapped := wrapAttachments(base, []string{imagePath}, material.DefaultLimits())
 	collected, err := wrapped.Collect(context.Background(), sourceRequest())
 	if err != nil {
 		t.Fatalf("Collect: %v", err)
@@ -86,7 +87,7 @@ func TestWrapAttachmentsCombinesAndValidatesSources(t *testing.T) {
 	writeLocalFile(t, badPath, []byte("not an image"))
 	bad := wrapAttachments(&stubInputSource{collected: review.ReviewContext{
 		Text: []review.LabeledText{{Label: "a.txt", Text: "body"}},
-	}}, []string{badPath})
+	}}, []string{badPath}, material.DefaultLimits())
 	if _, err := bad.Collect(context.Background(), sourceRequest()); !errors.Is(err, review.ErrInvalidRequest) {
 		t.Fatalf("malformed attachment error = %v", err)
 	}
@@ -98,11 +99,11 @@ func TestWrapAttachmentsCombinesAndValidatesSources(t *testing.T) {
 
 func TestWrapAttachmentsNoopAndBaseErrors(t *testing.T) {
 	base := &stubInputSource{collected: review.ReviewContext{Text: []review.LabeledText{{Label: "a", Text: "b"}}}}
-	if got := wrapAttachments(base, nil); got != base {
+	if got := wrapAttachments(base, nil, material.DefaultLimits()); got != base {
 		t.Fatalf("empty attachments wrapped source: %T", got)
 	}
 	sentinel := errors.New("base failed")
-	failing := wrapAttachments(&stubInputSource{err: sentinel}, []string{"ignored.png"})
+	failing := wrapAttachments(&stubInputSource{err: sentinel}, []string{"ignored.png"}, material.DefaultLimits())
 	if _, err := failing.Collect(context.Background(), sourceRequest()); !errors.Is(err, sentinel) {
 		t.Fatalf("base error = %v, want sentinel", err)
 	}
