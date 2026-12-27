@@ -228,6 +228,8 @@ func TestReviewInvalidCombinationsRejectedBeforeIO(t *testing.T) {
 		{"review", "--pr", "42", "--publish", "--reviewer", "not-a-handle"},
 		{"review", "--base", "   "},
 		{"review", "--attach"},
+		{"review", inputPath, "--preview-files"},
+		{"review", inputPath, "--exclude", "{a,b}"},
 	}
 	for _, args := range cases {
 		code, stdout, stderr := runCLIWithOptions(t, opts, args...)
@@ -317,6 +319,36 @@ func TestReviewExitCodesDryRunAndDefaultReadOnly(t *testing.T) {
 	}
 }
 
+func TestReviewDryRunPreviewFilesIsRedactedAndOptIn(t *testing.T) {
+	const secret = "synthetic-cli-preview-secret-864"
+	opts := isolatedOptions(t)
+	opts.Discovery = allAuthDiscovery(t)
+	opts.Stdin = strings.NewReader("")
+	inputPath := filepath.Join(opts.WorkDir, "notes.txt")
+	writeCLIFile(t, inputPath, "before\nAPI_KEY="+secret+"\n")
+	opts.Backends = map[string]review.Backend{"commandcode": &testBackend{id: "opencode"}}
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--dry-run", "--preview-files", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("dry-run preview-files = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, secret) {
+		t.Fatalf("preview leaked secret: %s", stdout)
+	}
+	if !strings.Contains(stdout, "API_KEY=[REDACTED]") || !strings.Contains(stdout, `"preview"`) {
+		t.Fatalf("preview missing redacted content: %s", stdout)
+	}
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--dry-run", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("dry-run without preview-files = %d stderr=%q", code, stderr)
+	}
+	if strings.Contains(stdout, "API_KEY") || strings.Contains(stdout, secret) {
+		t.Fatalf("dry-run previewed content without opt-in: %s", stdout)
+	}
+}
+
 func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	opts := isolatedOptions(t)
@@ -325,8 +357,12 @@ func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	backend := &testBackend{id: "opencode"}
 	opts.Backends = map[string]review.Backend{"commandcode": backend}
 
+	const secret = "synthetic-cli-git-secret-135"
 	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty change\n")
 	writeCLIFile(t, filepath.Join(repo.dir, "untracked.txt"), "new file\n")
+	writeCLIFile(t, filepath.Join(repo.dir, ".env.local"), "DEEPSEEK_API_KEY="+secret+"\n")
+	writeCLIFile(t, filepath.Join(repo.dir, ".env.untracked"), "TOKEN="+secret+"\n")
+	gitCLI(t, repo.dir, "add", ".env.local")
 	code, stdout, stderr := runCLIWithOptions(t, opts,
 		"review", "--changes", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
 	if code != ExitSuccess {
@@ -349,6 +385,16 @@ func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	if !strings.Contains(joinText(req.Context.Text, "git:changed-files"), "untracked.txt") {
 		t.Fatalf("--changes files = %+v", req.Context.Text)
 	}
+	for _, leaked := range []string{secret, ".env.local", ".env.untracked"} {
+		for _, block := range req.Context.Text {
+			if strings.Contains(block.Text, leaked) {
+				t.Fatalf("--changes material leaked %q: %+v", leaked, req.Context.Text)
+			}
+		}
+	}
+	if joined := strings.Join(req.Context.Limitations, "\n"); strings.Contains(joined, secret) || !strings.Contains(joined, "skipped secret file Git path") {
+		t.Fatalf("--changes limitations = %q", joined)
+	}
 
 	// Stage a change for --staged.
 	gitCLI(t, repo.dir, "add", "f.txt")
@@ -364,6 +410,11 @@ func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	}
 	if !strings.Contains(joinText(last.Context.Text, "git:diff"), "+dirty change") {
 		t.Fatalf("--staged diff = %+v", last.Context.Text)
+	}
+	for _, block := range last.Context.Text {
+		if strings.Contains(block.Text, secret) || strings.Contains(block.Text, ".env.local") {
+			t.Fatalf("--staged material leaked secret path/value: %+v", last.Context.Text)
+		}
 	}
 
 	// Use a clean checkout for --base review.

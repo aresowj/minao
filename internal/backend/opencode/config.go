@@ -265,8 +265,6 @@ func BuildConfig(options ConfigOptions) (HarnessConfig, error) {
 		PermissionRule{Action: "read", Resource: "*.env.example", Effect: "allow"},
 		PermissionRule{Action: "glob", Resource: "*", Effect: "allow"},
 		PermissionRule{Action: "grep", Resource: "*", Effect: "allow"},
-		PermissionRule{Action: "webfetch", Resource: "*", Effect: "allow"},
-		PermissionRule{Action: "websearch", Resource: "*", Effect: "allow"},
 		PermissionRule{Action: "skill", Resource: "*", Effect: "allow"},
 	)
 	if readOnly {
@@ -309,6 +307,12 @@ func BuildConfig(options ConfigOptions) (HarnessConfig, error) {
 			PermissionRule{Action: "shell", Resource: "git *--ext-diff*", Effect: "deny"},
 		)
 	}
+	// Arbitrary outbound agent tools are denied by default in every mode.
+	// Intended model-provider API transport is unaffected by tool rules.
+	rules = append(rules,
+		PermissionRule{Action: "webfetch", Resource: "*", Effect: "deny"},
+		PermissionRule{Action: "websearch", Resource: "*", Effect: "deny"},
+	)
 	rules = append(rules, PermissionRule{Action: "question", Resource: "*", Effect: "deny"})
 	if readOnly {
 		rules = append(rules, PermissionRule{Action: "subagent", Resource: "*", Effect: "deny"})

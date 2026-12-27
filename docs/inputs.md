@@ -5,6 +5,50 @@ without invoking `git` or `gh`. Collection is read-only: it reads the supplied
 paths and never writes or modifies them. The resulting `review.ReviewContext`
 has `Git == nil` and is safe to use outside a repository.
 
+## Input privacy and filtering
+
+All input sources (Git changes, staged index, base/branch and PR diffs, explicit
+files, folder walks, and stdin) share one privacy policy in
+`internal/input/privacy` before material is passed to a provider:
+
+- Built-in sensitive paths are always skipped: `.env*` files (except
+  `.env.example`, `.env.sample`, and `.env.template`), credential files such as
+  `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `.htpasswd`, `auth.json`,
+  SSH keys, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.jks`, `.keystore`,
+  `*.secret`; secret directories `.ssh`, `.aws`, `.gnupg`; and generated/vendor
+  directories (`build`, `dist`, `vendor`, `node_modules`, etc.). `.git` is
+  skipped silently.
+- Renames are filtered using both old and new paths, so renaming a sensitive
+  path to a safe name (or vice versa) is skipped as a whole.
+- Collected content is redacted line by line before transport. Sensitive
+  assignments (`API_KEY=...`, JSON/YAML secret fields), bearer/basic
+  credentials, URL userinfo, known token shapes, and private-key blocks are
+  replaced with `[REDACTED]`/`[REDACTED PRIVATE KEY]`. Unified diffs are
+  filtered too, including deleted (`-`) lines, so removing a committed secret
+  cannot send the removed value to the provider.
+- Skipped paths, redacted content, excluded paths, and ignored files are
+  reported in `ReviewContext.Limitations` with secret-free messages. A source
+  that collects nothing after filtering fails with `no review material
+  collected` rather than sending empty or secret material.
+- Trusted exclusions are read only from trusted configuration (`exclusions` in
+  version 2 `config.json`) and a `.minaoignore` file in the trusted
+  configuration root (also `.minao/.minaoignore`). They use the same
+  gitignore-like glob syntax as nested `.gitignore` files, but exclusions can
+  only narrow collection: negation lines are ignored, built-in secret rules
+  always win, and an untrusted repository `.gitignore`, `.minaoignore`, or
+  `.minao/config.json` can never widen the policy. Invalid patterns,
+  symlinks, oversized files, or non-UTF-8 `.minaoignore` files fail closed.
+- `includeUntracked` (trusted version 2 config) and `--no-untracked` /
+  `--include-untracked` control whether `--changes` adds untracked files; the
+  default remains inclusion. `--exclude <glob>` adds trusted CLI exclusions.
+- Dry-run previews omit content by default. `--dry-run --preview-files` opts
+  into a bounded redacted preview of collected text blocks (still no model call
+  or publication), with per-block and total byte limits and control-character
+  escaping.
+- Agent outbound tools (`webfetch`/`websearch` for OpenCode and
+  `WebFetch`/`WebSearch` for Claude) are denied by default in generated
+  permissions while model-provider API transport remains unchanged.
+
 ## Collector API
 
 ```go
@@ -14,6 +58,7 @@ collector := material.New(material.Options{
     Stdin:       os.Stdin,
     StdinLabel:  "stdin", // optional; defaults to "stdin"
     Limits:      material.DefaultLimits(),
+    Exclusions:  []string{"docs/private/**"}, // trusted narrowing globs
 })
 ctx, err := collector.Collect(reqCtx, reviewRequest)
 ```

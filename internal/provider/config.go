@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/input/privacy"
 )
 
 const (
@@ -144,6 +145,13 @@ type Config struct {
 	Registry            *Registry
 	ProjectInstructions string `json:"-"`
 	Settings            Settings
+	// Exclusions are trusted narrowing path exclusions loaded from trusted
+	// configuration and a trusted .minaoignore file. Untrusted repository files
+	// are never interpreted as policy.
+	Exclusions []string
+	// IncludeUntracked overrides untracked-file inclusion for local --changes
+	// when non-nil. Nil preserves the legacy default (include untracked files).
+	IncludeUntracked *bool
 	// Profiles holds merged named profile definitions by name. Higher
 	// precedence layers replace a same-named profile as a whole record.
 	Profiles map[string]ReviewProfile
@@ -155,6 +163,20 @@ type Config struct {
 	// was supplied by the selected profile rather than a top-level config or
 	// CLI override.
 	providerFromProfile bool
+}
+
+// InputExclusions returns a defensive copy of trusted exclusion patterns.
+func (c Config) InputExclusions() []string {
+	return append([]string(nil), c.Exclusions...)
+}
+
+// IncludeUntrackedEnabled reports whether local working-tree collection should
+// include untracked files. The zero configuration preserves the legacy default.
+func (c Config) IncludeUntrackedEnabled() bool {
+	if c.IncludeUntracked == nil {
+		return true
+	}
+	return *c.IncludeUntracked
 }
 
 // LoadOptions controls configuration discovery and trust.
@@ -184,8 +206,12 @@ type configDocument struct {
 	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
 	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
 	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
-	Providers    map[string]Provider      `json:"providers,omitempty"`
-	Aliases      map[string]string        `json:"aliases,omitempty"`
+	// Exclusions are trusted narrowing path exclusions. IncludeUntracked
+	// controls whether local working-tree collection adds untracked files.
+	Exclusions       []string            `json:"exclusions,omitempty"`
+	IncludeUntracked *bool               `json:"includeUntracked,omitempty"`
+	Providers        map[string]Provider `json:"providers,omitempty"`
+	Aliases          map[string]string   `json:"aliases,omitempty"`
 
 	// permissionsSet records whether the document contained a permissions
 	// key, including {} or {"shell":""}, so an explicit record can narrow a
@@ -285,6 +311,33 @@ func Load(opts LoadOptions) (Config, error) {
 	if err := reg.Validate(); err != nil {
 		return Config{}, err
 	}
+
+	var exclusions []string
+	var includeUntracked *bool
+	for _, layer := range layers {
+		normalized, err := privacy.NormalizeExclusions(layer.doc.Exclusions)
+		if err != nil {
+			return Config{}, fmt.Errorf("%s: %w", layer.source, err)
+		}
+		exclusions = appendUniqueStrings(exclusions, normalized...)
+		if layer.doc.IncludeUntracked != nil {
+			value := *layer.doc.IncludeUntracked
+			includeUntracked = &value
+		}
+	}
+	if projectRoot != "" {
+		patterns, err := readTrustedMinAignore(projectRoot)
+		if err != nil {
+			return Config{}, fmt.Errorf("trusted .minaoignore: %w", err)
+		}
+		exclusions = appendUniqueStrings(exclusions, patterns...)
+	}
+	normalizedExclusions, err := privacy.NormalizeExclusions(exclusions)
+	if err != nil {
+		return Config{}, fmt.Errorf("trusted exclusions: %w", err)
+	}
+	config.Exclusions = normalizedExclusions
+	config.IncludeUntracked = includeUntracked
 
 	// Profile definitions merge by name as whole records. A higher layer
 	// replaces a same-named lower definition without field inheritance.
@@ -410,6 +463,11 @@ func Load(opts LoadOptions) (Config, error) {
 func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
 	out := c
 	out.Sources = append([]string(nil), c.Sources...)
+	out.Exclusions = append([]string(nil), c.Exclusions...)
+	if c.IncludeUntracked != nil {
+		value := *c.IncludeUntracked
+		out.IncludeUntracked = &value
+	}
 	if out.Registry == nil {
 		return Config{}, fmt.Errorf("config registry is nil")
 	}
@@ -547,6 +605,16 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 		// must still replace a lower-precedence policy rather than be ignored.
 		doc.Permissions.Shell = ReviewShellReadOnly
 	}
+	_, hasExclusions := rawKeys["exclusions"]
+	_, hasIncludeUntracked := rawKeys["includeUntracked"]
+	if doc.Version <= ConfigVersionV1 && (hasExclusions || hasIncludeUntracked || len(doc.Exclusions) > 0 || doc.IncludeUntracked != nil) {
+		return nil, false, fmt.Errorf("parse config %s: exclusions and includeUntracked require config version %d", path, ConfigVersion)
+	}
+	normalizedExclusions, err := privacy.NormalizeExclusions(doc.Exclusions)
+	if err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	doc.Exclusions = normalizedExclusions
 	return &doc, true, nil
 }
 
@@ -624,6 +692,24 @@ func applyRegistryOverlay(reg *Registry, builtinProviders, builtinAliases map[st
 		reg.Aliases[alias] = target
 	}
 	return nil
+}
+
+func appendUniqueStrings(base []string, extra ...string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, item := range base {
+		seen[item] = true
+	}
+	for _, item := range extra {
+		if seen[item] {
+			continue
+		}
+		seen[item] = true
+		base = append(base, item)
+	}
+	return base
 }
 
 func sortedConfigKeys[V any](m map[string]V) []string {

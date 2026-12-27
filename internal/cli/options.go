@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aresowj/minao/internal/backend"
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/output"
@@ -102,6 +103,12 @@ type ReviewOptions struct {
 	Fix             bool
 	DryRun          bool
 	Repo            string
+	// Exclusions are trusted narrowing path patterns from --exclude.
+	Exclusions []string
+	// IncludeUntracked overrides trusted configuration for --changes when set.
+	IncludeUntracked *bool
+	// PreviewFiles opts a dry run into a bounded, redacted material preview.
+	PreviewFiles bool
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -159,6 +166,12 @@ func (o *ReviewOptions) Validate() error {
 	}
 	if o.DryRun && o.Fix {
 		return errors.New("--dry-run cannot be combined with --fix")
+	}
+	if o.PreviewFiles && !o.DryRun {
+		return errors.New("--preview-files requires --dry-run")
+	}
+	if _, err := privacy.NormalizeExclusions(o.Exclusions); err != nil {
+		return fmt.Errorf("invalid --exclude: %w", err)
 	}
 	if o.Publish && !o.PRSet {
 		return errors.New("--publish requires --pr from a validated GitHub pull request")
@@ -356,6 +369,31 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.AllowShell = append(opts.AllowShell, value)
+		case "exclude":
+			value, err := flagValue(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Exclusions = append(opts.Exclusions, value)
+		case "untracked", "include-untracked":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.IncludeUntracked = &v
+		case "no-untracked":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			included := !v
+			opts.IncludeUntracked = &included
+		case "preview-files":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.PreviewFiles = v
 		case "format":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {

@@ -27,9 +27,11 @@ const (
 // trusted material collector limit override; its zero value selects
 // material.DefaultLimits.
 type Options struct {
-	RepoDir    string
-	TempParent string
-	Limits     material.Limits
+	RepoDir          string
+	TempParent       string
+	Limits           material.Limits
+	Exclusions       []string
+	IncludeUntracked *bool
 }
 
 // Preparer implements app.TargetPreparer for local material and Git targets.
@@ -98,6 +100,7 @@ func (p *Preparer) prepareMaterial(target *app.MaterialTarget, opts app.PrepareO
 		Stdin:       target.Stdin,
 		StdinLabel:  target.StdinLabel,
 		Limits:      p.materialLimits(),
+		Exclusions:  append([]string(nil), p.opts.Exclusions...),
 	})
 	request, err := app.BuildReviewRequest(opts, "", "", "supplied review material", map[string]string{
 		"input_mode": "material",
@@ -121,6 +124,10 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
 		RepoDir: p.repoDir(),
 		Mode:    mode,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: append([]string(nil), p.opts.Exclusions...),
+			IncludeUntracked:  cloneBoolPtr(p.opts.IncludeUntracked),
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -162,6 +169,9 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 		Mode:    gitinput.LocalBranch,
 		Base:    baseOID,
 		Head:    headOID,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: append([]string(nil), p.opts.Exclusions...),
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -221,4 +231,12 @@ func (p *Preparer) repoDir() string {
 		return "."
 	}
 	return p.opts.RepoDir
+}
+
+func cloneBoolPtr(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
 }

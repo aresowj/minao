@@ -568,3 +568,92 @@ func TestCollectHonorsCancellation(t *testing.T) {
 		t.Fatalf("expected zero context on cancellation, got %+v", got)
 	}
 }
+
+func TestCollectPrivacyFiltersExplicitStdinContentAndTrustedExclusions(t *testing.T) {
+	const secret = "synthetic-material-secret-value-987"
+	root := t.TempDir()
+	t.Chdir(root)
+	writeMaterialFile(t, root, "safe.txt", []byte("before\nAPI_KEY="+secret+"\nafter\n"))
+	writeMaterialFile(t, root, "private/plan.md", []byte("private plan\n"))
+	writeMaterialFile(t, root, "keep.md", []byte("keep\n"))
+	writeMaterialFile(t, root, ".env.local", []byte("DEEPSEEK_API_KEY="+secret+"\n"))
+
+	ctx, err := collectMaterial(t, Options{
+		Inputs:     []string{"safe.txt", "private", "keep.md", "-"},
+		Stdin:      strings.NewReader("Authorization: Bearer " + secret + "\n"),
+		Exclusions: []string{"private/**"},
+	})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	got := labelSet(ctx)
+	if _, ok := got["private/plan.md"]; ok {
+		t.Fatalf("trusted excluded path was collected: %v", labelsOf(ctx))
+	}
+	if got["safe.txt"] == "" || strings.Contains(got["safe.txt"], secret) {
+		t.Fatalf("explicit file secret not redacted: %q", got["safe.txt"])
+	}
+	if !strings.Contains(got["safe.txt"], "API_KEY=[REDACTED]") || !strings.Contains(got["safe.txt"], "before") || !strings.Contains(got["safe.txt"], "after") {
+		t.Fatalf("explicit file redaction altered safe content: %q", got["safe.txt"])
+	}
+	if got["stdin"] == "" || strings.Contains(got["stdin"], secret) {
+		t.Fatalf("stdin secret not redacted: %q", got["stdin"])
+	}
+	joinedLimitations := strings.Join(ctx.Limitations, "\n")
+	if strings.Contains(joinedLimitations, secret) {
+		t.Fatalf("limitations leaked secret value:\n%s", joinedLimitations)
+	}
+	for _, want := range []string{
+		`redacted sensitive content in "safe.txt"`,
+		`redacted sensitive content in "stdin"`,
+		`skipped excluded path "private/plan.md"`,
+	} {
+		if !strings.Contains(joinedLimitations, want) {
+			t.Fatalf("limitations missing %q:\n%s", want, joinedLimitations)
+		}
+	}
+
+	// An explicit secret path is skipped with a secret-free limitation.
+	ctx, err = collectMaterial(t, Options{Inputs: []string{".env.local", "keep.md"}})
+	if err != nil {
+		t.Fatalf("Collect explicit secret: %v", err)
+	}
+	if _, ok := labelSet(ctx)[".env.local"]; ok {
+		t.Fatal("explicit secret path was collected")
+	}
+	limitations := strings.Join(ctx.Limitations, "\n")
+	if !strings.Contains(limitations, `skipped secret file ".env.local"`) || strings.Contains(limitations, secret) {
+		t.Fatalf("explicit secret limitations = %q", limitations)
+	}
+
+	// A sole secret input yields a secret-free invalid-request error.
+	_, err = collectMaterial(t, Options{Inputs: []string{".env.local"}})
+	assertInvalidError(t, err, "no review material collected")
+	if strings.Contains(err.Error(), secret) {
+		t.Fatalf("error leaked secret: %v", err)
+	}
+}
+
+func TestCollectPrivacyRejectsExplicitSymlinkToSecret(t *testing.T) {
+	const secret = "synthetic-symlink-secret-321"
+	root := t.TempDir()
+	t.Chdir(root)
+	writeMaterialFile(t, root, ".env.local", []byte("API_KEY="+secret+"\n"))
+	writeMaterialFile(t, root, "safe.txt", []byte("safe\n"))
+	link := filepath.Join(root, "innocent.txt")
+	if err := os.Symlink(filepath.Join(root, ".env.local"), link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	ctx, err := collectMaterial(t, Options{Inputs: []string{link, "safe.txt"}})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	got := labelSet(ctx)
+	if len(got) != 1 || got["safe.txt"] != "safe\n" {
+		t.Fatalf("explicit symlink to secret was collected: %+v", got)
+	}
+	joined := strings.Join(ctx.Limitations, "\n")
+	if !strings.Contains(joined, "skipped secret file") || strings.Contains(joined, secret) {
+		t.Fatalf("symlink limitations unsafe: %q", joined)
+	}
+}

@@ -254,9 +254,10 @@ by personal `providers.json`) are described by `schemas/config.schema.json`.
 The embedded `internal/provider/assets/providers.json` file is a full registry
 document described in the Registry schema section above; it is not validated
 by the config schema. Config version 1 keeps its original fields and semantics.
-Version 2 explicitly adds `profile`, `profiles`, and `permissions`; any
-`profile`, `profiles`, or `permissions` field in a version 1 (or unversioned)
-document is rejected, even when empty.
+Version 2 explicitly adds `profile`, `profiles`, `permissions`, `exclusions`,
+and `includeUntracked`; any `profile`, `profiles`, `permissions`, `exclusions`,
+or `includeUntracked` field in a version 1 (or unversioned) document is
+rejected, even when empty.
 
 `config.json` version 1 (personal or trusted project `.minao/config.json`):
 
@@ -373,8 +374,11 @@ review agents. The default is strictly read-only:
   shell can still read files such as `.env`, those tool-level denies are
   defense in depth, not a sandbox boundary. For Claude native review and the
   Claude action path, `full` adds `Bash`, lifts the git read denies, and keeps
-  `ScheduleWakeup`, `WebFetch`, and `WebSearch` denied. Standalone Claude
-  material review stays locked down without shell/file tools.
+  `ScheduleWakeup`, `WebFetch`, and `WebSearch` denied in every mode. Standalone
+  Claude material review stays locked down without shell/file tools.
+  OpenCode read-only and auto-fix permissions deny `webfetch` and `websearch`
+  by default; disabling arbitrary outbound agent tools does not change the
+  intended provider/model API transport.
 
 Permissions merge with normal trusted-configuration precedence (explicit CLI
 flags, trusted project `.minao/config.json`, personal `config.json`, then the
@@ -386,6 +390,43 @@ widen shell permissions; CI reads permissions only from its separate trusted
 policy root and threads them into both local backends and the Claude action
 plan. Review profiles cannot declare or change permissions. Equivalent CLI
 overrides are `--shell-mode` and repeatable `--allow-shell`.
+
+### Input privacy and trusted exclusions (version 2)
+
+Trusted version 2 configuration may narrow collected review material and choose
+whether local working-tree collection includes untracked files:
+
+```json
+{
+  "version": 2,
+  "exclusions": ["docs/private/**", "*.generated.md"],
+  "includeUntracked": false
+}
+```
+
+- `exclusions` is a list of gitignore-like glob patterns (up to 256 entries,
+  each up to 512 characters, no control characters or NUL). Patterns support
+  comments only in `.minaoignore`; brace/extglob/negation widening is not
+  supported, and leading `!` lines are ignored so exclusions can only narrow.
+  Invalid patterns fail configuration loading.
+- A trusted `.minaoignore` file may live at the trusted configuration root
+  (`<TrustedRoot>/.minaoignore` in CI or `MINAO_TRUSTED_ROOT`, or the project
+  root only when `MINAO_TRUST_PROJECT_CONFIG=true` locally), plus
+  `<TrustedRoot>/.minao/.minaoignore`. It must be a regular UTF-8 file without
+  NUL bytes or symlinks, at most 128 KiB. Untrusted repository `.minaoignore`
+  files are never read as policy, and repository `.gitignore` negation cannot
+  override built-in sensitive-path filtering or trusted exclusions.
+- `includeUntracked` defaults to `true` and controls whether `--changes`
+  collects untracked files. Higher-precedence trusted layers override lower
+  ones; the explicit `--include-untracked`/`--no-untracked` flags override
+  configuration.
+- `--exclude <glob>` adds explicit trusted CLI exclusions on top of trusted
+  config and `.minaoignore` patterns for every input mode.
+
+The same built-in path and content filtering applies to every input source
+(including renames and deleted diff lines); see
+[inputs](inputs.md#input-privacy-and-filtering). Skipped paths and redacted
+content are reported as secret-free limitations.
 
 ### Profile opt-in and compatibility
 

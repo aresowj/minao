@@ -325,3 +325,160 @@ func TestLocalSourceNonRepositoryError(t *testing.T) {
 		t.Fatalf("Changes(non-repo) error = %v, want ErrNotRepository", err)
 	}
 }
+
+func TestLocalSourcePrivacyFiltersSecretsDeletedLinesAndRenames(t *testing.T) {
+	ctx := context.Background()
+	const baseSecret = "synthetic-base-secret-111"
+	const currentSecret = "synthetic-current-secret-222"
+	const stagedSecret = "synthetic-staged-secret-333"
+	const untrackedSecret = "synthetic-untracked-secret-444"
+	const stagedFileSecret = "synthetic-staged-file-secret-666"
+
+	repo := newTestRepo(t)
+	repo.commit(map[string]string{
+		"src/app.go":             "API_KEY=" + baseSecret + "\nsafe\n",
+		".env.local":             "DEEPSEEK_API_KEY=" + baseSecret + "\n",
+		".env.old":               "OLD_SECRET=" + baseSecret + "\n",
+		"private/secret-plan.md": "plan\n",
+		"src/unchanged.go":       "package unchanged\n",
+		"config/moved-safe.txt":  "move me\n",
+	}, "base")
+
+	// Unstaged change: one deleted secret line and one added secret line.
+	repo.writeFile("src/app.go", "API_KEY="+currentSecret+"\nsafe\n")
+	// Staged change to a secret file that changes in both cases.
+	repo.writeFile(".env.local", "DEEPSEEK_API_KEY="+stagedSecret+"\n")
+	repo.run("add", ".env.local")
+	// Rename a sensitive path to a safe path (staged) and a safe path to a
+	// sensitive path (staged). Both must be dropped as a whole.
+	repo.run("mv", ".env.old", "renamed-from-secret.txt")
+	repo.run("mv", "config/moved-safe.txt", ".env.renamed")
+	// Trusted exclusion narrows a normal tracked path.
+	repo.writeFile("private/secret-plan.md", "changed plan\n")
+	repo.run("add", "private/secret-plan.md")
+	// Staged content filtering also redacts sensitive lines in normal files.
+	repo.writeFile("src/staged.go", "API_KEY="+stagedFileSecret+"\n")
+	repo.run("add", "src/staged.go")
+	// Untracked sensitive file must also be filtered.
+	repo.writeFile(".env.untracked", "TOKEN="+untrackedSecret+"\n")
+	repo.writeFile("src/untracked.go", "package untracked\n")
+
+	secrets := []string{baseSecret, currentSecret, stagedSecret, untrackedSecret, stagedFileSecret}
+	for _, mode := range []LocalMode{LocalStaged, LocalChanges} {
+		t.Run(string(mode), func(t *testing.T) {
+			source, err := NewLocalSource(LocalOptions{
+				RepoDir: repo.dir,
+				Mode:    mode,
+				DiffOptions: DiffOptions{
+					TrustedExclusions: []string{"private/**"},
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewLocalSource: %v", err)
+			}
+			changes, err := source.Changes(ctx)
+			if err != nil {
+				t.Fatalf("Changes: %v", err)
+			}
+			for _, path := range []string{".env.local", ".env.old", ".env.renamed", ".env.untracked", "renamed-from-secret.txt", "private/secret-plan.md"} {
+				if containsPath(changes.Files, path) {
+					t.Fatalf("%s Files leaked %q: %v", mode, path, changes.Files)
+				}
+				if strings.Contains(changes.Diff, path) || strings.Contains(changes.Stat, path) {
+					t.Fatalf("%s diff/stat leaked %q", mode, path)
+				}
+			}
+			if mode == LocalChanges && !containsPath(changes.Files, "src/untracked.go") {
+				t.Fatalf("changes Files missing safe untracked file: %v", changes.Files)
+			}
+			for _, secret := range secrets {
+				for _, value := range []string{strings.Join(changes.Files, "\n"), changes.Diff, changes.Stat, strings.Join(changes.Limitations, "\n")} {
+					if strings.Contains(value, secret) {
+						t.Fatalf("%s leaked secret value %q into material or limitations", mode, secret)
+					}
+				}
+			}
+			joined := strings.Join(changes.Limitations, "\n")
+			for _, want := range []string{
+				`skipped secret file Git path ".env.local"`,
+				`skipped excluded path Git path "private/secret-plan.md"`,
+				`redacted sensitive content in Git diff`,
+			} {
+				if !strings.Contains(joined, want) {
+					t.Fatalf("%s limitations missing %q:\n%s", mode, want, joined)
+				}
+			}
+			collected, err := source.Collect(ctx, review.ReviewRequest{})
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			if strings.Contains(strings.Join(collected.Limitations, "\n"), baseSecret) || strings.Contains(strings.Join(collected.Limitations, "\n"), stagedSecret) {
+				t.Fatalf("Collect limitations leaked secret: %v", collected.Limitations)
+			}
+			if len(collected.Limitations) == 0 {
+				t.Fatal("Collect missing privacy limitations")
+			}
+		})
+	}
+}
+
+func TestLocalSourceUntrackedInclusionCanBeDisabled(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	repo.commit(map[string]string{"tracked.txt": "one\n"}, "base")
+	repo.writeFile("tracked.txt", "two\n")
+	repo.writeFile("untracked.txt", "new\n")
+
+	include := false
+	source, err := NewLocalSource(LocalOptions{
+		RepoDir: repo.dir,
+		Mode:    LocalChanges,
+		DiffOptions: DiffOptions{
+			IncludeUntracked: &include,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := source.Changes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containsPath(changes.Files, "untracked.txt") {
+		t.Fatalf("untracked file included when disabled: %v", changes.Files)
+	}
+	if strings.Contains(changes.Diff, "untracked") || strings.Contains(changes.Diff, "+new") {
+		t.Fatalf("untracked diff content included when disabled:\n%s", changes.Diff)
+	}
+	if !containsPath(changes.Files, "tracked.txt") {
+		t.Fatalf("tracked change missing: %v", changes.Files)
+	}
+}
+
+func TestDiffCommitsPrivacyFiltersCommitRange(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	const secret = "synthetic-range-secret-555"
+	c1 := repo.commit(map[string]string{
+		"src/app.go":      "API_KEY=" + secret + "\n",
+		".env.production": "SECRET=" + secret + "\n",
+	}, "base")
+	c2 := repo.commit(map[string]string{
+		"src/app.go":      "API_KEY=safe-current\n",
+		".env.production": "SECRET=rotated\n",
+		"src/new.go":      "package new\n",
+	}, "change")
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if containsPath(changes.Files, ".env.production") || strings.Contains(changes.Diff, secret) || strings.Contains(changes.Stat, ".env.production") {
+		t.Fatalf("range diff leaked secret path/value: %+v", changes)
+	}
+	if !containsPath(changes.Files, "src/app.go") || !containsPath(changes.Files, "src/new.go") {
+		t.Fatalf("safe changes missing: %v", changes.Files)
+	}
+	if !strings.Contains(strings.Join(changes.Limitations, "\n"), "redacted sensitive content in Git diff") {
+		t.Fatalf("missing redaction limitation: %v", changes.Limitations)
+	}
+}

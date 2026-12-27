@@ -1,0 +1,109 @@
+package privacy
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestPathClassificationCoversSecretsAndGeneratedPaths(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		isDir  bool
+		silent bool
+		reason string
+	}{
+		{path: ".env.local", reason: "secret file"},
+		{path: "config/.env.production", reason: "secret file"},
+		{path: ".env.example"},
+		{path: ".env.sample"},
+		{path: ".ssh/config", reason: "secret directory"},
+		{path: "nested/.aws/credentials", reason: "secret directory"},
+		{path: "server.pem", reason: "secret file"},
+		{path: "id_rsa", reason: "secret file"},
+		{path: "nested/auth.json", reason: "secret file"},
+		{path: "build/out.js", reason: "excluded directory"},
+		{path: "node_modules/pkg/index.js", reason: "excluded directory"},
+		{path: ".git/config", silent: true, reason: "repository metadata"},
+	} {
+		decision := ClassifyPath(tc.path, tc.isDir)
+		if decision.Excluded != (tc.reason != "" || tc.silent) {
+			t.Errorf("ClassifyPath(%q) excluded = %v, want reason %q/silent %v", tc.path, decision.Excluded, tc.reason, tc.silent)
+		}
+		if decision.Silent != tc.silent || decision.Reason != tc.reason {
+			t.Errorf("ClassifyPath(%q) = %+v, want reason %q silent %v", tc.path, decision, tc.reason, tc.silent)
+		}
+	}
+}
+
+func TestPolicyExclusionsOnlyNarrow(t *testing.T) {
+	policy, err := NewPolicy([]string{"docs/private/**", "*.log", "secrets/", "!keep.txt"})
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	for _, path := range []string{"docs/private/a.md", "nested/debug.log", "secrets/token.txt", ".env.local", "build/out.js"} {
+		if !policy.DecidePath(path, false).Excluded {
+			t.Errorf("expected %q excluded", path)
+		}
+	}
+	for _, path := range []string{"docs/public/a.md", "keep.txt", "nested/keep.txt"} {
+		if policy.DecidePath(path, false).Excluded {
+			t.Errorf("expected %q collected", path)
+		}
+	}
+	if _, err := NewPolicy([]string{"{a,b}.txt"}); err == nil {
+		t.Fatal("invalid brace pattern should fail validation")
+	}
+	if _, err := NewPolicy([]string{"bad\x00pattern"}); err == nil {
+		t.Fatal("NUL pattern should fail validation")
+	}
+	parsed, err := ParseExclusionLines("# comment\n\n*.tmp\n!keep.tmp\n/root-only/\n")
+	if err != nil {
+		t.Fatalf("ParseExclusionLines: %v", err)
+	}
+	if strings.Join(parsed, ",") != "*.tmp,/root-only/" {
+		t.Fatalf("parsed patterns = %v", parsed)
+	}
+}
+
+func TestRedactContentRemovesAssignmentsTokensAndDeletedLines(t *testing.T) {
+	const secret = "synthetic-super-secret-value-42"
+	input := strings.Join([]string{
+		"API_KEY=" + secret,
+		`config: {"password": "` + secret + `"}`,
+		"Authorization: Bearer " + secret,
+		"https://user:" + secret + "@example.test/path",
+		"-DEEPSEEK_API_KEY=" + secret,
+		"+safe_function()",
+		"-----BEGIN RSA PRIVATE KEY-----",
+		secret,
+		"-----END RSA PRIVATE KEY-----",
+		"ghp_abcdefghijklmnopqrstuvwxyz",
+	}, "\n")
+	redacted, changed := RedactContent(input)
+	if !changed {
+		t.Fatal("expected redaction")
+	}
+	if strings.Contains(redacted, secret) || strings.Contains(redacted, "abcdefghijklmnopqrstuvwxyz") {
+		t.Fatalf("sensitive value leaked:\n%s", redacted)
+	}
+	for _, want := range []string{"API_KEY=[REDACTED]", "password", "https://[REDACTED]@", "+safe_function()"} {
+		if !strings.Contains(redacted, want) {
+			t.Fatalf("redacted content missing %q:\n%s", want, redacted)
+		}
+	}
+	again, changedAgain := RedactContent(redacted)
+	if changedAgain || again != redacted {
+		t.Fatalf("RedactContent is not idempotent: changed=%v\nfirst:\n%s\nsecond:\n%s", changedAgain, redacted, again)
+	}
+}
+
+func TestSanitizePreviewBoundsAndEscapes(t *testing.T) {
+	content := "line\x1b[31m\nAPI_KEY=preview-secret-value\n" + strings.Repeat("a", 500)
+	preview, _ := SanitizePreview(content, 64)
+	if strings.Contains(preview, "preview-secret-value") || strings.ContainsRune(preview, '\x1b') {
+		t.Fatalf("unsafe preview: %q", preview)
+	}
+	if len(preview) > 128 {
+		t.Fatalf("preview not bounded: %d bytes", len(preview))
+	}
+}

@@ -42,6 +42,11 @@ Input modes are mutually exclusive:
 Review flags:
 
 - `--attach <path>` (repeatable): attach validated PNG, JPEG, or WebP images.
+- `--exclude <glob>` (repeatable): trusted additional narrowing path exclusion
+  pattern. Untrusted repository files never add exclusions.
+- `--no-untracked` / `--include-untracked`: override trusted
+  `includeUntracked` configuration for `--changes` (default includes untracked
+  files, matching `git status --untracked-files=all`).
 - `--instructions <text>`: trusted subject-specific review intent.
 - `--focus <text>`: trusted review emphasis layered separately from material.
 - `--profile <name>`: select a trusted named review profile from configuration.
@@ -62,6 +67,8 @@ Review flags:
 - `--dry-run`: render a content-free preview and stop before any model call,
   authentication requirement, target setup, or publication. Cannot be combined
   with `--publish` or `--fix`.
+- `--preview-files`: with `--dry-run`, opt into bounded, escaped, redacted
+  previews of collected text blocks. Without it previews remain content-free.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
 - `--publish`: explicitly publish a PR review and separate status comment.
@@ -83,7 +90,10 @@ are not fix-capable fail with an unavailable-capability exit.
 Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use
 private snapshots with hook isolation, scrubbed OpenCode project config, and
-cleanup on success, failure, timeout, or cancellation.
+cleanup on success, failure, timeout, or cancellation. All input modes apply
+the same sensitive path/content filtering before material reaches a provider;
+trusted `exclusions` and `.minaoignore` policy are read only from trusted
+configuration roots.
 
 ### doctor
 

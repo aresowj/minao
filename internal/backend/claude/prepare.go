@@ -347,16 +347,14 @@ func claudeAllowedRules(autoFix bool) []string {
 }
 
 // claudeDisallowedRules returns the deny list from the legacy contract.
-// Auto-fix adds mutation, network, and persistence guards; read-only keeps
-// only ScheduleWakeup denied, matching the legacy Action prepare output.
+// Outbound web tools and ScheduleWakeup are denied in every mode; auto-fix
+// adds mutation, network, and persistence guards.
 func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
-	rules := []string{"ScheduleWakeup"}
+	rules := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
 	if !autoFix {
 		return rules
 	}
 	rules = append(rules,
-		"WebFetch",
-		"WebSearch",
 		"Edit(.git/**)",
 		"Edit(**/.git/**)",
 		"Edit(.claude/**)",

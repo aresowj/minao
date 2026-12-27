@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/aresowj/minao/main/schemas/config.schema.json",
   "title": "Minao configuration",
-  "description": "Versioned Minao config.json documents (and the providers/aliases overlay shape used by personal providers.json). Version 1 keeps legacy selection fields; version 2 adds named trusted review profiles and trusted review shell permissions. The embedded provider registry is a separate full registry document.",
+  "description": "Versioned Minao config.json documents (and the providers/aliases overlay shape used by personal providers.json). Version 1 keeps legacy selection fields; version 2 adds named trusted review profiles, trusted review shell permissions, trusted input exclusions, and untracked inclusion control. The embedded provider registry is a separate full registry document.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -56,6 +56,21 @@
       "additionalProperties": {
         "type": "string"
       }
+    },
+    "exclusions": {
+      "description": "Trusted narrowing path exclusion globs (v2). Mirrors trusted .minaoignore; untrusted repository files are never loaded as policy.",
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512,
+        "pattern": "^[^\\x00-\\x1F\\x7F]+$"
+      }
+    },
+    "includeUntracked": {
+      "description": "Trusted setting controlling whether local --changes collection includes untracked files (v2). Defaults to true.",
+      "type": "boolean"
     }
   },
   "oneOf": [
@@ -66,7 +81,9 @@
         },
         "profile": false,
         "profiles": false,
-        "permissions": false
+        "permissions": false,
+        "exclusions": false,
+        "includeUntracked": false
       }
     },
     {

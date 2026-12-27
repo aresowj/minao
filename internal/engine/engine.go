@@ -141,13 +141,16 @@ type RunOptions struct {
 	Profile *provider.ResolvedProfile
 	// ProfileName is the trusted configured name to report for a run-level
 	// Profile in safe previews.
-	ProfileName      string
-	Excludes         []string
-	Check            provider.CheckOptions
-	MaxAttempts      int
-	StepBudget       time.Duration
-	TimeoutOverride  time.Duration
-	DryRun           bool
+	ProfileName     string
+	Excludes        []string
+	Check           provider.CheckOptions
+	MaxAttempts     int
+	StepBudget      time.Duration
+	TimeoutOverride time.Duration
+	DryRun          bool
+	// PreviewFiles opts a dry run into a bounded, redacted text preview of
+	// collected material. It never affects backend execution.
+	PreviewFiles     bool
 	OfferHandoff     bool
 	AutoFix          bool
 	FixAuthorized    bool
