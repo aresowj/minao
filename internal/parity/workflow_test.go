@@ -163,6 +163,35 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 	}
 }
 
+func TestSelfReviewWorkflowUsesMainSource(t *testing.T) {
+	yml := readParityFile(t, ".github/workflows/on-demand-pr-review.yml")
+	for _, want := range []string{
+		"name: Build Minao from main",
+		"MINAO_REPOSITORY: ${{ github.repository }}",
+		"MINAO_REF: main",
+		`gh repo clone "$MINAO_REPOSITORY" "$src" -- --depth 1 --branch "$MINAO_REF" --quiet`,
+		`cp "$src/actions/claude/action.yml" actions/claude/action.yml`,
+		`CGO_ENABLED=0 go build -trimpath -o "$PWD/../minao" ./cmd/minao`,
+		`[[ "$version" == "minao dev" ]]`,
+	} {
+		if !strings.Contains(yml, want) {
+			t.Errorf("self-review workflow missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{
+		"vars.MINAO_VERSION",
+		"vars.MINAO_SHA256_AMD64",
+		"vars.MINAO_SHA256_ARM64",
+		"gh release download",
+		"releases/download",
+		"@latest",
+	} {
+		if strings.Contains(yml, forbidden) {
+			t.Errorf("self-review workflow must build from main instead of %q", forbidden)
+		}
+	}
+}
+
 func TestReleaseWorkflowPublicDistribution(t *testing.T) {
 	releaseYML := readParityFile(t, ".github/workflows/release.yml")
 	for _, want := range []string{
