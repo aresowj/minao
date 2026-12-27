@@ -76,6 +76,7 @@ type SubmitOutcome struct {
 	RequestedEvent ReviewEvent `json:"requested_event"`
 	SubmittedEvent ReviewEvent `json:"submitted_event,omitempty"`
 	Fallback       bool        `json:"fallback,omitempty"`
+	InlineFallback bool        `json:"inline_fallback,omitempty"`
 	Truncated      bool        `json:"truncated,omitempty"`
 }
 
@@ -141,11 +142,13 @@ func marshalReviewPayload(body string, event ReviewEvent, commitID string, comme
 }
 
 // SubmitReview verifies that the PR still points at req.HeadSHA, pins every
-// review POST (including the rejection fallback) to that exact commit_id,
-// truncates the body with the legacy notice, and submits the review. A
-// definitive rejection of a non-COMMENT event is retried once as COMMENT;
-// ambiguous POSTs are never replayed. The review stamp is not part of the
-// review body, and the Minao ownership marker is always its first line.
+// review POST (including rejection and summary-only fallbacks) to that exact
+// commit_id, truncates the body and redacted inline comment bodies, and
+// submits the review. A definitive rejection of a non-COMMENT event is retried
+// once as COMMENT; a definitive rejection with inline comments is retried once
+// without inline comments so summary fallback remains available; ambiguous
+// POSTs are never replayed. The review stamp is not part of the review body,
+// and the Minao ownership marker is always its first line.
 func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest) (SubmitOutcome, error) {
 	event, err := NormalizeReviewEvent(string(req.Event))
 	if err != nil {
@@ -187,6 +190,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	comments := make([]InlineComment, 0, len(req.Comments))
 	for _, comment := range req.Comments {
 		comment.Body = redactText(comment.Body, req.Redactor)
+		comment.Body, _ = truncateBody(comment.Body, MaxInlineCommentBytes, TruncatedInlineCommentNotice)
 		comments = append(comments, comment)
 	}
 	markedBody := withOwnershipMarker(redactText(req.Body, req.Redactor))
@@ -194,8 +198,12 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	outcome.Truncated = truncated
 	path := fmt.Sprintf("%s/pulls/%d/reviews", prefix, req.PRNumber)
 
-	submit := func(ev ReviewEvent) (intake.Response, error) {
-		payload, err := marshalReviewPayload(body, ev, req.HeadSHA, comments)
+	submit := func(ev ReviewEvent, includeComments bool) (intake.Response, error) {
+		var payloadComments []InlineComment
+		if includeComments {
+			payloadComments = comments
+		}
+		payload, err := marshalReviewPayload(body, ev, req.HeadSHA, payloadComments)
 		if err != nil {
 			return intake.Response{}, err
 		}
@@ -206,35 +214,62 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 			MaxAttempts: 1,
 		})
 	}
+	finish := func(resp intake.Response, ev ReviewEvent) (SubmitOutcome, error) {
+		outcome.SubmittedEvent = ev
+		outcome.ReviewID, outcome.Author = parseReviewResponse(resp.Body)
+		return outcome, nil
+	}
 
-	resp, err := submit(event)
-	if err != nil {
-		outcome.SubmittedEvent = event
-		if event != EventComment && isEventRejection(err) {
-			fallback := EventComment
-			fallbackResp, fallbackErr := submit(fallback)
-			outcome.SubmittedEvent = fallback
-			if fallbackErr != nil {
-				rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, err)
-				if isAmbiguousError(fallbackErr) {
-					fallbackErr = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, fallbackErr)
-				}
-				return outcome, publishError("submit review", errors.Join(rejectErr, fallbackErr))
-			}
-			outcome.Fallback = true
-			outcome.SubmittedEvent = fallback
-			outcome.ReviewID, outcome.Author = parseReviewResponse(fallbackResp.Body)
-			return outcome, nil
-		}
+	resp, err := submit(event, len(comments) > 0)
+	if err == nil {
+		return finish(resp, event)
+	}
+	outcome.SubmittedEvent = event
+	if !isEventRejection(err) {
 		if isAmbiguousError(err) {
 			err = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, err)
 		}
 		return outcome, publishError("submit review", err)
 	}
 
-	outcome.SubmittedEvent = event
-	outcome.ReviewID, outcome.Author = parseReviewResponse(resp.Body)
-	return outcome, nil
+	// A definitive rejection with inline comments may be caused by the comment
+	// payload. Retry the same event once without inline comments so the
+	// structured summary fallback body can still be published.
+	rejectCause := err
+	if len(comments) > 0 {
+		summaryResp, summaryErr := submit(event, false)
+		if summaryErr == nil {
+			outcome.InlineFallback = true
+			return finish(summaryResp, event)
+		}
+		if isAmbiguousError(summaryErr) {
+			summaryErr = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, summaryErr)
+			rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause)
+			return outcome, publishError("submit review", errors.Join(rejectErr, summaryErr))
+		}
+		if !isEventRejection(summaryErr) {
+			return outcome, publishError("submit review", errors.Join(
+				fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause), summaryErr))
+		}
+		rejectCause = summaryErr
+		outcome.InlineFallback = true
+	}
+	if event != EventComment {
+		fallbackResp, fallbackErr := submit(EventComment, false)
+		outcome.SubmittedEvent = EventComment
+		if fallbackErr != nil {
+			rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause)
+			if isAmbiguousError(fallbackErr) {
+				fallbackErr = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, fallbackErr)
+			}
+			return outcome, publishError("submit review", errors.Join(rejectErr, fallbackErr))
+		}
+		outcome.Fallback = true
+		outcome.SubmittedEvent = EventComment
+		return finish(fallbackResp, EventComment)
+	}
+	rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause)
+	return outcome, publishError("submit review", rejectErr)
 }
 
 // DismissOutcome reports which stale reviews were dismissed.
@@ -243,15 +278,37 @@ type DismissOutcome struct {
 	ReviewIDs []int64 `json:"review_ids,omitempty"`
 }
 
+// DismissOptions supplies the explicit verified resolution context required
+// before any prior blocker can be retired.
+type DismissOptions struct {
+	// ApprovingReviewID is the exact Minao review submitted for this verified
+	// resolution. Only earlier reviews in the PR review list are eligible.
+	ApprovingReviewID int64
+	// HeadSHA is the reviewed head commit. Dismissal fails closed if the PR
+	// head no longer matches it.
+	HeadSHA string
+}
+
 const dismissalMessage = "Superseded by a verified Minao review resolution."
 
-// DismissSuperseded retires CHANGES_REQUESTED reviews that are both authored
-// by the automated review bot and explicitly Minao-owned (carrying the
-// ownership marker on their first line). Reviews from other workflows using
-// the shared bot identity, human reviews, approved reviews, and reviews with
-// missing ownership context are never dismissed. Callers must invoke this only
-// for an explicitly verified resolution.
-func DismissSuperseded(ctx context.Context, client *intake.Client, repository string, prNumber int, reviewer string) (DismissOutcome, error) {
+type listedReview struct {
+	ID       int64
+	Login    string
+	State    string
+	Body     string
+	CommitID string
+}
+
+// DismissSuperseded retires earlier CHANGES_REQUESTED reviews that are both
+// authored by the automated review bot and explicitly Minao-owned (carrying
+// the ownership marker on their first line). It requires explicit options
+// naming the approving review and reviewed head: dismissal fails closed if
+// that context is missing, the PR head moved, the approving review cannot be
+// located in review order, its ownership/commit is uncertain, or an eligible
+// blocker lacks trustworthy commit context. Reviews from other workflows using
+// the shared bot identity, human reviews, approved reviews, newer reviews, and
+// same-head blockers are never dismissed.
+func DismissSuperseded(ctx context.Context, client *intake.Client, repository string, prNumber int, reviewer string, options ...DismissOptions) (DismissOutcome, error) {
 	var outcome DismissOutcome
 	reviewer = strings.TrimSpace(reviewer)
 	if !strings.EqualFold(reviewer, intake.ReviewBotLogin) {
@@ -263,45 +320,98 @@ func DismissSuperseded(ctx context.Context, client *intake.Client, repository st
 	if prNumber <= 0 {
 		return outcome, invalidError("DismissSuperseded", "PR number must be positive")
 	}
-	prefix, err := intake.RepositoryPath(strings.TrimSpace(repository))
+	repository = strings.TrimSpace(repository)
+	prefix, err := intake.RepositoryPath(repository)
 	if err != nil {
 		return outcome, invalidError("DismissSuperseded", "repository: %v", err)
 	}
-	type staleReview struct {
-		ID int64 `json:"id"`
+	if len(options) != 1 {
+		return outcome, publishError("dismiss superseded", fmt.Errorf("%w: explicit approving review context is required", ErrUncertainReviewContext))
 	}
-	var stale []staleReview
+	opts := options[0]
+	if opts.ApprovingReviewID <= 0 || !intake.ValidCommitSHA(opts.HeadSHA) {
+		return outcome, publishError("dismiss superseded", fmt.Errorf("%w: approving review id and reviewed head are required", ErrUncertainReviewContext))
+	}
+	pr, err := intake.FetchPullRequest(ctx, client, repository, prNumber)
+	if err != nil {
+		return outcome, publishError("verify PR head", err)
+	}
+	if pr.HeadSHA != opts.HeadSHA {
+		return outcome, publishError("verify PR head", fmt.Errorf("%w: expected %s, PR now has %s", ErrHeadMoved, opts.HeadSHA, pr.HeadSHA))
+	}
+
+	var reviews []listedReview
 	err = client.GetPages(ctx, fmt.Sprintf("%s/pulls/%d/reviews", prefix, prNumber), func(resp intake.Response) error {
-		var reviews []struct {
+		var page []struct {
 			ID   int64 `json:"id"`
 			User *struct {
 				Login string `json:"login"`
 			} `json:"user"`
-			State string `json:"state"`
-			Body  string `json:"body"`
+			State    string `json:"state"`
+			Body     string `json:"body"`
+			CommitID string `json:"commit_id"`
 		}
-		if err := json.Unmarshal(resp.Body, &reviews); err != nil {
+		if err := json.Unmarshal(resp.Body, &page); err != nil {
 			return fmt.Errorf("decode PR reviews: %w", err)
 		}
-		for _, item := range reviews {
-			if item.User == nil || !strings.EqualFold(item.User.Login, intake.ReviewBotLogin) {
-				continue
+		for _, item := range page {
+			login := ""
+			if item.User != nil {
+				login = strings.TrimSpace(item.User.Login)
 			}
-			if item.State != "CHANGES_REQUESTED" {
-				continue
-			}
-			if !IsMinaoOwnedReviewBody(item.Body) {
-				continue
-			}
-			if item.ID <= 0 {
-				continue
-			}
-			stale = append(stale, staleReview{ID: item.ID})
+			reviews = append(reviews, listedReview{
+				ID:       item.ID,
+				Login:    login,
+				State:    item.State,
+				Body:     item.Body,
+				CommitID: item.CommitID,
+			})
 		}
 		return nil
 	})
 	if err != nil {
 		return outcome, publishError("list PR reviews", err)
+	}
+	currentIndex := -1
+	for i, item := range reviews {
+		if item.ID != opts.ApprovingReviewID {
+			continue
+		}
+		if currentIndex >= 0 {
+			return outcome, publishError("dismiss superseded", fmt.Errorf("%w: approving review %d appears more than once", ErrUncertainReviewContext, opts.ApprovingReviewID))
+		}
+		currentIndex = i
+	}
+	if currentIndex < 0 {
+		return outcome, publishError("dismiss superseded", fmt.Errorf("%w: approving review %d is missing from the PR review list", ErrUncertainReviewContext, opts.ApprovingReviewID))
+	}
+	current := reviews[currentIndex]
+	if !strings.EqualFold(current.Login, intake.ReviewBotLogin) {
+		return outcome, publishError("dismiss superseded", fmt.Errorf("%w: approving review %d is not authored by the automated reviewer", ErrUncertainReviewContext, opts.ApprovingReviewID))
+	}
+	if current.State != "APPROVED" {
+		return outcome, publishError("dismiss superseded", fmt.Errorf("%w: approving review %d is not in an approved state", ErrUncertainReviewContext, opts.ApprovingReviewID))
+	}
+	if !intake.ValidCommitSHA(current.CommitID) || current.CommitID != opts.HeadSHA {
+		return outcome, publishError("dismiss superseded", fmt.Errorf("%w: approving review %d is not pinned to the reviewed head", ErrUncertainReviewContext, opts.ApprovingReviewID))
+	}
+
+	var stale []int64
+	for _, item := range reviews[:currentIndex] {
+		if item.ID <= 0 || !strings.EqualFold(item.Login, intake.ReviewBotLogin) {
+			continue
+		}
+		if item.State != "CHANGES_REQUESTED" || !IsMinaoOwnedReviewBody(item.Body) {
+			continue
+		}
+		if !intake.ValidCommitSHA(item.CommitID) {
+			return outcome, publishError("dismiss superseded", fmt.Errorf("%w: Minao blocker review %d has no trusted commit context", ErrUncertainReviewContext, item.ID))
+		}
+		if item.CommitID == opts.HeadSHA {
+			// A blocker on the reviewed head itself is not superseded by this approval.
+			continue
+		}
+		stale = append(stale, item.ID)
 	}
 	payload, err := marshalJSON(struct {
 		Message string `json:"message"`
@@ -310,20 +420,17 @@ func DismissSuperseded(ctx context.Context, client *intake.Client, repository st
 	if err != nil {
 		return outcome, publishError("encode dismissal", err)
 	}
-	for _, item := range stale {
-		if item.ID <= 0 {
-			continue
-		}
-		path := fmt.Sprintf("%s/pulls/%d/reviews/%d/dismissals", prefix, prNumber, item.ID)
+	for _, id := range stale {
+		path := fmt.Sprintf("%s/pulls/%d/reviews/%d/dismissals", prefix, prNumber, id)
 		if _, err := client.Do(ctx, intake.Request{
 			Method: http.MethodPut,
 			Path:   path,
 			Body:   payload,
 		}); err != nil {
-			return outcome, publishError("dismiss superseded", fmt.Errorf("review %d: %w", item.ID, err))
+			return outcome, publishError("dismiss superseded", fmt.Errorf("review %d: %w", id, err))
 		}
 		outcome.Dismissed++
-		outcome.ReviewIDs = append(outcome.ReviewIDs, item.ID)
+		outcome.ReviewIDs = append(outcome.ReviewIDs, id)
 	}
 	return outcome, nil
 }
@@ -363,6 +470,7 @@ type PublishOutcome struct {
 	RequestedEvent  ReviewEvent         `json:"requested_event,omitempty"`
 	SubmittedEvent  ReviewEvent         `json:"submitted_event,omitempty"`
 	Fallback        bool                `json:"fallback,omitempty"`
+	InlineFallback  bool                `json:"inline_fallback,omitempty"`
 	Truncated       bool                `json:"truncated,omitempty"`
 	Dismissed       int                 `json:"dismissed,omitempty"`
 	DismissalFailed bool                `json:"dismissal_failed,omitempty"`
@@ -581,8 +689,12 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 	outcome.ReviewID = submitted.ReviewID
 	outcome.Author = submitted.Author
 	outcome.Fallback = submitted.Fallback
+	outcome.InlineFallback = submitted.InlineFallback
 	outcome.Truncated = submitted.Truncated
 	outcome.ReviewSubmitted = true
+	if submitted.InlineFallback {
+		limitations = appendUniqueLimitation(limitations, "Inline comments were rejected by GitHub; findings remain in the review summary.")
+	}
 
 	var dismissalErr error
 	// Only an explicitly enabled approval policy, a normalized Approved result,
@@ -594,11 +706,19 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		event == EventApprove &&
 		p.approvalPolicy == ApprovalPolicyApprove &&
 		normalized.Approved() {
-		dismissed, derr := DismissSuperseded(ctx, p.client, p.repository, p.prNumber, intake.ReviewBotLogin)
-		outcome.Dismissed = dismissed.Dismissed
-		if derr != nil {
-			dismissalErr = derr
+		if outcome.ReviewID <= 0 || !strings.EqualFold(strings.TrimSpace(outcome.Author), intake.ReviewBotLogin) {
+			dismissalErr = publishError("dismiss superseded", fmt.Errorf("%w: approving review identity is missing or not the automated reviewer", ErrUncertainReviewContext))
 			outcome.DismissalFailed = true
+		} else {
+			dismissed, derr := DismissSuperseded(ctx, p.client, p.repository, p.prNumber, intake.ReviewBotLogin, DismissOptions{
+				ApprovingReviewID: outcome.ReviewID,
+				HeadSHA:           p.expectedHeadSHA,
+			})
+			outcome.Dismissed = dismissed.Dismissed
+			if derr != nil {
+				dismissalErr = derr
+				outcome.DismissalFailed = true
+			}
 		}
 	}
 
@@ -679,6 +799,7 @@ func (p *Publisher) finishSubmissionFailure(ctx context.Context, outcome *Publis
 	outcome.ReviewID = submitted.ReviewID
 	outcome.Author = submitted.Author
 	outcome.Fallback = submitted.Fallback
+	outcome.InlineFallback = submitted.InlineFallback
 	outcome.Truncated = submitted.Truncated
 	verdictLabel := string(outcome.RequestedEvent)
 	submittedLabel := string(outcome.SubmittedEvent)

@@ -39,6 +39,10 @@ type fakeCIHub struct {
 	headRepo             string
 	isCross              bool
 	nextCommentID        int64
+	postedReviewID       int64
+	postedReviewBody     string
+	postedReviewCommit   string
+	postedReviewEvent    string
 	requests             []ciRequestRecord
 }
 
@@ -117,8 +121,37 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"user": map[string]string{"login": intake.ReviewBotLogin}, "commit_id": commit, "body": h.previousBody}})
 			return
 		}
+		h.mu.Lock()
+		postedID, postedBody, postedCommit, postedEvent := h.postedReviewID, h.postedReviewBody, h.postedReviewCommit, h.postedReviewEvent
+		h.mu.Unlock()
+		if postedID != 0 {
+			state := "COMMENTED"
+			switch postedEvent {
+			case "APPROVE":
+				state = "APPROVED"
+			case "REQUEST_CHANGES":
+				state = "CHANGES_REQUESTED"
+			}
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{
+				"id": postedID, "user": map[string]any{"login": intake.ReviewBotLogin},
+				"state": state, "commit_id": postedCommit, "body": postedBody,
+			}})
+			return
+		}
 		_, _ = w.Write([]byte("[]"))
 	case r.Method == http.MethodPost && path == "/repos/example/minao/pulls/42/reviews":
+		var payload struct {
+			Body     string `json:"body"`
+			Event    string `json:"event"`
+			CommitID string `json:"commit_id"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		h.mu.Lock()
+		h.postedReviewID = 2001
+		h.postedReviewBody = payload.Body
+		h.postedReviewCommit = payload.CommitID
+		h.postedReviewEvent = payload.Event
+		h.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 2001, "user": map[string]any{"login": "github-actions[bot]"}})
 	case r.Method == http.MethodPost && path == "/repos/example/minao/pulls/42/requested_reviewers":
 		_, _ = w.Write([]byte(`{}`))

@@ -20,10 +20,11 @@ import (
 const testRepo = "example/minao"
 
 type fakeReview struct {
-	ID    int64
-	Login string
-	State string
-	Body  string
+	ID       int64
+	Login    string
+	State    string
+	Body     string
+	CommitID string
 }
 
 type fakeFile struct {
@@ -62,6 +63,10 @@ type fakeGitHub struct {
 	reviewEventStatus    map[ReviewEvent]int
 	reviewDefaultStatus  int
 	reviewResponseAuthor string
+	postReviewExtras     []fakeReview
+	omitPostedReview     bool
+	rejectWithComments   bool
+	headAfterReviewPost  string
 	reviewsListStatus    int
 	reviewSubmitStatus   int
 
@@ -183,8 +188,10 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && path == prefix+"/pulls/42/reviews":
 		var body struct {
-			Body  string      `json:"body"`
-			Event ReviewEvent `json:"event"`
+			Body     string            `json:"body"`
+			Event    ReviewEvent       `json:"event"`
+			CommitID string            `json:"commit_id"`
+			Comments []json.RawMessage `json:"comments"`
 		}
 		_ = json.Unmarshal(raw, &body)
 		g.mu.Lock()
@@ -195,9 +202,30 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			status = s
 		} else if g.reviewDefaultStatus != 0 {
 			status = g.reviewDefaultStatus
+		} else if g.rejectWithComments && len(body.Comments) > 0 {
+			status = http.StatusUnprocessableEntity
 		}
 		author := g.reviewResponseAuthor
 		id := g.nextRevID
+		if status == 0 {
+			state := "COMMENTED"
+			switch body.Event {
+			case EventApprove:
+				state = "APPROVED"
+			case EventRequestChanges:
+				state = "CHANGES_REQUESTED"
+			}
+			if !g.omitPostedReview {
+				g.reviews = append(g.reviews, fakeReview{
+					ID: id, Login: author, State: state, Body: body.Body, CommitID: body.CommitID,
+				})
+			}
+			g.reviews = append(g.reviews, g.postReviewExtras...)
+			g.postReviewExtras = nil
+			if g.headAfterReviewPost != "" {
+				g.headSHA = g.headAfterReviewPost
+			}
+		}
 		g.mu.Unlock()
 		if status != 0 {
 			w.WriteHeader(status)
@@ -246,10 +274,11 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		var out []map[string]any
 		for _, rev := range pages[index] {
 			out = append(out, map[string]any{
-				"id":    rev.ID,
-				"user":  map[string]any{"login": rev.Login},
-				"state": rev.State,
-				"body":  rev.Body,
+				"id":        rev.ID,
+				"user":      map[string]any{"login": rev.Login},
+				"state":     rev.State,
+				"body":      rev.Body,
+				"commit_id": rev.CommitID,
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -611,22 +640,26 @@ func TestSubmitReviewDoesNotReplayAmbiguousOrPermissionFailures(t *testing.T) {
 
 func TestDismissSupersededRestrictsToBotAndPaginates(t *testing.T) {
 	g := newFakeGitHub(t)
+	oldSHA := strings.Repeat("1", 40)
+	secondSHA := strings.Repeat("2", 40)
 	g.update(func(g *fakeGitHub) {
 		g.reviewsPages = [][]fakeReview{
 			{
-				{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking"},
-				{ID: 222, Login: "human-reviewer", State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nforged"},
-				{ID: 333, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\napproved"},
-				{ID: 555, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: "other workflow blocking review"},
-				{ID: 666, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ""},
+				{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking", CommitID: oldSHA},
+				{ID: 222, Login: "human-reviewer", State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nforged", CommitID: oldSHA},
+				{ID: 333, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\napproved", CommitID: oldSHA},
+				{ID: 555, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: "other workflow blocking review", CommitID: oldSHA},
+				{ID: 666, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: "", CommitID: oldSHA},
 			},
 			{
-				{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking two"},
+				{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking two", CommitID: secondSHA},
+				{ID: 777, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\napproving", CommitID: testHeadSHA},
 			},
 		}
 	})
 	client := g.client(t, 0)
-	out, err := DismissSuperseded(context.Background(), client, testRepo, 42, intake.ReviewBotLogin)
+	dismissOpts := DismissOptions{ApprovingReviewID: 777, HeadSHA: testHeadSHA}
+	out, err := DismissSuperseded(context.Background(), client, testRepo, 42, intake.ReviewBotLogin, dismissOpts)
 	if err != nil {
 		t.Fatalf("DismissSuperseded() error: %v", err)
 	}
@@ -687,20 +720,24 @@ func TestDismissSupersededRestrictsToBotAndPaginates(t *testing.T) {
 func TestDismissSupersededFailures(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.update(func(g *fakeGitHub) { g.reviewsListStatus = http.StatusInternalServerError })
-	_, err := DismissSuperseded(context.Background(), g.client(t, 3), testRepo, 42, intake.ReviewBotLogin)
+	_, err := DismissSuperseded(context.Background(), g.client(t, 3), testRepo, 42, intake.ReviewBotLogin,
+		DismissOptions{ApprovingReviewID: 777, HeadSHA: testHeadSHA})
 	if err == nil || !errors.Is(err, review.ErrPublish) {
 		t.Fatalf("list failure error = %v", err)
 	}
 
 	g2 := newFakeGitHub(t)
+	oldSHA := strings.Repeat("1", 40)
 	g2.update(func(g *fakeGitHub) {
 		g2.reviews = []fakeReview{
-			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking"},
-			{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking two"},
+			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking", CommitID: oldSHA},
+			{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking two", CommitID: oldSHA},
+			{ID: 777, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\napproving", CommitID: testHeadSHA},
 		}
 		g2.dismissStatusByID[444] = http.StatusForbidden
 	})
-	out, err := DismissSuperseded(context.Background(), g2.client(t, 0), testRepo, 42, intake.ReviewBotLogin)
+	out, err := DismissSuperseded(context.Background(), g2.client(t, 0), testRepo, 42, intake.ReviewBotLogin,
+		DismissOptions{ApprovingReviewID: 777, HeadSHA: testHeadSHA})
 	if err == nil || !errors.Is(err, review.ErrPublish) {
 		t.Fatalf("dismiss failure error = %v", err)
 	}
@@ -928,7 +965,7 @@ func TestPublisherAmbiguousSubmissionNoReplayNoStamp(t *testing.T) {
 func TestPublisherDismissalFailurePreservesSubmittedReview(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.update(func(g *fakeGitHub) {
-		g.reviews = []fakeReview{{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking"}}
+		g.reviews = []fakeReview{{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking", CommitID: strings.Repeat("1", 40)}}
 		g.dismissStatus = http.StatusForbidden
 	})
 	p := newTestPublisher(t, g, PublisherOptions{ApprovalPolicy: ApprovalPolicyApprove})

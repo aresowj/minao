@@ -165,8 +165,10 @@ The publisher receives the normalized `review.ReviewResult` and must:
   evidence, or missing earlier review context; only an explicitly verified
   resolution may retire Minao-owned blocker review IDs, never other reviews
   that share a bot identity;
-- attach validated structured findings to actual changed lines when possible
-  while retaining the review-body summary fallback;
+- attach validated structured findings only to actual changed lines when
+  possible, bound inline bodies after redaction, retain the review-body summary
+  fallback, and retry a definitive inline rejection once without inline
+  comments;
 - keep diagnostics and state credential-free and redact untrusted content;
 - return `review.ClassPublish`-classified errors on failure and never report a
   failed or incomplete execution as a successful review;

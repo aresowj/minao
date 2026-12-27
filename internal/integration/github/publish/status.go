@@ -37,6 +37,7 @@ var (
 	ErrReviewRejected         = errors.New("github publish: review event rejected")
 	ErrAmbiguousSubmission    = errors.New("github publish: ambiguous write was not replayed")
 	ErrUntrustedReviewer      = errors.New("github publish: stale dismissal restricted to the automated review bot")
+	ErrUncertainReviewContext = errors.New("github publish: review ownership, order, or head context is uncertain")
 	ErrStatusCreateBlocked    = errors.New("github publish: status comment creation failed earlier and will not be replayed")
 	ErrSelfReview             = errors.New("github publish: cannot request review from self")
 	ErrInvalidOrganization    = errors.New("github publish: team is outside the repository organization")
@@ -396,6 +397,7 @@ func RenderStatus(report StatusReport) (string, error) {
 		if report.Reason != "" {
 			fmt.Fprintf(&b, "- %s\n", report.Reason)
 		}
+		writeLimitations(&b, report.Limitations)
 		writeNotes(&b, report.Notes)
 	default:
 		return "", invalidError("RenderStatus", "unknown status kind %q", report.Kind)

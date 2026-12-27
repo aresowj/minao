@@ -40,6 +40,19 @@ func publicationLimitations(original, normalized review.ReviewResult, policy App
 	return out
 }
 
+func appendUniqueLimitation(limitations []string, value string) []string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return limitations
+	}
+	for _, existing := range limitations {
+		if strings.TrimSpace(existing) == trimmed {
+			return limitations
+		}
+	}
+	return append(append([]string(nil), limitations...), trimmed)
+}
+
 func stripReviewVerdictLines(text string) string {
 	if text == "" {
 		return ""

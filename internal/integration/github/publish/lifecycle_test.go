@@ -113,11 +113,12 @@ func TestInlineCommentPlanningAndPayloadFallback(t *testing.T) {
 func TestPublisherRetiresOnlyMinaoOwnedBlockersOnVerifiedApproval(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.update(func(g *fakeGitHub) {
+		oldSHA := strings.Repeat("1", 40)
 		g.reviews = []fakeReview{
-			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nminao blocker"},
-			{ID: 222, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: "other workflow blocker"},
-			{ID: 333, Login: "human-reviewer", State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nforged human"},
-			{ID: 444, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\nold approval"},
+			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nminao blocker", CommitID: oldSHA},
+			{ID: 222, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: "other workflow blocker", CommitID: oldSHA},
+			{ID: 333, Login: "human-reviewer", State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nforged human", CommitID: oldSHA},
+			{ID: 444, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\nold approval", CommitID: oldSHA},
 		}
 	})
 	p := newTestPublisher(t, g, PublisherOptions{ApprovalPolicy: ApprovalPolicyApprove})
@@ -266,7 +267,7 @@ func TestPublisherMissingEarlierContextNeverDismisses(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.update(func(g *fakeGitHub) {
 		g.reviewsListStatus = http.StatusInternalServerError
-		g.reviews = []fakeReview{{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking"}}
+		g.reviews = []fakeReview{{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking", CommitID: strings.Repeat("1", 40)}}
 	})
 	p := newTestPublisher(t, g, PublisherOptions{ApprovalPolicy: ApprovalPolicyApprove})
 	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), completedResult(review.VerdictPass, "Clean"))

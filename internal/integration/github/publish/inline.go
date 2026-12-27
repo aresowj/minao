@@ -17,6 +17,13 @@ import (
 // inline review comments. Findings beyond the limit remain in the summary body.
 const MaxInlineComments = 50
 
+// MaxInlineCommentBytes leaves room under GitHub's per-comment size limit for
+// truncation. Inline comment bodies are bounded after redaction.
+const MaxInlineCommentBytes = 60000
+
+// TruncatedInlineCommentNotice is appended after a truncated inline comment.
+const TruncatedInlineCommentNotice = "\n\n_(Inline comment truncated to fit GitHub comment size limit.)_"
+
 // InlineComment is one GitHub pull-request review comment anchored to the
 // reviewed commit's changed right-hand lines.
 type InlineComment struct {
@@ -189,11 +196,15 @@ func PlanInlineComments(ctx context.Context, client *intake.Client, repository s
 		if end < start {
 			end = start
 		}
+		// Iterate over the bounded changed-line set rather than the
+		// model-provided numeric range, which may be arbitrarily large.
 		anchor := 0
-		for line := start; line <= end; line++ {
-			if lines[line] {
+		for line := range lines {
+			if line < start || line > end {
+				continue
+			}
+			if anchor == 0 || line < anchor {
 				anchor = line
-				break
 			}
 		}
 		if anchor <= 0 {
