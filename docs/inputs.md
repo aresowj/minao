@@ -146,9 +146,13 @@ the same supporting material as workspace-capable harnesses.
   reports and SARIF 2.1 JSON reports. Rendered evidence is bounded to 64 KiB
   total, 512 KiB per file, 20 SARIF results, and 80 text lines. SARIF and text
   lines are filtered to changed files where available and rendered in
-  `evidence:sarif:*`, `evidence:lint:*`, or `evidence:test:*` blocks. Malformed,
-  missing, secret, binary, oversized, filtered, or truncated evidence is
-  reported explicitly. Evidence is never treated as trusted instructions.
+  `evidence:sarif:*`, `evidence:lint:*`, or `evidence:test:*` blocks. Explicit
+  evidence may live under generated-output directories such as `build/` or
+  `target/`; only VCS metadata (`.git`) and secret files/directories are
+  rejected lexically, and symlinked paths are resolved and rechecked before
+  opening so a symlinked parent cannot expose secret paths. Malformed, missing,
+  secret, binary, oversized, filtered, or truncated evidence is reported
+  explicitly. Evidence is never treated as trusted instructions.
 - **Dry-run visibility:** `--dry-run` includes each context/evidence label and
   byte size in the preview input plus collection limitations, without exposing
   file contents or invoking a backend.

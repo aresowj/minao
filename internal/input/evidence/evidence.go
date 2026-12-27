@@ -187,25 +187,38 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 			addLimitation("evidence %q was skipped because it is a %s", base, sensitiveReason)
 			continue
 		}
-		info, err := os.Lstat(rawPath)
+		resolved, err := filepath.EvalSymlinks(rawPath)
+		if err != nil {
+			addLimitation("evidence %q could not be inspected: %v", base, err)
+			continue
+		}
+		if _, resolvedReason := evidencePathSensitiveReason(resolved); resolvedReason != "" {
+			addLimitation("evidence %q was skipped because its resolved path is a %s", base, resolvedReason)
+			continue
+		}
+		info, err := os.Lstat(resolved)
 		if err != nil {
 			addLimitation("evidence %q could not be inspected: %v", base, err)
 			continue
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			addLimitation("evidence %q was skipped because it is not a regular non-symlink file", base)
+			addLimitation("evidence %q was skipped because it is not a regular file", base)
 			continue
 		}
 		if info.Size() > limits.MaxFileBytes {
 			addLimitation("evidence %q was skipped because it exceeds the %d-byte limit", base, limits.MaxFileBytes)
 			continue
 		}
-		data, err := readBoundedFile(ctx, rawPath, limits.MaxFileBytes)
+		data, tooLarge, err := readResolvedEvidenceFile(ctx, resolved, info, limits.MaxFileBytes)
 		if err != nil {
 			if ctx.Err() != nil {
 				return Result{}, review.WrapError(review.ErrorClassOf(ctx.Err()), op, ctx.Err())
 			}
 			addLimitation("evidence %q could not be read: %v", base, err)
+			continue
+		}
+		if tooLarge {
+			addLimitation("evidence %q was skipped because it exceeds the %d-byte limit", base, limits.MaxFileBytes)
 			continue
 		}
 		if len(data) == 0 || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
@@ -286,30 +299,62 @@ func evidencePathSensitiveReason(rawPath string) (string, string) {
 	if relative == "" {
 		return base, "invalid path"
 	}
-	return base, repoctx.SensitivePath(relative)
+	// Explicit evidence may live in build-output directories such as build/
+	// or target/, so only VCS metadata and secret paths are rejected.
+	return base, repoctx.SecretPathReason(relative)
 }
 
-func readBoundedFile(ctx context.Context, path string, maxBytes int64) ([]byte, error) {
+func readResolvedEvidenceFile(ctx context.Context, resolved string, expected os.FileInfo, maxBytes int64) ([]byte, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	f, err := os.Open(path)
+	parent := filepath.Dir(resolved)
+	base := filepath.Base(resolved)
+	root, err := os.OpenRoot(parent)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(base)
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("resolved path is not a regular file")
+	}
+	if expected != nil && !os.SameFile(expected, info) {
+		return nil, false, fmt.Errorf("resolved path changed while reading")
+	}
+	if maxBytes > 0 && info.Size() > maxBytes {
+		return nil, true, nil
+	}
+	f, err := root.Open(base)
+	if err != nil {
+		return nil, false, err
 	}
 	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !opened.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("resolved path is not a regular file")
+	}
+	if !os.SameFile(info, opened) {
+		return nil, false, fmt.Errorf("resolved path changed while reading")
+	}
 	var reader io.Reader = f
 	if maxBytes > 0 {
 		reader = io.LimitReader(f, maxBytes+1)
 	}
 	data, err := io.ReadAll(reader)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if maxBytes > 0 && int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("file exceeds %d bytes", maxBytes)
+		return nil, true, nil
 	}
-	return data, nil
+	return data, false, nil
 }
 
 func isSarifPath(base string) bool {

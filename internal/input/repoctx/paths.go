@@ -73,8 +73,30 @@ func SensitivePath(raw string) string {
 	if !ok {
 		return "invalid path"
 	}
+	if reason := SecretPathReason(cleaned); reason != "" {
+		return reason
+	}
 	if excludedBaseNames[path.Base(cleaned)] {
 		return "excluded generated file"
+	}
+	parts := strings.Split(cleaned, "/")
+	for i, part := range parts {
+		if excludedDirectoryNames[part] && i < len(parts)-1 {
+			return "excluded directory"
+		}
+	}
+	return ""
+}
+
+// SecretPathReason returns a non-empty reason when a path is malformed,
+// reparses VCS metadata, or references secret files/directories. Unlike
+// SensitivePath it does not reject generated-output directories such as
+// build/, dist/, target/, coverage/, or vendor/, so callers that receive
+// explicit operator-supplied evidence paths can allow reports located there.
+func SecretPathReason(raw string) string {
+	cleaned, ok := CleanPath(raw)
+	if !ok {
+		return "invalid path"
 	}
 	parts := strings.Split(cleaned, "/")
 	for i, part := range parts {
@@ -83,9 +105,6 @@ func SensitivePath(raw string) string {
 		}
 		if part == ".git" {
 			return "Git metadata"
-		}
-		if excludedDirectoryNames[part] && i < len(parts)-1 {
-			return "excluded directory"
 		}
 		if sensitiveDirectoryNames[part] || (i < len(parts)-1 && isSensitiveFileName(part)) {
 			return "secret directory"

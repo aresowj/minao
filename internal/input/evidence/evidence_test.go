@@ -297,6 +297,120 @@ func TestWrapAppendsEvidenceToReviewContext(t *testing.T) {
 	}
 }
 
+func TestCollectEvidenceAllowsOutputDirectoriesAndSafeSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	buildRel := "build/reports/lint.txt"
+	writeEvidenceFile(t, dir, buildRel, "src/app.go: ERROR build report\n")
+	targetAbs := writeEvidenceFile(t, dir, "target/surefire-reports/test.txt", "src/app.go: ERROR target report\n")
+
+	result, err := Collect(context.Background(), Options{
+		Paths:        []string{buildRel, targetAbs},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect output reports: %v", err)
+	}
+	if len(result.Blocks) != 2 {
+		t.Fatalf("output directory evidence blocks = %+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	joined := ""
+	for _, block := range result.Blocks {
+		joined += block.Label + "\n" + block.Text + "\n"
+	}
+	if !strings.Contains(joined, "build report") || !strings.Contains(joined, "target report") {
+		t.Fatalf("output directory evidence missing content: %s", joined)
+	}
+	if len(result.Limitations) != 0 {
+		t.Fatalf("output directory evidence reported unexpected limitations: %+v", result.Limitations)
+	}
+
+	// Lexical secret/VCS paths are rejected for both relative and absolute inputs.
+	secretRel := "secrets/report.txt"
+	writeEvidenceFile(t, dir, secretRel, "secret lexical canary\n")
+	sshAbs := writeEvidenceFile(t, dir, ".ssh/config", "ssh lexical canary\n")
+	result, err = Collect(context.Background(), Options{
+		Paths:        []string{secretRel, sshAbs},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect lexical secret paths: %v", err)
+	}
+	if len(result.Blocks) != 0 || len(result.Limitations) < 2 {
+		t.Fatalf("lexical secrets not blocked: blocks=%+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	if strings.Contains(strings.Join(result.Limitations, "\n"), "canary") {
+		t.Fatalf("lexical secret content leaked: %+v", result.Limitations)
+	}
+
+	// Symlinks are resolved and rechecked before opening: paths through a
+	// symlinked parent to .ssh are rejected even when the lexical path has no
+	// sensitive component, for relative and absolute inputs.
+	secretDir := filepath.Join(t.TempDir(), ".ssh")
+	secretConfig := writeEvidenceFile(t, secretDir, "config", "symlink secret canary\n")
+	relLink := filepath.Join(dir, "reports")
+	absLink := filepath.Join(dir, "abs-reports")
+	if err := os.Symlink(secretDir, relLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.Symlink(secretDir, absLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.Symlink(secretConfig, filepath.Join(dir, "secret-link.txt")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	result, err = Collect(context.Background(), Options{
+		Paths:        []string{filepath.Join("reports", "config"), filepath.Join(absLink, "config"), "secret-link.txt"},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect symlinked secrets: %v", err)
+	}
+	if len(result.Blocks) != 0 || len(result.Limitations) < 2 {
+		t.Fatalf("symlinked secrets not blocked: blocks=%+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	if strings.Contains(strings.Join(result.Limitations, "\n"), "symlink secret canary") {
+		t.Fatalf("symlinked secret content leaked: %+v", result.Limitations)
+	}
+
+	// Safe symlinks to non-secret reports (including under build/) remain usable.
+	safeDir := filepath.Join(dir, "build", "real-reports")
+	safeFile := writeEvidenceFile(t, safeDir, "safe.txt", "src/app.go: ERROR safe symlink report\n")
+	safeRelLink := filepath.Join(dir, "build", "linked-reports")
+	safeAbsLink := filepath.Join(dir, "abs-build-link")
+	if err := os.Symlink(safeDir, safeRelLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.Symlink(safeDir, safeAbsLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	safeFinalLink := filepath.Join(dir, "build", "final-link.txt")
+	if err := os.Symlink(safeFile, safeFinalLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	result, err = Collect(context.Background(), Options{
+		Paths: []string{
+			filepath.Join("build", "linked-reports", "safe.txt"),
+			filepath.Join(safeAbsLink, "safe.txt"),
+			filepath.Join("build", "final-link.txt"),
+		},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect safe symlinks: %v", err)
+	}
+	if len(result.Blocks) != 3 {
+		t.Fatalf("safe symlink evidence blocks = %+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	safeJoined := ""
+	for _, block := range result.Blocks {
+		safeJoined += block.Label + "\n" + block.Text + "\n"
+	}
+	if !strings.Contains(safeJoined, "safe symlink report") {
+		t.Fatalf("safe symlink evidence missing content: %s", safeJoined)
+	}
+}
+
 func TestCollectInvalidEvidencePath(t *testing.T) {
 	if _, err := Collect(context.Background(), Options{Paths: []string{"\x00bad"}}); err == nil {
 		t.Fatal("expected invalid request error")
