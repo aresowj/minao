@@ -634,6 +634,57 @@ func TestReviewPRGuardedFixUsesSnapshotAndCleansUp(t *testing.T) {
 	}
 }
 
+func TestReviewPRResolvesRepositoryFromGitHubOriginRemote(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	gitCLI(t, repo.dir, "remote", "set-url", "origin", "https://github.com/example/review.git")
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/example/review/pulls/42" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Remote resolved", "user": map[string]any{"login": "octocat"},
+				"head":              map[string]any{"sha": repo.headOID, "ref": "feat/pr", "repo": map[string]any{"full_name": "example/review"}},
+				"base":              map[string]any{"sha": repo.baseOID, "ref": "main", "repo": map[string]any{"full_name": "example/review"}},
+				"isCrossRepository": false,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	}))
+	defer server.Close()
+
+	opts := isolatedOptions(t, "MINAO_GITHUB_API_URL="+server.URL)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --pr remote = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("remote PR result = %+v", result)
+	}
+	request := backend.captured()[0]
+	if request.Context.Git == nil || request.Context.Workspace == "" {
+		t.Fatalf("remote PR context = %+v", request.Context)
+	}
+	if _, err := os.Stat(request.Context.Workspace); !os.IsNotExist(err) {
+		t.Fatalf("remote PR workspace leaked: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 1 {
+		t.Fatalf("remote PR made %d requests, want 1", requests)
+	}
+}
+
 func TestReviewHTTPBackendUsesEffectiveModel(t *testing.T) {
 	t.Setenv("LOCAL_HTTP_KEY", "test-key")
 	cases := []struct {
