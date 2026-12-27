@@ -248,8 +248,11 @@ read-only `contents: read` permissions and never passes `--publish` or `--fix`.
 Copy `examples/github/on-demand-pr-review.yml` to the consumer's
 `.github/workflows/` directory. That workflow remains the advanced on-demand
 reference with trigger gating, debounce, publication, guarded fixes, failover,
-and Claude Action compatibility. It uses isolated, single-job Linux runners
-with Bash, Git, `curl`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js,
+and Claude Action compatibility.
+
+Every job requires a self-hosted runner labeled `self-hosted` and `linux`.
+Use an isolated runner for each job and discard it afterward so untrusted
+PR content cannot persist into later jobs. Equip each runner with Bash, Git, `curl`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js,
 npm, and the Claude composite action bundled in the verified archive.
 
 Configure these values in the consumer repository's Actions settings before

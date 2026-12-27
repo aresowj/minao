@@ -49,13 +49,16 @@ OpenCode on older releases that default to another provider.
 
 ### 3. Review your work
 
-Open your project folder in that terminal. If you have uncommitted changes, run:
+In your project folder, run `git status --short --untracked-files=all` to
+see which files have changed. Check them for anything you don't want to
+share with your AI provider. If all changes, including new untracked files,
+are safe to share, run the following command.
 
 ```bash
 minao review --changes
 ```
 
-This includes new, untracked files. To try a single file instead, replace
+To review just one file instead, replace
 `README.md` with any text file in your project.
 
 ```bash
@@ -63,8 +66,8 @@ minao review README.md
 ```
 
 Read the findings in your terminal and decide which suggestions to apply.
-To preview the input before sending anything to the model, add `--dry-run`
-to either command.
+Add `--dry-run` to check the model and input sizes without sending a review.
+For Git changes, this summary omits file paths and diff contents.
 
 ## Review commands
 
@@ -223,13 +226,15 @@ minao doctor --provider opencode # Also test connectivity for OpenCode
 Run `minao doctor` to test connectivity for all providers. If you see a
 warning about a provider you don't use, narrow the check with `--provider`.
 
-In a Git repository, preview your changes without credentials or a model call.
+In a Git repository, check your setup without credentials or a model call.
 
 ```bash
 minao review --dry-run --changes
 ```
 
-When the input looks right, remove `--dry-run` or choose another
+The summary shows the provider, model, input labels, and byte counts.
+Use Git to inspect the actual changes, including any untracked files.
+When you're ready, remove `--dry-run` or choose another
 [review command](#review-commands).
 
 To reuse settings across reviews, create a [review profile](docs/configuration.md#profile-opt-in-and-compatibility)
@@ -253,10 +258,12 @@ Before enabling either workflow, [verify the archive against an independent chec
 
 - **Read-only reviews** — Start with the [minimal Ubuntu workflow](docs/release.md#minimal-public-read-only-setup).
   It runs a review without posting findings or applying fixes.
-- **On-demand PR reviews** — Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
+- **On-demand PR reviews** — Set up isolated, single-job Linux runners
+  labeled `self-hosted` and `linux`. Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
   and [pin the version and SHA-256 checksum](docs/release.md#configuring-the-advanced-consumer-workflow).
-  Enable publishing or guarded fixes explicitly. Only private forks or mirrors
-  need `MINAO_RELEASE_TOKEN`. For Claude, see the [Claude composite action](actions/claude/action.yml).
+  Enable publishing or guarded fixes explicitly. Set `MINAO_RELEASE_TOKEN`
+  only if the repository hosting the release (`aresowj/minao` by default)
+  is private. For Claude, see the [Claude composite action](actions/claude/action.yml).
 
 ## Contribute to Minao
 
