@@ -55,7 +55,10 @@ type Preparer struct {
 	opts Options
 }
 
-var _ app.TargetPreparer = (*Preparer)(nil)
+var (
+	_ app.TargetPreparer        = (*Preparer)(nil)
+	_ app.TargetProjectResolver = (*Preparer)(nil)
+)
 
 // NewPreparer returns an instance-owned GitHub target preparer with safe
 // defaults for environment, discovery, and clock dependencies.

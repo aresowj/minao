@@ -14,6 +14,7 @@ minao review --changes [flags]
 minao review --staged [flags]
 minao review --base <rev> [flags]
 minao review --pr <number> [flags]
+minao review --integration <id> --change <id> --repo <project> [flags]
 minao doctor [--discovery-only] [flags]
 minao providers [--json] [flags]
 minao config show [--json] [flags]
@@ -35,7 +36,8 @@ Input modes are mutually exclusive:
 | `--changes` | Read staged, unstaged, and untracked local Git changes. |
 | `--staged` | Read only the staged index. |
 | `--base <rev>` | Read changes from the merge-base of `<rev>` and `HEAD` to `HEAD`. |
-| `--pr <number>` | Read a trusted same-repository GitHub PR head and its PR scope. |
+| `--pr <number>` | Compatibility spelling for a trusted same-repository GitHub change target (`--integration github`). Rejects conflicting `--change`/`--integration` selectors. |
+| `--integration <id> --change <id> --repo <project>` | General change target for a compiled-in adapter. Requires an integration and an adapter-owned project; change IDs are opaque adapter data. |
 
 Review flags:
 
@@ -53,17 +55,33 @@ Review flags:
 - `--dry-run`: render a content-free preview and stop before any model call,
   authentication requirement, target setup, or publication. Cannot be combined
   with `--publish` or `--fix`.
-- `--repo <owner/name>`: repository override for `--pr` (otherwise
-  `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
-- `--publish`: explicitly publish a PR review and separate status comment.
-  Requires `--pr`.
-- `--reviewer <@user|@org/team>` (repeatable): request explicit human reviewers.
-  Requires `--publish` with `--pr`.
-- `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
+- `--repo <project>`: repository owner/name for `--pr` (otherwise
+  `GITHUB_REPOSITORY` or a GitHub `origin` remote is used), or the
+  adapter-owned project path/ID for `--change` (for example a nested project
+  path). Required for `--change`.
+- `--publish`: explicitly publish a change-target review and separate status
+  comment. Requires `--pr` or `--change`. Adapters without a publisher reject
+  publication; the default remains read-only and nonpublishing.
+- `--reviewer <handle>` (repeatable): request explicit human reviewers.
+  Requires `--publish` with `--pr` or `--change`. Reviewer syntax is validated
+  by the selected adapter (the built-in GitHub adapter accepts
+  `@user`/`@org/team`).
+- `--fix`: request guarded auto-fix on a validated change target. Requires
+  `--pr` or `--change`; adapters without guarded fix support reject it.
+
+Compiled-in adapters currently cover local material/Git targets and the GitHub
+change target. `--integration` selects a compiled-in adapter; host/API
+endpoints and credentials remain trusted adapter configuration, never target
+content. `--pr` implies the `github` integration, and `--integration`/`--change`
+are mutually exclusive with positional material and local Git modes. Owner/name
+project validation and reviewer validation happen in the selected adapter, not
+globally for every forge. No fake, fixture, or unshipped GitLab adapter is
+advertised as supported.
 
 `--publish`, `--reviewer`, `--fix`, and all input-mode combinations are
-validated before collection or transport I/O. Fork or untrusted PR heads and
-fork/cross-repository fix targets are rejected. `--fix` resolves a
+validated before collection or transport I/O; adapter-owned project and
+reviewer syntax checks also run before transport I/O. Fork or untrusted PR
+heads and fork/cross-repository fix targets are rejected. `--fix` resolves a
 `policy.FixGrant` against trusted PR metadata, uses an isolated snapshot, and
 downgrades to a read-only review with a limitation when metadata, protected
 paths, refs, or the target are not authorized. It never modifies the source
@@ -71,10 +89,12 @@ checkout directly; when a successful guarded run leaves changes, the isolated
 branch is pushed only through the validated snapshot push path. Backends that
 are not fix-capable fail with an unavailable-capability exit.
 
-Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
-settings or extensions authored by the target. PR and `<rev>` reviews use
-private snapshots with hook isolation, scrubbed OpenCode project config, and
-cleanup on success, failure, timeout, or cancellation.
+Git and change reviews (`--changes`, `--staged`, `--base`, `--pr`, `--change`)
+never load executable settings or extensions authored by the target. PR and
+`<rev>` reviews use private snapshots with hook isolation, scrubbed OpenCode
+project config, and cleanup on success, failure, timeout, or cancellation.
+File, stdin, and image reviews use the local target adapter and require no
+repository, Git binary, or GitHub credentials.
 
 ### doctor
 
@@ -187,14 +207,22 @@ Public helpers: `cli.NewRegistry()`, `cli.RegisterCommands(*Registry)`,
 `cli.DefaultRegistry()`, `cli.NewApp(Options, *Registry)`, `(*App).Run`,
 `cli.Run(ctx, args, stdin, stdout, stderr)`,
 `cli.Execute(ctx, args, Options, *Registry)`, `cli.Options` (streams,
-`Environ`, `WorkDir`, discovery/backends/HTTP/TempParent injection), and the
-`cli.Exit*` constants.
+`Environ`, `WorkDir`, discovery/backends/`BackendCatalog`/`TargetCatalog`/
+HTTP/TempParent injection), and the `cli.Exit*` constants. An injected
+`TargetCatalog` (`app.NewTargetCatalog`) replaces the default explicit catalog
+of local material/Git and GitHub change preparers for tests and compiled-in
+integrations; it is not a dynamic plugin loader. A change preparer that can
+resolve a default project for omitted `--repo` (such as the `--pr`
+compatibility spelling) may also implement `app.TargetProjectResolver`.
 
 ## Verification
 
 The CLI tests are offline after dependency setup. They cover file/dir/stdin
-and attachment review outside Git with fake backends, invalid-combination
-rejection before I/O, exit-code mapping, local temporary Git repository modes
-(`--changes`, `--staged`, `--base`), PR metadata/scope/publication over a local
-HTTP test transport, skip handling, guarded fix snapshot cleanup, doctor,
-providers, redacted config, and explicit command registration.
+and attachment review outside Git with no GitHub credentials and fake backends,
+invalid-combination rejection before I/O, adapter-owned target validation,
+exit-code mapping, local temporary Git repository modes (`--changes`,
+`--staged`, `--base`), PR metadata/scope/publication over a local HTTP test
+transport, `--change`/`--integration` dispatch, a fixture-only second-forge
+adapter through catalog -> engine -> fake backend/publisher, skip handling,
+guarded fix snapshot cleanup, doctor, providers, redacted config, and explicit
+command registration.

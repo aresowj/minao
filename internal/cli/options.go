@@ -9,9 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aresowj/minao/internal/app"
 	"github.com/aresowj/minao/internal/backend"
-	"github.com/aresowj/minao/internal/integration/github/intake"
-	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
@@ -66,6 +65,9 @@ type Options struct {
 	// BackendCatalog injects an explicit adapter catalog. Nil uses the
 	// compiled-in app.NewBackendCatalog().
 	BackendCatalog *backend.Catalog
+	// TargetCatalog injects an explicit target adapter catalog. Nil uses the
+	// compiled-in local and GitHub target catalog.
+	TargetCatalog *app.TargetCatalog
 	// HTTPClient injects the HTTP transport for GitHub API and HTTP backend
 	// tests. Nil uses safe defaults.
 	HTTPClient *http.Client
@@ -83,6 +85,8 @@ type ReviewOptions struct {
 	BaseSet         bool
 	PR              int
 	PRSet           bool
+	Integration     string
+	Change          string
 	Attachments     []string
 	Instructions    string
 	InstructionsSet bool
@@ -102,8 +106,23 @@ type ReviewOptions struct {
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
-// input, Git, model, or GitHub I/O.
+// input, Git, model, or target-adapter I/O. Adapter-owned locator and reviewer
+// syntax validation runs in the selected target preparer.
 func (o *ReviewOptions) Validate() error {
+	if o.PRSet && (o.Change != "" || strings.TrimSpace(o.Integration) != "") {
+		return errors.New("--pr implies the github integration and cannot be combined with --change or --integration")
+	}
+	if strings.TrimSpace(o.Integration) != "" && o.Change == "" {
+		return errors.New("--integration requires --change")
+	}
+	if o.Change != "" {
+		if strings.TrimSpace(o.Integration) == "" {
+			return errors.New("--change requires --integration")
+		}
+		if strings.TrimSpace(o.Repo) == "" {
+			return errors.New("--change requires --repo")
+		}
+	}
 	modes := 0
 	if len(o.Inputs) > 0 {
 		modes++
@@ -120,14 +139,18 @@ func (o *ReviewOptions) Validate() error {
 	if o.PRSet {
 		modes++
 	}
+	if o.Change != "" {
+		modes++
+	}
 	if modes == 0 && len(o.Attachments) == 0 {
-		return errors.New("review requires a positional input, --changes, --staged, --base, --pr, or --attach")
+		return errors.New("review requires a positional input, --changes, --staged, --base, --pr, --change, or --attach")
 	}
 	if modes > 1 {
-		return errors.New("review accepts only one input mode: positional inputs, --changes, --staged, --base, or --pr")
+		return errors.New("review accepts only one input mode: positional inputs, --changes, --staged, --base, --pr, or --change")
 	}
-	if len(o.Attachments) > 0 && o.PRSet {
-		return errors.New("--attach cannot be combined with --pr; attach images to local material or Git changes")
+	changeTarget := o.PRSet || o.Change != ""
+	if len(o.Attachments) > 0 && changeTarget {
+		return errors.New("--attach cannot be combined with --pr or --change; attach images to local material or Git changes")
 	}
 	if o.BaseSet && strings.TrimSpace(o.Base) == "" {
 		return errors.New("--base requires a non-empty revision")
@@ -157,27 +180,22 @@ func (o *ReviewOptions) Validate() error {
 	if o.DryRun && o.Fix {
 		return errors.New("--dry-run cannot be combined with --fix")
 	}
-	if o.Publish && !o.PRSet {
-		return errors.New("--publish requires --pr from a validated GitHub pull request")
+	if o.Repo != "" && !changeTarget {
+		return errors.New("--repo requires --pr or --change")
+	}
+	if o.Publish && !changeTarget {
+		return errors.New("--publish requires --pr or --change from a validated change target")
 	}
 	if len(o.Reviewers) > 0 {
 		if !o.Publish {
 			return errors.New("--reviewer requires --publish")
 		}
-		if !o.PRSet {
-			return errors.New("--reviewer requires --pr")
-		}
-		if _, err := publish.ParseReviewers(o.Reviewers); err != nil {
-			return fmt.Errorf("invalid --reviewer: %w", err)
+		if !changeTarget {
+			return errors.New("--reviewer requires --pr or --change")
 		}
 	}
-	if o.Fix && !o.PRSet {
-		return errors.New("--fix requires --pr with a validated Git target and pull request metadata")
-	}
-	if o.Repo != "" {
-		if _, err := intake.RepositoryPath(o.Repo); err != nil {
-			return fmt.Errorf("invalid --repo: %w", err)
-		}
+	if o.Fix && !changeTarget {
+		return errors.New("--fix requires --pr or --change with a validated Git target and change metadata")
 	}
 	if o.Format == "" {
 		o.Format = output.FormatMarkdown
@@ -268,6 +286,18 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 			}
 			opts.PR = number
 			opts.PRSet = true
+		case "integration":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Integration = value
+		case "change":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Change = value
 		case "attach":
 			value, err := flagValue(args, &i, name, inline, hasEq)
 			if err != nil {
