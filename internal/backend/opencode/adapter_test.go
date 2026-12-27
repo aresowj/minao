@@ -197,7 +197,7 @@ func runFakeOpenCode() int {
 		fmt.Fprintln(os.Stderr, "Error: 401 unauthorized invalid key")
 		return 1
 	case "fail":
-		fmt.Fprintln(os.Stderr, "harness exited unexpectedly")
+		fmt.Fprintln(os.Stderr, "harness failed unexpectedly")
 		return 1
 	case "secretfail":
 		fmt.Fprintln(os.Stderr, "FIRST_LINE_DROPPED")
@@ -784,8 +784,8 @@ func TestExecuteQuotaAuthAndOutputFiltering(t *testing.T) {
 					diagnostics += event.Message
 				}
 			}))
-			if tc.behavior == "fail" && diagnostics != "harness exited unexpectedly" {
-				t.Fatalf("missing plain stderr: %q", diagnostics)
+			if tc.behavior == "fail" && diagnostics != "" {
+				t.Fatalf("unexpected free-form stderr: %q", diagnostics)
 			}
 			if strings.Contains(diagnostics, "sk-test-secret-1234567890") || strings.Contains(diagnostics, "FIRST_LINE_DROPPED") {
 				t.Fatalf("unfiltered stderr: %q", diagnostics)
@@ -1678,6 +1678,21 @@ func TestExplicitlyEmptySourceIgnoresHostEnvironment(t *testing.T) {
 			if strings.Contains(entry, value) {
 				t.Errorf("child environment leaked host credential via %q", entry)
 			}
+		}
+	}
+}
+
+func TestReviewErrorLinesOnlyEmitsFixedSignals(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"ERROR message: provider unavailable", "ERROR provider unavailable"},
+		{"ERROR request: dial tcp refused", "ERROR connection refused"},
+		{"ERROR review carefully PRIVATE PROMPT", ""},
+		{`ERROR {"content":"PRIVATE","text":"PRIVATE"}`, ""},
+		{`ERROR {"text":"provider unavailable PRIVATE"}`, "ERROR provider unavailable"},
+		{"dial tcp refused PRIVATE", "ERROR connection refused"},
+	} {
+		if got := strings.Join(reviewErrorLines([]byte(tc.raw), true), "\n"); got != tc.want {
+			t.Errorf("summary for %q = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
 }

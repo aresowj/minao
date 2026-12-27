@@ -516,7 +516,7 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 		MaxStderrBytes: runtime.DefaultMaxOutputBytes,
 	})
 	failed := runErr != nil || result.StdoutTruncated || len(bytes.TrimSpace(result.Stdout)) == 0
-	errorLines := reviewErrorLines(env.Redactor(), result.Stderr, failed)
+	errorLines := reviewErrorLines(result.Stderr, failed)
 	if failed && (len(errorLines) == 0 || result.StderrTruncated) {
 		review.NotifyObserver(observer, review.Progress{Stage: "opencode.stderr", Message: fmt.Sprintf("captured_bytes=%d truncated=%t forwarded_lines=%d", len(result.Stderr), result.StderrTruncated, len(errorLines)), Backend: b.id, Model: request.Model.String()})
 	}
@@ -560,47 +560,30 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 }
 
 var errorLinePattern = regexp.MustCompile(`(?i)^(?:(?:\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\s+)?(?:\[error\]|error\b|level=error\b))`)
-var traceFieldPattern = regexp.MustCompile(`(?i)\b(?:prompt|messages?|reasoning|input|output|body|headers|stack|trace|tools?|arguments|request|response)["']?\s*[:=]`)
+var diagnosticSignals = []struct {
+	pattern *regexp.Regexp
+	label   string
+}{
+	{regexp.MustCompile(`(?i)(maximum (number of )?steps reached|step (budget|limit) (exceeded|exhausted|reached))`), "maximum steps reached"},
+	{regexp.MustCompile(`(?i)provider unavailable`), "provider unavailable"},
+	{regexp.MustCompile(`(?i)(dial tcp.*refused|connection refused)`), "connection refused"},
+	{regexp.MustCompile(`(?i)(timed out|timeout|deadline exceeded)`), "timeout"},
+	{rateLimitPattern, "rate limit"},
+	{authFailurePattern, "authentication failure"},
+	{quotaSignalPattern, "quota or overload"},
+}
 
-var nonErrorLinePattern = regexp.MustCompile(`(?i)^(?:\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\s+)?(?:\[|level=)?(?:info|debug|trace|warn(?:ing)?)\b`)
-
-// Prefer explicit errors. A failed CLI can also write a plain diagnostic
-// without a severity. Never forward indented continuations or JSON traces.
-func reviewErrorLines(redactor *runtime.Redactor, stderr []byte, failed bool) []string {
-	const limit = 10
+// Stderr may echo arbitrary review material, even on an ERROR line.
+// Only emit fixed labels, once per signal, never the matched text.
+func reviewErrorLines(stderr []byte, failed bool) []string {
 	var lines []string
-	hasErrors := false
-	for raw := range bytes.Lines(stderr) {
-		if errorLinePattern.Match(raw) {
-			if !hasErrors {
-				lines = nil
-				hasErrors = true
+	for _, signal := range diagnosticSignals {
+		for raw := range bytes.Lines(stderr) {
+			if (failed || errorLinePattern.Match(raw)) && signal.pattern.Match(raw) {
+				lines = append(lines, "ERROR "+signal.label)
+				break
 			}
-		} else if !failed || hasErrors || nonErrorLinePattern.Match(raw) ||
-			len(raw) == 0 || raw[0] <= ' ' || raw[0] == '{' || raw[0] == '[' {
-			continue
 		}
-		raw = bytes.TrimSpace(raw)
-		line := sanitizeDiagnostic(redactor, raw, 1, 0)
-		if field := traceFieldPattern.FindStringIndex(line); field != nil {
-			line = strings.TrimSpace(line[:field[0]])
-		}
-		line = strings.Map(func(r rune) rune {
-			if r < ' ' || r == 127 {
-				return ' '
-			}
-			return r
-		}, line)
-		if line == "" || strings.Contains(line, "##[") {
-			continue
-		}
-		if len(line) > 400 {
-			line = line[:400] + "..."
-		}
-		if len(lines) == limit {
-			lines = lines[1:]
-		}
-		lines = append(lines, line)
 	}
 	return lines
 }
