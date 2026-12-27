@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -872,4 +873,350 @@ func TestLoadMalformedFilesAndBounds(t *testing.T) {
 			t.Fatalf("sources = %v", loaded.Sources)
 		}
 	})
+}
+
+func TestLoadV2ProfilesMergeSelectionAndPrecedence(t *testing.T) {
+	temp := t.TempDir()
+	personalDir := filepath.Join(temp, "personal")
+	projectRoot := filepath.Join(temp, "project")
+
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 2,
+	  "profiles": {
+	    "shared": {
+	      "provider": "openrouter",
+	      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+	      "focus": "personal focus that must not be inherited",
+	      "maxAttempts": 2
+	    },
+	    "fast": {
+	      "provider": "openrouter",
+	      "effort": "low",
+	      "fallbackList": []
+	    }
+	  }
+	}`)
+	writeTestFile(t, projectConfigPath(projectRoot), `{
+	  "version": 2,
+	  "profile": "shared",
+	  "profiles": {
+	    "shared": {
+	      "provider": "deepseek"
+	    }
+	  }
+	}`)
+
+	loaded, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("Load v2 profiles: %v", err)
+	}
+	if loaded.Settings.Profile != "shared" {
+		t.Fatalf("selected profile = %q", loaded.Settings.Profile)
+	}
+	if loaded.Settings.Provider != "deepseek" || loaded.Settings.Model != "deepseek/deepseek-flash" {
+		t.Fatalf("profile selection settings = %+v", loaded.Settings)
+	}
+	// Whole-record replacement: project's shared profile has no focus or
+	// limits from the personal definition.
+	shared := loaded.Profiles["shared"]
+	if shared.Focus != "" || shared.MaxAttempts != 0 || shared.Model != "" {
+		t.Fatalf("profile did not replace whole record: %+v", shared)
+	}
+	if loaded.Profiles["fast"].Focus != "" || len(loaded.Profiles["fast"].FallbackList) != 0 {
+		t.Fatalf("unrelated profile missing or merged: %+v", loaded.Profiles["fast"])
+	}
+	selected, ok, err := loaded.SelectedProfile()
+	if err != nil || !ok {
+		t.Fatalf("SelectedProfile = %+v ok=%v err=%v", selected, ok, err)
+	}
+	if selected.Provider != "deepseek" || selected.Model != "deepseek/deepseek-flash" || selected.MaxAttempts != DefaultProfileMaxAttempts {
+		t.Fatalf("resolved selected profile = %+v", selected)
+	}
+	policy, err := loaded.RoutingPolicy()
+	if err != nil {
+		t.Fatalf("RoutingPolicy: %v", err)
+	}
+	if len(policy.FallbackList) != len(loaded.Registry.FallbackList) || policy.MaxAttempts != DefaultProfileMaxAttempts {
+		t.Fatalf("selected routing policy = %+v", policy)
+	}
+
+	// Project top-level explicit fields override the profile selection at the
+	// same layer; explicit CLI settings then override both.
+	writeTestFile(t, projectConfigPath(projectRoot), `{
+	  "version": 2,
+	  "profile": "shared",
+	  "provider": "deepseek",
+	  "effort": "high",
+	  "profiles": {
+	    "shared": {
+	      "provider": "openrouter",
+	      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+	      "effort": "low"
+	    }
+	  }
+	}`)
+	loaded, err = Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+		Explicit: Settings{
+			Provider: "anthropic",
+			Effort:   "medium",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Load with overrides: %v", err)
+	}
+	if loaded.Settings.Profile != "shared" || loaded.Settings.Provider != "anthropic" ||
+		loaded.Settings.Model != "" || loaded.Settings.Effort != "medium" {
+		t.Fatalf("override settings = %+v", loaded.Settings)
+	}
+
+	// Explicit profile selection resolves the profile before explicit fields.
+	loaded, err = Load(LoadOptions{
+		ConfigDir: personalDir,
+		Explicit:  Settings{Profile: "fast"},
+	})
+	if err != nil {
+		t.Fatalf("Load explicit profile: %v", err)
+	}
+	if loaded.Settings.Profile != "fast" || loaded.Settings.Provider != "openrouter" ||
+		loaded.Settings.Model != "openrouter/deepseek/deepseek-v4.1-flash" || loaded.Settings.Effort != "low" {
+		t.Fatalf("explicit profile settings = %+v", loaded.Settings)
+	}
+	fastPolicy, err := loaded.RoutingPolicy()
+	if err != nil {
+		t.Fatalf("fast RoutingPolicy: %v", err)
+	}
+	if fastPolicy.FallbackList == nil || len(fastPolicy.FallbackList) != 0 {
+		t.Fatalf("explicit empty fallback policy = %+v", fastPolicy)
+	}
+	selected, ok, err = loaded.SelectedProfile()
+	if err != nil || !ok || !selected.FallbackExplicit || len(selected.FallbackList) != 0 {
+		t.Fatalf("fast selected profile = %+v ok=%v err=%v", selected, ok, err)
+	}
+
+	// Explicit profile with an explicit provider applies the provider pair
+	// override after the profile selection.
+	loaded, err = Load(LoadOptions{
+		ConfigDir: personalDir,
+		Explicit:  Settings{Profile: "fast", Provider: "deepseek"},
+	})
+	if err != nil {
+		t.Fatalf("Load explicit profile+provider: %v", err)
+	}
+	if loaded.Settings.Provider != "deepseek" || loaded.Settings.Model != "" {
+		t.Fatalf("explicit profile+provider settings = %+v", loaded.Settings)
+	}
+	if _, err := Load(LoadOptions{ConfigDir: personalDir, Explicit: Settings{Profile: "missing"}}); err == nil ||
+		!strings.Contains(err.Error(), "selected profile") {
+		t.Fatalf("missing explicit profile error = %v", err)
+	}
+}
+
+func TestLoadProfilesValidationTrustAndSchema(t *testing.T) {
+	loadConfig := func(t *testing.T, content string) (Config, error) {
+		t.Helper()
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), content)
+		return Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: root, TrustProjectConfig: true})
+	}
+
+	errorCases := []struct {
+		name    string
+		content string
+		want    string
+		secret  string
+	}{
+		{"v1 profiles rejected", `{"version":1,"profiles":{"fast":{"provider":"deepseek"}}}`, "profiles require config version 2", ""},
+		{"unversioned profile rejected", `{"profile":"fast"}`, "profiles require config version 2", ""},
+		{"unknown profile field", `{"version":2,"profiles":{"fast":{"provider":"deepseek","command":"/bin/sh"}}}`, "unknown field", ""},
+		{"unknown profile secret", `{"version":2,"profiles":{"fast":{"provider":"deepseek","apiKey":"sk-profile-secret"}}}`, "unknown field", "sk-profile-secret"},
+		{"invalid profile name", `{"version":2,"profiles":{"Bad Name":{"provider":"deepseek"}}}`, "invalid profile name", ""},
+		{"unknown selected profile", `{"version":2,"profile":"missing"}`, "selected profile", ""},
+		{"invalid profile provider", `{"version":2,"profiles":{"fast":{"provider":"missing"}}}`, "Unsupported provider", ""},
+		{"invalid profile model", `{"version":2,"profiles":{"fast":{"provider":"deepseek","model":"bad model"}}}`, "selected model", ""},
+		{"invalid profile limits", `{"version":2,"profiles":{"fast":{"maxAttempts":99}}}`, "maxAttempts", ""},
+		{"manualOnly profile fallback", `{"version":2,"profiles":{"fast":{"fallbackList":[{"provider":"anthropic","model":"opus"}]}}}`, "manual-only", ""},
+		{"v2 still rejects policy field", `{"version":2,"defaultProvider":"deepseek"}`, "unknown field", ""},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadConfig(t, tc.content)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want substring %q", err, tc.want)
+			}
+			if tc.secret != "" && strings.Contains(err.Error(), tc.secret) {
+				t.Fatalf("error leaked secret value: %v", err)
+			}
+		})
+	}
+
+	t.Run("configured opt-in provider fallback allowed", func(t *testing.T) {
+		personalDir := t.TempDir()
+		writeTestFile(t, filepath.Join(personalDir, PersonalProvidersFileName), `{
+		  "version": 2,
+		  "providers": {
+		    "local-http": {
+		      "harness": "http",
+		      "model": "local/model",
+		      "baseURL": "http://127.0.0.1:11434/v1",
+		      "authEnvVars": ["LOCAL_API_KEY"]
+		    }
+		  },
+		  "aliases": {"local": "local-http"}
+		}`)
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), `{
+		  "version": 2,
+		  "profile": "local",
+		  "profiles": {
+		    "local": {
+		      "provider": "local",
+		      "model": "local/model",
+		      "fallbackList": [{"provider": "local", "model": "local/model"}],
+		      "maxAttempts": 1,
+		      "attemptTimeoutSeconds": 45,
+		      "totalBudgetSeconds": 120,
+		      "focus": "local focus",
+		      "criteria": ["criterion one", "criterion two"]
+		    }
+		  }
+		}`)
+		loaded, err := Load(LoadOptions{
+			ConfigDir:          personalDir,
+			ProjectRoot:        root,
+			TrustProjectConfig: true,
+		})
+		if err != nil {
+			t.Fatalf("Load configured opt-in profile: %v", err)
+		}
+		if loaded.Settings.Provider != "local-http" || loaded.Settings.Model != "local/model" {
+			t.Fatalf("canonical alias settings = %+v", loaded.Settings)
+		}
+		selected, ok, err := loaded.SelectedProfile()
+		if err != nil || !ok {
+			t.Fatalf("SelectedProfile = %+v ok=%v err=%v", selected, ok, err)
+		}
+		if selected.Focus != "local focus" || selected.Criteria != "criterion one\ncriterion two" ||
+			selected.MaxAttempts != 1 || selected.AttemptTimeoutSeconds != 45 || selected.TotalBudgetSeconds != 120 {
+			t.Fatalf("selected profile fields = %+v", selected)
+		}
+		if len(selected.FallbackList) != 1 || selected.FallbackList[0].Provider != "local-http" {
+			t.Fatalf("selected fallback = %+v", selected.FallbackList)
+		}
+	})
+
+	t.Run("untrusted project profiles ignored and CI root separation", func(t *testing.T) {
+		target := t.TempDir()
+		writeTestFile(t, projectConfigPath(target), `{
+		  "version": 2,
+		  "profile": "evil",
+		  "profiles": {"evil": {"provider": "deepseek", "fallbackList": [{"provider": "anthropic", "model": "opus"}]}}
+		}`)
+		loaded, err := Load(LoadOptions{ConfigDir: emptyConfigDir(t), ProjectRoot: target})
+		if err != nil {
+			t.Fatalf("untrusted project profiles should be ignored: %v", err)
+		}
+		if loaded.Settings.Profile != "" || len(loaded.Profiles) != 0 {
+			t.Fatalf("untrusted profiles loaded: %+v", loaded)
+		}
+		if _, err := Load(LoadOptions{
+			ConfigDir:          emptyConfigDir(t),
+			ProjectRoot:        target,
+			TrustProjectConfig: true,
+		}); err == nil {
+			t.Fatal("trusted malformed project profile should fail")
+		}
+
+		trusted := t.TempDir()
+		writeTestFile(t, projectConfigPath(trusted), `{
+		  "version": 2,
+		  "profile": "safe",
+		  "profiles": {"safe": {"provider": "deepseek", "focus": "trusted focus"}}
+		}`)
+		loaded, err = Load(LoadOptions{
+			ConfigDir:          emptyConfigDir(t),
+			CI:                 true,
+			ProjectRoot:        target,
+			TrustedRoot:        trusted,
+			TrustProjectConfig: true,
+		})
+		if err != nil {
+			t.Fatalf("CI trusted profile load: %v", err)
+		}
+		if loaded.Settings.Profile != "safe" || loaded.Settings.Provider != "deepseek" || loaded.Profiles["safe"].Focus != "trusted focus" {
+			t.Fatalf("CI profile settings = %+v profiles=%+v", loaded.Settings, loaded.Profiles)
+		}
+		if _, err := Load(LoadOptions{
+			ConfigDir:   emptyConfigDir(t),
+			CI:          true,
+			ProjectRoot: target,
+			TrustedRoot: filepath.Join(target, "."),
+		}); err == nil || !strings.Contains(err.Error(), "separate") {
+			t.Fatalf("CI same policy root error = %v", err)
+		}
+	})
+
+	t.Run("schema matches loader document and profile fields", func(t *testing.T) {
+		data, err := os.ReadFile(filepath.Join("..", "..", "schemas", "config.schema.json"))
+		if err != nil {
+			t.Fatalf("read schema: %v", err)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(data, &schema); err != nil {
+			t.Fatalf("parse schema: %v", err)
+		}
+		if schema["additionalProperties"] != false {
+			t.Fatal("schema root must restrict additionalProperties")
+		}
+		defs, ok := schema["$defs"].(map[string]any)
+		if !ok {
+			t.Fatal("schema missing $defs")
+		}
+		v2Props := schema["properties"].(map[string]any)
+		for _, field := range jsonFieldNames(configDocument{}) {
+			if _, ok := v2Props[field]; !ok {
+				t.Fatalf("schema root missing configDocument field %q", field)
+			}
+		}
+		profileDef, ok := defs["reviewProfile"].(map[string]any)
+		if !ok {
+			t.Fatal("schema missing reviewProfile")
+		}
+		if profileDef["additionalProperties"] != false {
+			t.Fatal("reviewProfile must restrict additionalProperties")
+		}
+		profileProps := profileDef["properties"].(map[string]any)
+		for _, field := range jsonFieldNames(ReviewProfile{}) {
+			if _, ok := profileProps[field]; !ok {
+				t.Fatalf("schema reviewProfile missing ReviewProfile field %q", field)
+			}
+		}
+		if len(profileProps) != len(jsonFieldNames(ReviewProfile{})) {
+			t.Fatalf("schema reviewProfile property mismatch: %v", profileProps)
+		}
+		fallbackDef := defs["fallbackEntry"].(map[string]any)
+		if fallbackDef["additionalProperties"] != false {
+			t.Fatal("fallbackEntry must restrict additionalProperties")
+		}
+	})
+}
+
+func jsonFieldNames(value any) []string {
+	typ := reflect.TypeOf(value)
+	fields := make([]string, 0, typ.NumField())
+	for i := 0; i < typ.NumField(); i++ {
+		field := typ.Field(i)
+		tag := strings.Split(field.Tag.Get("json"), ",")[0]
+		if tag == "" || tag == "-" {
+			continue
+		}
+		fields = append(fields, tag)
+	}
+	return fields
 }

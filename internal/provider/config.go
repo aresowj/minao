@@ -16,8 +16,11 @@ import (
 )
 
 const (
-	// ConfigVersion is the schema version for Minao config.json files.
-	ConfigVersion = 1
+	// ConfigVersion is the current schema version for Minao config.json files.
+	ConfigVersion = 2
+	// ConfigVersionV1 is the legacy config.json schema version, still accepted
+	// with its original field semantics.
+	ConfigVersionV1 = 1
 	// maxConfigFileBytes bounds trusted configuration input.
 	maxConfigFileBytes = 1 << 20
 )
@@ -28,6 +31,7 @@ type Settings struct {
 	Provider     string       `json:"provider,omitempty"`
 	Model        string       `json:"model,omitempty"`
 	Effort       string       `json:"effort,omitempty"`
+	Profile      string       `json:"profile,omitempty"`
 	ModelOptions ModelOptions `json:"modelOptions,omitempty"`
 }
 
@@ -36,7 +40,12 @@ type Config struct {
 	Registry            *Registry
 	ProjectInstructions string `json:"-"`
 	Settings            Settings
-	Sources             []string
+	// Profiles holds merged named profile definitions by name. Higher
+	// precedence layers replace a same-named profile as a whole record.
+	Profiles map[string]ReviewProfile
+	// ResolvedProfiles holds validated, canonicalized copies of Profiles.
+	ResolvedProfiles map[string]ResolvedProfile
+	Sources          []string
 }
 
 // LoadOptions controls configuration discovery and trust.
@@ -57,14 +66,16 @@ type LoadOptions struct {
 }
 
 type configDocument struct {
-	Schema       string              `json:"$schema,omitempty"`
-	Version      int                 `json:"version,omitempty"`
-	Provider     string              `json:"provider,omitempty"`
-	Model        string              `json:"model,omitempty"`
-	Effort       string              `json:"effort,omitempty"`
-	ModelOptions ModelOptions        `json:"modelOptions,omitempty"`
-	Providers    map[string]Provider `json:"providers,omitempty"`
-	Aliases      map[string]string   `json:"aliases,omitempty"`
+	Schema       string                   `json:"$schema,omitempty"`
+	Version      int                      `json:"version,omitempty"`
+	Provider     string                   `json:"provider,omitempty"`
+	Model        string                   `json:"model,omitempty"`
+	Effort       string                   `json:"effort,omitempty"`
+	Profile      string                   `json:"profile,omitempty"`
+	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
+	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
+	Providers    map[string]Provider      `json:"providers,omitempty"`
+	Aliases      map[string]string        `json:"aliases,omitempty"`
 }
 
 type providerOverlay struct {
@@ -93,27 +104,26 @@ func Load(opts LoadOptions) (Config, error) {
 	}
 
 	config := Config{Registry: reg, Sources: []string{"defaults"}}
+	type configLayer struct {
+		source string
+		doc    *configDocument
+	}
+	var layers []configLayer
 
-	loadConfigFile := func(path, source string) (bool, error) {
+	loadConfigFile := func(path, source string) error {
 		doc, ok, err := readConfigDocument(path)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if !ok {
-			return false, nil
+			return nil
 		}
 		if err := applyRegistryOverlay(reg, builtinProviders, builtinAliases, doc.Providers, doc.Aliases, source); err != nil {
-			return false, err
+			return err
 		}
-		docSettings := Settings{
-			Provider:     doc.Provider,
-			Model:        doc.Model,
-			Effort:       doc.Effort,
-			ModelOptions: doc.ModelOptions,
-		}
-		config.Settings = mergeSettings(config.Settings, docSettings)
+		layers = append(layers, configLayer{source: source, doc: doc})
 		config.Sources = append(config.Sources, source)
-		return true, nil
+		return nil
 	}
 
 	projectRoot, err := trustedProjectRoot(opts)
@@ -134,7 +144,7 @@ func Load(opts LoadOptions) (Config, error) {
 		}
 	}
 	if personalDir != "" {
-		if _, err := loadConfigFile(filepath.Join(personalDir, brand.ConfigFileName), "personal/config.json"); err != nil {
+		if err := loadConfigFile(filepath.Join(personalDir, brand.ConfigFileName), "personal/config.json"); err != nil {
 			return Config{}, err
 		}
 		providersPath := filepath.Join(personalDir, PersonalProvidersFileName)
@@ -152,7 +162,7 @@ func Load(opts LoadOptions) (Config, error) {
 
 	if projectRoot != "" {
 		projectConfigPath := filepath.Join(projectRoot, ProjectConfigDir, brand.ConfigFileName)
-		if _, err := loadConfigFile(projectConfigPath, "project/config.json"); err != nil {
+		if err := loadConfigFile(projectConfigPath, "project/config.json"); err != nil {
 			return Config{}, err
 		}
 	}
@@ -161,7 +171,78 @@ func Load(opts LoadOptions) (Config, error) {
 		return Config{}, err
 	}
 
-	config.Settings = mergeSettings(config.Settings, opts.Explicit)
+	// Profile definitions merge by name as whole records. A higher layer
+	// replaces a same-named lower definition without field inheritance.
+	mergedProfiles := make(map[string]ReviewProfile)
+	for _, layer := range layers {
+		for _, name := range sortedConfigKeys(layer.doc.Profiles) {
+			if !validProfileName(name) {
+				return Config{}, fmt.Errorf("%s: invalid profile name %q", layer.source, name)
+			}
+			mergedProfiles[name] = cloneReviewProfile(layer.doc.Profiles[name])
+		}
+	}
+	var configProfiles map[string]ReviewProfile
+	var resolvedProfiles map[string]ResolvedProfile
+	if len(mergedProfiles) > 0 {
+		configProfiles = make(map[string]ReviewProfile, len(mergedProfiles))
+		resolvedProfiles = make(map[string]ResolvedProfile, len(mergedProfiles))
+		for _, name := range sortedConfigKeys(mergedProfiles) {
+			profile := cloneReviewProfile(mergedProfiles[name])
+			resolved, err := ResolveProfile(reg, profile)
+			if err != nil {
+				return Config{}, fmt.Errorf("profile %q: %w", name, err)
+			}
+			configProfiles[name] = profile
+			resolvedProfiles[name] = resolved
+		}
+	}
+
+	applyProfileSelection := func(base Settings, name string) (Settings, error) {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return base, nil
+		}
+		resolved, ok := resolvedProfiles[trimmed]
+		if !ok {
+			return Settings{}, fmt.Errorf("selected profile %q is not defined", trimmed)
+		}
+		return mergeSettings(base, Settings{
+			Provider: resolved.Provider,
+			Model:    resolved.Model,
+			Effort:   resolved.Effort,
+		}), nil
+	}
+
+	// Apply config layers in ascending precedence. A layer's profile selection
+	// sets its selection fields before that layer's explicit fields, then the
+	// explicit CLI layer is applied last.
+	var merged Settings
+	for _, layer := range layers {
+		docSettings := Settings{
+			Provider:     layer.doc.Provider,
+			Model:        layer.doc.Model,
+			Effort:       layer.doc.Effort,
+			Profile:      layer.doc.Profile,
+			ModelOptions: layer.doc.ModelOptions,
+		}
+		merged, err = applyProfileSelection(merged, layer.doc.Profile)
+		if err != nil {
+			return Config{}, err
+		}
+		merged = mergeSettings(merged, docSettings)
+	}
+	merged, err = applyProfileSelection(merged, opts.Explicit.Profile)
+	if err != nil {
+		return Config{}, err
+	}
+	config.Settings = mergeSettings(merged, opts.Explicit)
+	if selected := strings.TrimSpace(config.Settings.Profile); selected != "" {
+		if _, ok := resolvedProfiles[selected]; !ok {
+			return Config{}, fmt.Errorf("selected profile %q is not defined", selected)
+		}
+	}
+
 	normalized, err := normalizeSettings(config.Settings, reg)
 	if err != nil {
 		return Config{}, err
@@ -171,6 +252,8 @@ func Load(opts LoadOptions) (Config, error) {
 		config.Sources = append(config.Sources, "explicit")
 	}
 	config.Registry = reg
+	config.Profiles = configProfiles
+	config.ResolvedProfiles = resolvedProfiles
 	return config, nil
 }
 
@@ -244,8 +327,11 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 	if err := decodeStrictJSON(data, &doc); err != nil {
 		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	if doc.Version != 0 && doc.Version != ConfigVersion {
+	if doc.Version != 0 && doc.Version != ConfigVersionV1 && doc.Version != ConfigVersion {
 		return nil, false, fmt.Errorf("parse config %s: unsupported config version", path)
+	}
+	if doc.Version <= ConfigVersionV1 && (strings.TrimSpace(doc.Profile) != "" || len(doc.Profiles) > 0) {
+		return nil, false, fmt.Errorf("parse config %s: profiles require config version %d", path, ConfigVersion)
 	}
 	return &doc, true, nil
 }
@@ -262,7 +348,7 @@ func readProviderOverlay(path string) (*providerOverlay, bool, error) {
 	if err := decodeStrictJSON(data, &overlay); err != nil {
 		return nil, false, fmt.Errorf("parse providers %s: %w", path, err)
 	}
-	if overlay.Version != 0 && overlay.Version != ConfigVersion && overlay.Version != RegistryVersion {
+	if overlay.Version != 0 && overlay.Version != ConfigVersionV1 && overlay.Version != ConfigVersion && overlay.Version != RegistryVersion {
 		return nil, false, fmt.Errorf("parse providers %s: unsupported providers version", path)
 	}
 	return &overlay, true, nil
@@ -356,13 +442,17 @@ func mergeSettings(base, overlay Settings) Settings {
 	if strings.TrimSpace(overlay.Effort) != "" {
 		out.Effort = overlay.Effort
 	}
+	if strings.TrimSpace(overlay.Profile) != "" {
+		out.Profile = strings.TrimSpace(overlay.Profile)
+	}
 	out.ModelOptions = mergeModelOptions(base.ModelOptions, overlay.ModelOptions)
 	return out
 }
 
 func hasSettingsValues(s Settings) bool {
 	return strings.TrimSpace(s.Provider) != "" || strings.TrimSpace(s.Model) != "" ||
-		strings.TrimSpace(s.Effort) != "" || len(s.ModelOptions) > 0
+		strings.TrimSpace(s.Effort) != "" || strings.TrimSpace(s.Profile) != "" ||
+		len(s.ModelOptions) > 0
 }
 
 func normalizeSettings(s Settings, reg *Registry) (Settings, error) {
@@ -385,6 +475,7 @@ func normalizeSettings(s Settings, reg *Registry) (Settings, error) {
 	if out.Effort != "" && !effortRE.MatchString(out.Effort) {
 		return Settings{}, fmt.Errorf("selected effort is invalid")
 	}
+	out.Profile = strings.TrimSpace(out.Profile)
 	out.ModelOptions = mergeModelOptions(nil, out.ModelOptions)
 	return out, nil
 }

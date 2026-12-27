@@ -15,12 +15,21 @@ Configuration is loaded in descending precedence:
    `os.UserConfigDir()/minao/providers.json`
 4. **Embedded defaults** (`assets/providers.json` and `assets/skills.json`)
 
-Fields merge individually: non-empty `provider`, `model`, and `effort` override
-lower layers. Because `provider` and `model` are a pair, an overlay that sets
-only one clears the lower layer's other field: a `provider`-only override falls
-back to that provider's default model, and a `model`-only override infers the
-provider from the model. `modelOptions` merge per selector and per provider
-key, so a higher layer replaces only the entries it names.
+Fields merge individually: non-empty `provider`, `model`, `effort`, and
+`profile` override lower layers. Because `provider` and `model` are a pair, an
+overlay that sets only one clears the lower layer's other field: a
+`provider`-only override falls back to that provider's default model, and a
+`model`-only override infers the provider from the model. `modelOptions` merge
+per selector and per provider key, so a higher layer replaces only the entries
+it names.
+
+Version 2 config documents also accept named `profiles` and a selected
+`profile`. Profile definitions merge by name as **whole records**: a
+higher-precedence profile with the same name replaces the lower record without
+field inheritance. When a layer selects a profile, the profile supplies its
+selection fields for that layer before that layer's own explicit fields; the
+CLI/explicit settings layer is applied last. Profile `focus`, `criteria`, and
+limits are read only from the selected resolved profile.
 
 Project trust is explicit:
 
@@ -209,7 +218,12 @@ Remote endpoints must use HTTPS; plain HTTP is accepted only for `localhost`,
 
 ## Configuration files
 
-`config.json` (personal or trusted project `.minao/config.json`):
+`internal/provider/assets/providers.json` and `config.json` documents are
+described by `schemas/config.schema.json`. Config version 1 keeps its original
+fields and semantics. Version 2 explicitly adds `profile` and `profiles`;
+profile fields in a version 1 (or unversioned) document are rejected.
+
+`config.json` version 1 (personal or trusted project `.minao/config.json`):
 
 ```json
 {
@@ -229,6 +243,62 @@ Remote endpoints must use HTTPS; plain HTTP is accepted only for `localhost`,
 }
 ```
 
+`config.json` version 2 adds trusted named review profiles:
+
+```json
+{
+  "version": 2,
+  "profile": "security",
+  "profiles": {
+    "security": {
+      "provider": "openrouter",
+      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+      "effort": "high",
+      "fallbackList": [
+        { "provider": "deepseek", "model": "deepseek/deepseek-flash" }
+      ],
+      "focus": "Prioritize authorization and input-validation paths.",
+      "criteria": "Report concrete security regressions with exact locations.",
+      "maxAttempts": 2,
+      "attemptTimeoutSeconds": 600,
+      "totalBudgetSeconds": 1800
+    }
+  },
+  "provider": "deepseek",
+  "model": "deepseek/deepseek-flash"
+}
+```
+
+Profile fields:
+
+- `provider`, `model`, `effort`: provider/model selection validated against the
+  merged registry; aliases are canonicalized. Omitted `model` uses the
+  provider default; a model-only profile infers its provider.
+- `fallbackList`: ordered `{ "provider", "model" }` candidates. Every entry is
+  validated and canonicalized. An **omitted** list uses the unchanged embedded
+  fallback list; an **explicit empty list** (`"fallbackList": []`) means no
+  automatic fallback. Explicit profile entries may name an already configured
+  opt-in `http` or `codex` provider; `manualOnly` providers are never allowed.
+  The embedded `Registry.FallbackList` is never mutated.
+- `focus`, `criteria`: inline trusted operator text (bounded to 8 KiB and
+  16 KiB). `criteria` may be a string or an array of strings joined by
+  newlines. Never source either from untrusted review material.
+- `maxAttempts`: bounded 1–10; `0` or omitted means the legacy default 4.
+- `attemptTimeoutSeconds`: bounded 0–86400; `0` or omitted means the legacy
+  harness/provider timeout. `totalBudgetSeconds`: bounded 0–86400; `0` or
+  omitted means the legacy CLI/engine step budget.
+- Profiles cannot declare executable hooks, command paths, endpoints,
+  credentials, or permission/capability changes.
+
+`ResolveProfile(registry, profile)` validates/canonicalizes a profile and
+returns a defensive `ResolvedProfile`; `ResolveRouting(registry, profile)`
+returns a defensive `RoutingPolicy` (`fallbackList`, limits) that engine
+callers can supply to `ResolveProviderWithRouting` / `NextProviderWithRouting`.
+Legacy `ResolveProvider` and `NextProvider` keep the embedded fallback list.
+The same precedence and trust rules apply to profiles: an untrusted project
+config (including profiles) is ignored entirely, and CI reads profiles only
+from the separate policy root.
+
 `providers.json` (personal only, schema version 1 or 2) accepts `providers`
 and `aliases` only. Unknown fields and unsupported versions are errors.
 Configuration files are bounded to 1 MiB and parsed strictly.
@@ -237,7 +307,11 @@ Configuration files are bounded to 1 MiB and parsed strictly.
 
 `ModelOptions` maps a full model selector (or bare model ID) to per-provider
 overrides. In `config.json` the field is `modelOptions`; the CLI can parse the
-explicit `MINAO_MODEL_OPTIONS` JSON string with `ParseModelOptions`.
+explicit `MINAO_MODEL_OPTIONS` JSON string with `ParseModelOptions`. This field
+is the current backend-specific compatibility shape consumed by the OpenCode
+harness/backend (including its built-in OpenRouter-compatible providers); other
+backends such as `http`, `codex`, and `claude` do not consume it. It is not a
+portable guarantee that every backend honors arbitrary provider options.
 
 - A value with none of `settings`, `headers`, or `body` is shorthand request
   `body` (legacy behavior).
