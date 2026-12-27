@@ -170,7 +170,11 @@ checksummed, credential-free state file and one durable status-comment handle
 in a private temporary directory. `internal/integration/github/intake` owns
 webhook/event normalization, debounce, metadata, and trigger policy;
 `internal/integration/github/target` owns pinned PR target preparation,
-snapshots, optional publication, and guarded fix grants;
+snapshots, optional publication, and guarded fix grants. Fix-capable
+integrations hand a verified fix grant to the shared guarded lifecycle
+(`internal/autofix` and `internal/workspace`) for patch validation, trusted
+checks, read-only re-review, runner-owned commit, verified push, and machine
+outcome reporting rather than delivering edits themselves;
 `internal/integration/github/publish` owns comments, status phases, and
 reviewer requests. The reference consumer workflow is
 `examples/github/on-demand-pr-review.yml`.

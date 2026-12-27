@@ -1469,3 +1469,74 @@ func TestIsolateTrustedTree(t *testing.T) {
 		t.Fatalf("failed trusted isolation left entries: %v, %v", entries, err)
 	}
 }
+
+func TestFixLifecycleCommitPatchAndValidation(t *testing.T) {
+	requireGit(t)
+	f := newRepoFixture(t)
+	snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), nil)
+	grantIn := cleanGrant(f)
+	if _, err := snapshot.EnableFix(context.Background(), FixRequest{
+		Requested:  true,
+		Authorized: true,
+		BackendID:  "opencode",
+		Grant:      grantIn,
+		SkipSetup:  true,
+	}); err != nil {
+		t.Fatalf("EnableFix: %v", err)
+	}
+	if err := snapshot.ValidateFixState(context.Background()); err != nil {
+		t.Fatalf("ValidateFixState: %v", err)
+	}
+	changes, err := snapshot.Changes(context.Background())
+	if err != nil || !changes.Empty() {
+		t.Fatalf("initial changes = %+v err=%v, want empty", changes, err)
+	}
+	writeFile(t, filepath.Join(snapshot.Dir(), "fix.txt"), "fixed\n")
+	writeFile(t, filepath.Join(snapshot.Dir(), "nested", "new.txt"), "new\n")
+	paths, err := snapshot.FixChangedPaths(context.Background(), grantIn.HeadOID)
+	if err != nil {
+		t.Fatalf("FixChangedPaths: %v", err)
+	}
+	if len(paths) != 2 || paths[0] != "fix.txt" || paths[1] != "nested/new.txt" {
+		t.Fatalf("FixChangedPaths = %v", paths)
+	}
+	commitSHA, err := snapshot.CommitFix(context.Background(), "minao: test fix")
+	if err != nil {
+		t.Fatalf("CommitFix: %v", err)
+	}
+	if commitSHA == grantIn.HeadOID || !policy.ValidCommitOID(commitSHA) || commitSHA != strings.ToLower(commitSHA) {
+		t.Fatalf("commit SHA = %q", commitSHA)
+	}
+	if dirty, err := snapshot.UncommittedChanges(context.Background()); err != nil || len(dirty) != 0 {
+		t.Fatalf("uncommitted after commit = %+v err=%v", dirty, err)
+	}
+	patch, err := snapshot.FixPatch(context.Background(), grantIn.HeadOID)
+	if err != nil {
+		t.Fatalf("FixPatch: %v", err)
+	}
+	if patch.HeadSHA != commitSHA || patch.BaseSHA != grantIn.HeadOID || len(patch.Files) != 2 ||
+		!strings.Contains(patch.Diff, "+fixed") || !strings.Contains(patch.Stat, "fix.txt") {
+		t.Fatalf("patch = %+v", patch)
+	}
+
+	// A committed fix is accepted without creating another commit.
+	again, err := snapshot.CommitFix(context.Background(), "minao: test fix")
+	if err != nil || again != commitSHA {
+		t.Fatalf("second CommitFix = %q, %v; want %q", again, err, commitSHA)
+	}
+
+	// Running a trusted check uses the isolated environment and bounded runner.
+	checkResult, err := snapshot.RunTrustedCheck(context.Background(), "stub", []string{"git", "--version"}, time.Minute)
+	if err != nil || checkResult.ExitCode != 0 {
+		t.Fatalf("RunTrustedCheck git --version = %+v err=%v", checkResult, err)
+	}
+
+	// Switching branches invalidates the guarded fix target.
+	gitCmd(t, snapshot.Dir(), "checkout", "-qb", "other-branch")
+	if err := snapshot.ValidateFixState(context.Background()); err == nil {
+		t.Fatal("ValidateFixState accepted a switched branch")
+	}
+	if _, err := snapshot.CommitFix(context.Background(), "minao: test fix"); err == nil {
+		t.Fatal("CommitFix accepted a switched branch")
+	}
+}

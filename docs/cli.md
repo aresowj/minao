@@ -75,10 +75,58 @@ validated before collection or transport I/O. Fork or untrusted PR heads and
 fork/cross-repository fix targets are rejected. `--fix` resolves a
 `policy.FixGrant` against trusted PR metadata, uses an isolated snapshot, and
 downgrades to a read-only review with a limitation when metadata, protected
-paths, refs, or the target are not authorized. It never modifies the source
-checkout directly; when a successful guarded run leaves changes, the isolated
-branch is pushed only through the validated snapshot push path. Backends that
-are not fix-capable fail with an unavailable-capability exit.
+paths, refs, or the target are not authorized. Backends that are not
+fix-capable fail with an unavailable-capability exit.
+
+Normal reviews keep the trusted read-only prompt. Only an explicitly
+authorized fix run receives the guarded auto-fix prompt, which authorizes
+focused workspace edits for verified issues while still forbidding commits,
+pushes, branch changes, comments, and edits to protected paths. The model
+never publishes the fix: the runner owns the complete guarded lifecycle:
+
+1. Revalidate the active fix branch, pinned ancestry, hook isolation, and
+   origin remote target.
+2. Reject any candidate patch that edits protected paths or touches no files.
+3. Commit uncommitted candidate edits (or accept a candidate commit already
+   created on the validated branch) as a runner-owned commit.
+4. Run relevant runner-selected trusted checks in the isolated snapshot
+   environment without credentials: `go test -count=1 ./...` for changed Go
+   files in a Go module, and `npm test --if-present` for changed JavaScript or
+   TypeScript files when `package.json` exists. Checks are bounded, have no
+   elevated privileges or secrets, and must leave the worktree clean.
+5. Re-review the committed patch with a separate read-only review before
+   delivery. The re-review must complete without requesting changes, reporting
+   medium-or-higher findings, or reporting limitations.
+6. Push only the validated fix branch with hook isolation and transient auth,
+   then verify the remote branch SHA matches the delivered commit.
+
+Any validation, check, re-review, stale-branch, push, or remote-verification
+failure stops delivery, leaves the remote unchanged, reports the failure, and
+exits with an execution failure. The source checkout is never modified
+directly and the isolated snapshot is always cleaned up.
+
+Machine output distinguishes guarded fix outcomes through an additive
+`auto_fix` object in JSON review results (and an Auto-Fix section in Markdown):
+
+- `disabled`: `--fix` was requested but downgraded by the guarded gates; the
+  reason is included.
+- `no_fixes`: the review completed and the model left no candidate changes.
+- `failed_verification`: a candidate patch was rejected by branch, protected
+  path, changes, check, re-review, stale-branch, push, or remote verification;
+  `reason_code`, `reason`, `checks`, and any local candidate commit are shown,
+  and `remote_sha` is absent.
+- `delivered`: the runner committed, verified, re-reviewed, pushed, and
+  remotely SHA-verified the fix; `commit_sha` and matching `remote_sha` are
+  included.
+
+`minao ci execute` and `minao ci resume` expose the same `auto_fix` object in
+`--json` output and as `auto_fix_status`, `auto_fix_reason_code`,
+`auto_fix_reason`, `auto_fix_commit_sha`, and `auto_fix_remote_sha` outputs.
+CI local execution uses the same lifecycle and checks as CLI `--pr --fix`.
+On CLI `--fix` verification failures the JSON/Markdown result still reports
+the completed review alongside `failed_verification`, while the process exits
+with the execution failure code. Changes inspection errors are surfaced as
+verification failures instead of being ignored.
 
 Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use
@@ -206,5 +254,7 @@ The CLI tests are offline after dependency setup. They cover file/dir/stdin
 and attachment review outside Git with fake backends, invalid-combination
 rejection before I/O, exit-code mapping, local temporary Git repository modes
 (`--changes`, `--staged`, `--base`), PR metadata/scope/publication over a local
-HTTP test transport, skip handling, guarded fix snapshot cleanup, doctor,
-providers, redacted config, and explicit command registration.
+HTTP test transport, skip handling, guarded fix delivery/no-op/failure
+lifecycle (dirty, committed, protected-path, check, re-review, stale-branch,
+and cleanup cases), doctor, providers, redacted config, and explicit command
+registration.

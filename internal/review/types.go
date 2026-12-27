@@ -362,15 +362,85 @@ type Attempt struct {
 	DurationMilliseconds int64   `json:"duration_ms,omitempty"`
 }
 
+// FixStatus is the stable machine-readable outcome of a guarded auto-fix run.
+// It distinguishes a normal review, an explicitly disabled fix request, a
+// verified review that produced no changes, a verified patch that was
+// delivered, and a patch that failed verification before delivery.
+type FixStatus string
+
+const (
+	FixStatusNotRequested       FixStatus = "not_requested"
+	FixStatusDisabled           FixStatus = "disabled"
+	FixStatusNoFixes            FixStatus = "no_fixes"
+	FixStatusDelivered          FixStatus = "delivered"
+	FixStatusFailedVerification FixStatus = "failed_verification"
+)
+
+// Valid reports whether s is a known fix status.
+func (s FixStatus) Valid() bool {
+	switch s {
+	case FixStatusNotRequested, FixStatusDisabled, FixStatusNoFixes, FixStatusDelivered, FixStatusFailedVerification:
+		return true
+	default:
+		return false
+	}
+}
+
+// FixCheck reports one trusted relevant check executed against a candidate fix.
+type FixCheck struct {
+	Name     string `json:"name"`
+	Passed   bool   `json:"passed"`
+	ExitCode int    `json:"exit_code,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// FixOutcome describes guarded auto-fix verification and delivery. It is
+// additive machine output: a nil outcome means auto-fix was not requested.
+type FixOutcome struct {
+	Status          FixStatus  `json:"status"`
+	ReasonCode      string     `json:"reason_code,omitempty"`
+	Reason          string     `json:"reason,omitempty"`
+	ChangedFiles    []string   `json:"changed_files,omitempty"`
+	Checks          []FixCheck `json:"checks,omitempty"`
+	ReReviewVerdict Verdict    `json:"re_review_verdict,omitempty"`
+	CommitSHA       string     `json:"commit_sha,omitempty"`
+	RemoteSHA       string     `json:"remote_sha,omitempty"`
+}
+
+// Validate checks that a fix outcome carries a known status and never claims a
+// delivery without commit and remote verification evidence.
+func (f FixOutcome) Validate() error {
+	const op = "FixOutcome.Validate"
+	if !f.Status.Valid() {
+		return invalid(op, "status is missing or invalid")
+	}
+	if f.Status == FixStatusDelivered {
+		if !ValidPinnedCommit(f.CommitSHA) {
+			return invalid(op, "delivered fix requires a pinned commit_sha")
+		}
+		if !ValidPinnedCommit(f.RemoteSHA) {
+			return invalid(op, "delivered fix requires a verified remote_sha")
+		}
+		if f.RemoteSHA != f.CommitSHA {
+			return invalid(op, "remote_sha must match the delivered commit_sha")
+		}
+	}
+	if f.ReReviewVerdict != "" && !f.ReReviewVerdict.Valid() {
+		return invalid(op, "re_review_verdict is invalid")
+	}
+	return nil
+}
+
 // ReviewResult is the aggregate outcome of a review pipeline.
 type ReviewResult struct {
-	Status      Status    `json:"status"`
-	Verdict     Verdict   `json:"verdict,omitempty"`
-	Summary     string    `json:"summary,omitempty"`
-	Findings    []Finding `json:"findings,omitempty"`
-	Limitations []string  `json:"limitations,omitempty"`
-	Attempts    []Attempt `json:"attempts,omitempty"`
-	Markdown    string    `json:"markdown,omitempty"`
+	Status      Status      `json:"status"`
+	Verdict     Verdict     `json:"verdict,omitempty"`
+	Summary     string      `json:"summary,omitempty"`
+	Findings    []Finding   `json:"findings,omitempty"`
+	Limitations []string    `json:"limitations,omitempty"`
+	Attempts    []Attempt   `json:"attempts,omitempty"`
+	AutoFix     *FixOutcome `json:"auto_fix,omitempty"`
+	Markdown    string      `json:"markdown,omitempty"`
 }
 
 // Approved reports whether the result is a complete, unqualified pass. A
@@ -405,6 +475,12 @@ func (r ReviewResult) Normalize() ReviewResult {
 	n.Limitations = append([]string(nil), r.Limitations...)
 	n.Attempts = make([]Attempt, len(r.Attempts))
 	copy(n.Attempts, r.Attempts)
+	if r.AutoFix != nil {
+		fix := *r.AutoFix
+		fix.ChangedFiles = append([]string(nil), r.AutoFix.ChangedFiles...)
+		fix.Checks = append([]FixCheck(nil), r.AutoFix.Checks...)
+		n.AutoFix = &fix
+	}
 
 	for i := range n.Attempts {
 		attempt := &n.Attempts[i]
@@ -473,6 +549,11 @@ func (r ReviewResult) Validate() error {
 			if attempt.Status != StatusCompleted {
 				return invalid(op, "attempts[%d].verdict must be empty when status is %s", i, attempt.Status)
 			}
+		}
+	}
+	if r.AutoFix != nil {
+		if err := r.AutoFix.Validate(); err != nil {
+			return fmt.Errorf("auto_fix: %w", err)
 		}
 	}
 	if r.Verdict == VerdictPass && !r.Approved() {

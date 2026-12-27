@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aresowj/minao/internal/autofix"
 	"github.com/aresowj/minao/internal/engine"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
@@ -113,7 +114,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if live.HeadSHA != state.HeadSHA {
 		var verifyErr error
 		if actionMode && state.AutoFix && state.FixGrant.AllowFix && actionSucceeded {
-			verifyErr = r.verifyPushedFixHead(ctx, state.Workspace, state.HeadSHA, live.HeadSHA)
+			verifyErr = r.verifyActionFixDelivery(ctx, &state, live.HeadSHA)
 		} else {
 			verifyErr = errors.New("head advanced without an eligible successful auto-fix action")
 		}
@@ -299,6 +300,33 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	}
 
 	outcome, runErr := eng.Run(ctx, state.Request, runOpts, observer)
+	var fixOutcome *review.FixOutcome
+	if runErr == nil && outcome.Result.Status == review.StatusCompleted {
+		switch {
+		case !actionMode && state.AutoFix && snapshot.FixEnabled() && fixAuth.Authorized:
+			delivery := r.deliverLocalFix(ctx, &state, cfg, reg, profile, profileName, promptOptions, snapshot, fixAuth, observer)
+			fixOutcome = &delivery.Outcome
+			outcome.Result.AutoFix = fixOutcome
+			if delivery.Err != nil {
+				runErr = delivery.Err
+			}
+		case state.AutoFixRequested && !state.AutoFix:
+			reason := firstNonEmpty(state.AutoFixDeniedReason, "auto-fix was not authorized for this target")
+			fixOutcome = &review.FixOutcome{
+				Status:     review.FixStatusDisabled,
+				ReasonCode: autofix.ReasonDisabled,
+				Reason:     reason,
+			}
+			outcome.Result.AutoFix = fixOutcome
+		case actionMode && state.AutoFixRequested && state.AutoFix:
+			actionOutcome, actionErr := r.actionFixOutcome(ctx, &state, live.HeadSHA)
+			fixOutcome = actionOutcome
+			outcome.Result.AutoFix = fixOutcome
+			if actionErr != nil {
+				runErr = actionErr
+			}
+		}
+	}
 	runResult := RunResult{
 		Phase:          phase,
 		Published:      outcome.Published,
@@ -308,22 +336,9 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		SubmittedEvent: string(wrappedPub.outcome.SubmittedEvent),
 		Fallback:       wrappedPub.outcome.Fallback,
 		Dismissed:      wrappedPub.outcome.Dismissed,
+		AutoFix:        fixOutcome,
 	}
 	if runErr == nil && outcome.Result.Status == review.StatusCompleted {
-		if !actionMode && state.AutoFix && snapshot.FixEnabled() {
-			changes, changesErr := snapshot.Changes(ctx)
-			if changesErr == nil && !changes.Empty() {
-				if pushErr := snapshot.Push(ctx); pushErr != nil {
-					r.markFinish(stateDir, &state, PhaseFailed, &ResultState{
-						Status:   string(review.StatusFailed),
-						Verdict:  string(outcome.Result.Verdict),
-						ExitCode: engine.ExitCodeFor(pushErr),
-						Reason:   safeMessage(pushErr, r.secretValues()),
-					}, wrappedPub.statusUpdated())
-					return runResult, pushErr
-				}
-			}
-		}
 		state.Phase = PhaseCompleted
 		state.Finalized = true
 		state.Result = &ResultState{
@@ -334,6 +349,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			SubmittedEvent: runResult.SubmittedEvent,
 			Fallback:       runResult.Fallback,
 			Dismissed:      runResult.Dismissed,
+			AutoFix:        fixOutcome,
 		}
 		state.FixGrant = fixAuth.Grant
 		if err := r.saveCheckedState(stateDir, &state, client); err != nil {
@@ -346,6 +362,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if runErr == nil {
 		reason = "review did not complete"
 	}
+	runResult.Reason = reason
 	finalized := wrappedPub.statusUpdated()
 	if ctx.Err() != nil || errors.Is(runErr, context.Canceled) || review.ErrorClassOf(runErr) == review.ClassCanceled {
 		if !finalized {
@@ -353,6 +370,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 				Status:   string(review.StatusFailed),
 				ExitCode: engine.ExitCodeFor(runErr),
 				Reason:   reason,
+				AutoFix:  fixOutcome,
 			}, false)
 			return runResult, firstError(runErr, review.WrapError(review.ClassCanceled, "ci."+phase, context.Canceled))
 		}
@@ -360,6 +378,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			Status:   string(review.StatusFailed),
 			ExitCode: engine.ExitCodeFor(runErr),
 			Reason:   reason,
+			AutoFix:  fixOutcome,
 		}, true)
 		return runResult, firstError(runErr, review.WrapError(review.ClassCanceled, "ci."+phase, context.Canceled))
 	}
@@ -378,6 +397,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		Status:   string(review.StatusFailed),
 		ExitCode: engine.ExitCodeFor(runErr),
 		Reason:   reason,
+		AutoFix:  fixOutcome,
 	}
 	_ = r.saveCheckedState(stateDir, &state, client)
 	if runErr == nil {

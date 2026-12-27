@@ -16,7 +16,8 @@ API. Production dependencies point inward toward shared contracts:
 | --- | --- | --- |
 | Shared contracts | `internal/review`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants. `review` depends only on the standard library and image decoder. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
-| Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
+| Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix checkout/commit/verified-push primitives. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
+| Guarded fix lifecycle | `internal/autofix` | Validates candidate fix patches, protected paths, and branches; runs relevant runner-owned trusted checks in the isolated snapshot; requires read-only re-review; and returns machine-readable fix outcomes before workspace commit/push delivery. |
 | Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, response parsing, central result normalization, Markdown/JSON rendering. |
 | Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, normalizes results once at the boundary, and invokes an optional publisher only when explicitly authorized. |
 | Trusted policy and data | `internal/provider` | Embedded provider/harness/skill defaults, JSON configuration merging, versioned review profiles, routing validation. Target content cannot select binaries, endpoints, credentials, or code. |
@@ -49,8 +50,10 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   requires a complete, unqualified result.
 - **Explicit side effects.** Collection and model execution never publish.
   Publication and fixes require explicit caller gates and adapter-owned
-  credential checks. Diagnostics and phase state are credential-free and
-  redacted.
+  credential checks. A reviewed patch is only delivered after branch and
+  protected-path validation, trusted relevant checks, read-only re-review,
+  runner-owned commit, and remote SHA verification. Diagnostics, machine fix
+  outcomes, and phase state are credential-free and redacted.
 - **Explicit composition.** Backends are selected through an instance-owned
   catalog created and injected by the composition root; only the CLI path
   currently constructs a `TargetPreparer` directly (the GitHub preparer in

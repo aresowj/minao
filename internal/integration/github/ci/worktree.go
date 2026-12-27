@@ -2,6 +2,7 @@ package ci
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -75,6 +76,10 @@ func (r *Runner) newSnapshot(ctx context.Context, stateDir, workspaceDir, headSH
 	}
 	originURL, _ := r.gitOutput(ctx, workspaceDir, nil, "remote", "get-url", "origin")
 	pushToken := strings.TrimSpace(firstNonEmpty(r.env("MINAO_GITHUB_TOKEN"), r.env("GH_TOKEN"), r.env("GITHUB_TOKEN")))
+	sourceEnv := r.opts.Environ
+	if len(sourceEnv) == 0 {
+		sourceEnv = nil
+	}
 	return workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
 		SourceDir:           workspaceDir,
 		HeadOID:             headSHA,
@@ -82,6 +87,7 @@ func (r *Runner) newSnapshot(ctx context.Context, stateDir, workspaceDir, headSH
 		OriginURL:           sanitizeOriginURL(originURL),
 		PushToken:           pushToken,
 		TempParent:          tmpParent,
+		SourceEnv:           sourceEnv,
 		ScrubOpenCodeConfig: true,
 		GitPath:             r.opts.GitPath,
 	})
@@ -221,6 +227,42 @@ func neutralizeWorkspaceConfig(ctx context.Context, r *Runner, workspaceDir stri
 		}
 	}
 	return nil
+}
+
+func (r *Runner) remoteGitEnv() []string {
+	env := isolatedGitEnv(r.opts.Environ)
+	token := strings.TrimSpace(firstNonEmpty(r.env("MINAO_GITHUB_TOKEN"), r.env("GH_TOKEN"), r.env("GITHUB_TOKEN")))
+	if token == "" {
+		return env
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	filtered := make([]string, 0, len(env)+3)
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && (key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_KEY_0" || key == "GIT_CONFIG_VALUE_0") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return append(filtered,
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+auth,
+	)
+}
+
+func (r *Runner) gitRemoteRef(ctx context.Context, dir, remote, ref string) (string, error) {
+	out, err := r.gitOutput(ctx, dir, r.remoteGitEnv(), "ls-remote", remote, ref)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == ref {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	return "", fmt.Errorf("remote ref %s was not found", ref)
 }
 
 func (r *Runner) verifyPushedFixHead(ctx context.Context, workspaceDir, baseSHA, newSHA string) error {

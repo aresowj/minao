@@ -88,6 +88,18 @@ func RenderMarkdown(result review.ReviewResult, opts RenderOptions) (string, err
 	if prepared.Verdict != "" {
 		fmt.Fprintf(&b, "- **Verdict:** %s\n", prepared.Verdict)
 	}
+	if prepared.AutoFix != nil {
+		fmt.Fprintf(&b, "- **Auto-Fix:** %s\n", prepared.AutoFix.Status)
+		if prepared.AutoFix.CommitSHA != "" {
+			fmt.Fprintf(&b, "- **Auto-Fix Commit:** `%s`\n", prepared.AutoFix.CommitSHA)
+		}
+		if prepared.AutoFix.RemoteSHA != "" {
+			fmt.Fprintf(&b, "- **Auto-Fix Remote:** `%s`\n", prepared.AutoFix.RemoteSHA)
+		}
+		if prepared.AutoFix.Reason != "" {
+			fmt.Fprintf(&b, "- **Auto-Fix Detail:** %s\n", prepared.AutoFix.Reason)
+		}
+	}
 	b.WriteString("\n")
 
 	if prepared.Summary != "" {
@@ -202,6 +214,16 @@ func redactResult(result *review.ReviewResult, custom Redactor) {
 		attempt.Model.ID = redactText(attempt.Model.ID, custom)
 		attempt.Model.Effort = redactText(attempt.Model.Effort, custom)
 		attempt.Reason = redactText(attempt.Reason, custom)
+	}
+	if result.AutoFix != nil {
+		result.AutoFix.Reason = redactText(result.AutoFix.Reason, custom)
+		for i := range result.AutoFix.Checks {
+			result.AutoFix.Checks[i].Name = redactText(result.AutoFix.Checks[i].Name, custom)
+			result.AutoFix.Checks[i].Reason = redactText(result.AutoFix.Checks[i].Reason, custom)
+		}
+		for i := range result.AutoFix.ChangedFiles {
+			result.AutoFix.ChangedFiles[i] = redactText(result.AutoFix.ChangedFiles[i], custom)
+		}
 	}
 }
 

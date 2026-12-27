@@ -574,9 +574,24 @@ func runCIRun(ctx context.Context, app *App, args []string, resume bool) int {
 		result, err = runner.Execute(ctx, req)
 	}
 	if err != nil {
+		if result.AutoFix != nil {
+			if emitErr := app.emitCIResult(parsed, result, ciRunOutputs(result)); emitErr != nil {
+				app.fail(emitErr)
+				return ExitExecution
+			}
+		}
 		app.fail(err)
 		return exitForError(err)
 	}
+	if err := app.emitCIResult(parsed, result, ciRunOutputs(result)); err != nil {
+		app.fail(err)
+		return ExitExecution
+	}
+	// A completed blocking verdict is a review outcome, not a transport error.
+	return ExitSuccess
+}
+
+func ciRunOutputs(result ci.RunResult) [][2]string {
 	outputs := [][2]string{
 		{"phase", result.Phase},
 		{"status", result.Status},
@@ -588,12 +603,16 @@ func runCIRun(ctx context.Context, app *App, args []string, resume bool) int {
 		{"dismissed", strconv.Itoa(result.Dismissed)},
 		{"reason", result.Reason},
 	}
-	if err := app.emitCIResult(parsed, result, outputs); err != nil {
-		app.fail(err)
-		return ExitExecution
+	if result.AutoFix != nil {
+		outputs = append(outputs,
+			[2]string{"auto_fix_status", string(result.AutoFix.Status)},
+			[2]string{"auto_fix_reason_code", result.AutoFix.ReasonCode},
+			[2]string{"auto_fix_reason", result.AutoFix.Reason},
+			[2]string{"auto_fix_commit_sha", result.AutoFix.CommitSHA},
+			[2]string{"auto_fix_remote_sha", result.AutoFix.RemoteSHA},
+		)
 	}
-	// A completed blocking verdict is a review outcome, not a transport error.
-	return ExitSuccess
+	return outputs
 }
 
 func runCIFinalize(ctx context.Context, app *App, args []string) int {

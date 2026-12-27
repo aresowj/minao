@@ -280,17 +280,17 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, error) {
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized bool) (prompt.Composition, error) {
 	if profile == nil {
-		return e.composePrompt(request, material)
+		return e.composePrompt(request, material, fixAuthorized)
 	}
 	effective := e.promptOptionsFor(profile)
 	if effective.Focus == e.opts.Prompt.Focus && effective.Criteria == e.opts.Prompt.Criteria {
-		return e.composePrompt(request, material)
+		return e.composePrompt(request, material, fixAuthorized)
 	}
 	cloned := *e
 	cloned.opts.Prompt = effective
-	return cloned.composePrompt(request, material)
+	return cloned.composePrompt(request, material, fixAuthorized)
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {

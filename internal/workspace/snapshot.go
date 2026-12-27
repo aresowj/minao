@@ -43,29 +43,35 @@ type SnapshotOptions struct {
 	GitPath string
 	// Env is the complete child environment for git and setup commands. Nil
 	// constructs an isolated minimal environment under the private root.
-	Env     []string
-	Timeout time.Duration
-	Runner  runtime.Runner
+	Env []string
+	// SourceEnv optionally supplies the parent environment for constructing
+	// the isolated child environment when Env is nil. Only allowlisted safe
+	// variables (such as PATH) are forwarded.
+	SourceEnv []string
+	Timeout   time.Duration
+	Runner    runtime.Runner
 }
 
 // Snapshot is a private, read-only-by-default Git checkout at an immutable
 // commit. Close restores git hooks and removes the private root.
 type Snapshot struct {
-	mu        sync.Mutex
-	root      *runtime.TempRoot
-	dir       string
-	env       []string
-	cmd       commandSpec
-	headOID   string
-	baseOID   string
-	headRef   string
-	baseRef   string
-	hooks     *HookIsolation
-	pushToken string
-	closed    bool
-	manager   *Manager
-	fixState  fixState
-	last      ChangeSet
+	mu             sync.Mutex
+	root           *runtime.TempRoot
+	dir            string
+	env            []string
+	cmd            commandSpec
+	headOID        string
+	baseOID        string
+	headRef        string
+	baseRef        string
+	hooks          *HookIsolation
+	originURL      string
+	pushToken      string
+	closed         bool
+	manager        *Manager
+	fixState       fixState
+	protectedPaths []string
+	last           ChangeSet
 }
 
 type fixState struct {
@@ -114,7 +120,7 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		}
 	}()
 
-	env, err := buildIsolatedEnv(root, opts.Env)
+	env, err := buildIsolatedEnv(root, opts.Env, opts.SourceEnv)
 	if err != nil {
 		return nil, review.WrapError(review.ClassInternal, op, err)
 	}
@@ -160,6 +166,14 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		return nil, review.WrapError(review.ClassUnavailable, op, fmt.Errorf("checked-out commit %q does not match %s", head, opts.HeadOID))
 	}
 
+	originURL, err := cmd.gitOutput(ctx, workDir, "remote", "get-url", "origin")
+	if err != nil {
+		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, review.WrapError(review.ClassUnavailable, op, errors.New("snapshot origin remote could not be resolved"))
+	}
+
 	hooks, err := IsolateHooks(ctx, HookIsolationOptions{
 		RepoDir:  workDir,
 		HooksDir: hooksDir,
@@ -179,6 +193,7 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		headOID:   opts.HeadOID,
 		baseOID:   opts.BaseOID,
 		hooks:     hooks,
+		originURL: strings.TrimSpace(originURL),
 		pushToken: strings.TrimSpace(opts.PushToken),
 	}
 	if opts.ScrubOpenCodeConfig {

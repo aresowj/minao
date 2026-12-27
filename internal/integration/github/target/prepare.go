@@ -139,6 +139,10 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 	}
 
 	originURL, _ := p.gitRemoteOrigin(ctx, p.repoDir())
+	sourceEnv := p.opts.Environ
+	if len(sourceEnv) == 0 {
+		sourceEnv = nil
+	}
 	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
 		SourceDir:           p.repoDir(),
 		HeadOID:             pr.HeadSHA,
@@ -146,6 +150,7 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		OriginURL:           safeOriginURL(originURL),
 		PushToken:           p.pushToken(),
 		TempParent:          p.opts.TempParent,
+		SourceEnv:           sourceEnv,
 		ScrubOpenCodeConfig: true,
 	})
 	if err != nil {
@@ -158,7 +163,7 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		}
 	}()
 
-	grant, extraLimitations, err := p.prepareFix(ctx, snapshot, pr, change, opts)
+	grant, extraLimitations, deniedReason, err := p.prepareFix(ctx, snapshot, pr, change, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -214,11 +219,12 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 	}
 	ok = true
 	return &app.PreparedTarget{
-		Request:   request,
-		Source:    source,
-		Publisher: publisher,
-		Snapshot:  snapshot,
-		FixGrant:  grant,
+		Request:         request,
+		Source:          source,
+		Publisher:       publisher,
+		Snapshot:        snapshot,
+		FixGrant:        grant,
+		FixDeniedReason: deniedReason,
 	}, nil
 }
 
@@ -249,33 +255,33 @@ func validateRequestOptions(opts app.PrepareOptions) error {
 	return nil
 }
 
-func (p *Preparer) prepareFix(ctx context.Context, snapshot *workspace.Snapshot, pr intake.PullRequest, change *app.ChangeTarget, opts app.PrepareOptions) (policy.FixGrant, []string, error) {
+func (p *Preparer) prepareFix(ctx context.Context, snapshot *workspace.Snapshot, pr intake.PullRequest, change *app.ChangeTarget, opts app.PrepareOptions) (policy.FixGrant, []string, string, error) {
 	if !opts.Fix {
-		return policy.FixGrant{}, nil, nil
+		return policy.FixGrant{}, nil, "", nil
 	}
 	const op = "github.fix"
 	cfg := p.opts.Config
 	if cfg == nil {
-		return policy.FixGrant{}, nil, review.WrapError(review.ClassUnavailable, op, errors.New("provider configuration is not configured"))
+		return policy.FixGrant{}, nil, "", review.WrapError(review.ClassUnavailable, op, errors.New("provider configuration is not configured"))
 	}
 	selection, err := cfg.Resolve(ctx, provider.Settings{}, p.opts.Discovery, provider.CheckOptions{FreshOpenCode: p.opts.FreshOpenCode})
 	if err != nil {
-		return policy.FixGrant{}, nil, review.WrapError(review.ClassUnavailable, op, err)
+		return policy.FixGrant{}, nil, "", review.WrapError(review.ClassUnavailable, op, err)
 	}
 	reg := p.opts.Registry
 	if reg == nil {
 		reg = cfg.Registry
 	}
 	if reg == nil {
-		return policy.FixGrant{}, nil, review.WrapError(review.ClassUnavailable, op, errors.New("provider registry is not configured"))
+		return policy.FixGrant{}, nil, "", review.WrapError(review.ClassUnavailable, op, errors.New("provider registry is not configured"))
 	}
 	rp, err := reg.ValidateProvider(selection.Provider)
 	if err != nil {
-		return policy.FixGrant{}, nil, review.WrapError(review.ClassUnavailable, op, err)
+		return policy.FixGrant{}, nil, "", review.WrapError(review.ClassUnavailable, op, err)
 	}
 	backendID := rp.HarnessName
 	if !policy.BackendFixCapable(backendID) {
-		return policy.FixGrant{}, nil, review.WrapError(review.ClassUnsupported, op,
+		return policy.FixGrant{}, nil, "", review.WrapError(review.ClassUnsupported, op,
 			fmt.Errorf("backend %q does not support auto-fix", backendID))
 	}
 	grant, err := workspace.ResolveAutofix(ctx, workspace.AutofixOptions{
@@ -291,7 +297,7 @@ func (p *Preparer) prepareFix(ctx context.Context, snapshot *workspace.Snapshot,
 		},
 	})
 	if err != nil {
-		return policy.FixGrant{}, nil, err
+		return policy.FixGrant{}, nil, "", err
 	}
 	if grant.AllowFix {
 		grant, err = snapshot.EnableFix(ctx, workspace.FixRequest{
@@ -301,11 +307,11 @@ func (p *Preparer) prepareFix(ctx context.Context, snapshot *workspace.Snapshot,
 			Grant:      grant,
 		})
 		if err != nil {
-			return policy.FixGrant{}, nil, err
+			return policy.FixGrant{}, nil, "", err
 		}
 	}
 	if grant.AllowFix && snapshot.FixEnabled() {
-		return grant, nil, nil
+		return grant, nil, "", nil
 	}
 	reason := strings.TrimSpace(snapshot.DenyReason())
 	if reason == "" {
@@ -317,7 +323,7 @@ func (p *Preparer) prepareFix(ctx context.Context, snapshot *workspace.Snapshot,
 			reason = "auto-fix was not authorized for this target"
 		}
 	}
-	return policy.FixGrant{}, []string{"auto-fix disabled: " + reason}, nil
+	return policy.FixGrant{}, []string{"auto-fix disabled: " + reason}, reason, nil
 }
 
 func (p *Preparer) repoDir() string {

@@ -305,6 +305,9 @@ type PreparedTarget struct {
 	// FixGrant is an optional validated guarded-fix authorization. The zero
 	// value means no fix authorization is present.
 	FixGrant policy.FixGrant
+	// FixDeniedReason explains why requested guarded auto-fix was downgraded
+	// to a read-only review. Empty when fix was not requested or is enabled.
+	FixDeniedReason string
 
 	closeOnce sync.Once
 	closeErr  error

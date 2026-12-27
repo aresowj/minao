@@ -127,7 +127,7 @@ func commandFailure(name string, result runtime.Result, err error) error {
 	return fmt.Errorf("%s: %w: %s", name, err, detail)
 }
 
-func buildIsolatedEnv(root *runtime.TempRoot, provided []string) ([]string, error) {
+func buildIsolatedEnv(root *runtime.TempRoot, provided, source []string) ([]string, error) {
 	if provided != nil {
 		return append([]string(nil), provided...), nil
 	}
@@ -155,7 +155,10 @@ func buildIsolatedEnv(root *runtime.TempRoot, provided []string) ([]string, erro
 	if err != nil {
 		return nil, err
 	}
-	env := runtime.BaseEnvironment(os.Environ())
+	if source == nil {
+		source = os.Environ()
+	}
+	env := runtime.BaseEnvironment(source)
 	env = append(env,
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),

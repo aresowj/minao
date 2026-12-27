@@ -362,6 +362,7 @@ func (s *Snapshot) EnableFix(ctx context.Context, req FixRequest) (policy.FixGra
 
 	s.mu.Lock()
 	s.fixState = fixState{enabled: true, grant: grant}
+	s.protectedPaths = append([]string(nil), normalizedPatterns...)
 	s.headRef = grant.HeadRef
 	s.baseRef = grant.BaseRef
 	s.mu.Unlock()
@@ -524,6 +525,14 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	if err != nil || hooksPath != hooks.HooksPath() {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("git hook isolation was modified; refusing to push"))
 	}
+	if s.originURL != "" {
+		for _, args := range [][]string{{"remote", "get-url", "origin"}, {"remote", "get-url", "--push", "origin"}} {
+			got, err := s.cmd.gitOutput(ctx, s.dir, args...)
+			if err != nil || strings.TrimSpace(got) != s.originURL {
+				return review.WrapError(review.ClassUnsupported, op, errors.New("git origin remote was modified; refusing to push"))
+			}
+		}
+	}
 	authCmd := s.cmd
 	if s.pushToken != "" {
 		authCmd.env = gitAuthEnvironment(authCmd.env, s.pushToken)
@@ -551,12 +560,38 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	if target == baseTarget {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("refusing to push to the base branch"))
 	}
+	localHead, err := s.cmd.gitOutput(ctx, s.dir, "rev-parse", "HEAD")
+	if err != nil || !policy.ValidCommitOID(localHead) {
+		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
+			return ctxErr
+		}
+		return review.WrapError(review.ClassPublish, op, errors.New("local fix commit could not be resolved before push"))
+	}
 	pushResult, err := authCmd.git(ctx, s.dir, "push", "origin", target+":"+target)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return ctxErr
 		}
 		return review.WrapError(review.ClassPublish, op, commandFailure("git push", pushResult, err))
+	}
+	remoteRefs, err := authCmd.git(ctx, s.dir, "ls-remote", "origin", target)
+	if err != nil {
+		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
+			return ctxErr
+		}
+		return review.WrapError(review.ClassPublish, op, commandFailure("git ls-remote", remoteRefs, err))
+	}
+	remoteSHA := ""
+	for _, line := range strings.Split(strings.ReplaceAll(string(remoteRefs.Stdout), "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == target {
+			remoteSHA = fields[0]
+			break
+		}
+	}
+	if !policy.ValidCommitOID(remoteSHA) || !strings.EqualFold(remoteSHA, localHead) {
+		return review.WrapError(review.ClassPublish, op,
+			fmt.Errorf("remote branch %s does not match pushed commit %s", grant.HeadRef, localHead))
 	}
 	return nil
 }

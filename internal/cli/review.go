@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aresowj/minao/internal/app"
+	"github.com/aresowj/minao/internal/autofix"
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
@@ -27,8 +28,9 @@ import (
 )
 
 type runFix struct {
-	state    fixState
-	snapshot *workspace.Snapshot
+	state        fixState
+	snapshot     *workspace.Snapshot
+	deniedReason string
 }
 
 type preparedReview struct {
@@ -163,7 +165,35 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		}
 		return ExitSuccess
 	}
+	var fixErr error
+	if runErr == nil && !opts.DryRun && outcome.Result.Status == review.StatusCompleted {
+		switch {
+		case prepared.fix.snapshot != nil && prepared.fix.state.enabled:
+			delivery := autofix.Deliver(ctx, autofix.Options{
+				Snapshot: prepared.fix.snapshot,
+				Grant:    prepared.fix.state.grant,
+				ReReview: func(reviewCtx context.Context, patch workspace.FixPatch) (review.ReviewResult, error) {
+					return app.reReviewFixPatch(reviewCtx, cfg, reg, opts, bs, profile, profileName, promptOptions, prepared.request, prepared.fix.snapshot.Dir(), patch, observer)
+				},
+			})
+			outcome.Result.AutoFix = &delivery.Outcome
+			fixErr = delivery.Err
+		case opts.Fix:
+			reason := strings.TrimSpace(prepared.fix.deniedReason)
+			if reason == "" {
+				reason = "auto-fix was not authorized for this target"
+			}
+			outcome.Result.AutoFix = &review.FixOutcome{
+				Status:     review.FixStatusDisabled,
+				ReasonCode: autofix.ReasonDisabled,
+				Reason:     reason,
+			}
+		}
+	}
 	exit := exitForOutcome(outcome, runErr)
+	if fixErr != nil {
+		exit = exitForError(fixErr)
+	}
 	if outcome.Result.Status == review.StatusCompleted || outcome.Result.Status == review.StatusSkipped {
 		if err := renderReviewResult(app.Stdout(), outcome.Result, opts.Format); err != nil {
 			app.fail(err)
@@ -174,17 +204,43 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(runErr)
 		return exit
 	}
-	if prepared.fix.snapshot != nil && prepared.fix.state.enabled && !opts.DryRun &&
-		outcome.Result.Status == review.StatusCompleted {
-		changes, changesErr := prepared.fix.snapshot.Changes(ctx)
-		if changesErr == nil && !changes.Empty() {
-			if err := prepared.fix.snapshot.Push(ctx); err != nil {
-				app.fail(err)
-				return ExitExecution
-			}
-		}
+	if fixErr != nil {
+		app.fail(fixErr)
+		return exit
 	}
 	return exit
+}
+
+func (a *App) reReviewFixPatch(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, baseRequest review.ReviewRequest, workspaceDir string, patch workspace.FixPatch, observer review.Observer) (review.ReviewResult, error) {
+	selection := backendSelection{
+		Provider:         cfg.Settings.Provider,
+		Model:            cfg.Settings.Model,
+		RequestedBackend: opts.Backend,
+	}
+	eng, err := engine.New(engine.Options{
+		Registry:    reg,
+		Discovery:   a.Discovery(),
+		Source:      autofix.StaticSource{Context: autofix.PatchContext(workspaceDir, patch)},
+		BackendFor:  a.backendFactory(cfg, reg, selection, fixState{}, bs),
+		Diagnostics: a.Stderr(),
+		Observer:    observer,
+		Profile:     profile,
+		ProfileName: profileName,
+		Prompt:      promptOptions,
+	})
+	if err != nil {
+		return review.ReviewResult{}, err
+	}
+	repoProvider, repoModel := cfg.RepoOverride()
+	outcome, runErr := eng.Run(ctx, autofix.ReReviewRequest(baseRequest, patch), engine.RunOptions{
+		ExplicitProvider: opts.Provider,
+		ExplicitModel:    opts.Model,
+		RepoProvider:     repoProvider,
+		RepoModel:        repoModel,
+		Profile:          profile,
+		ProfileName:      profileName,
+	}, observer)
+	return outcome.Result, runErr
 }
 
 func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {
@@ -337,7 +393,7 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 	if err != nil {
 		return nil, err
 	}
-	fix := runFix{snapshot: prepared.Snapshot}
+	fix := runFix{snapshot: prepared.Snapshot, deniedReason: prepared.FixDeniedReason}
 	if prepared.FixEnabled() {
 		fix.state = fixState{enabled: true, grant: prepared.FixGrant}
 	}

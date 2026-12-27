@@ -97,7 +97,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	material = cloneReviewContext(material)
 
-	composed, err := e.composePromptFor(request, material, profile)
+	composed, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
 	}
