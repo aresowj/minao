@@ -75,7 +75,7 @@ release:
   prerelease: auto
   include_meta: true
   header: |
-    Private Minao release `{{ .Tag }}` (version `{{ .Version }}`, commit `{{ .Commit }}`).
+    Minao release `{{ .Tag }}` (version `{{ .Version }}`, commit `{{ .Commit }}`).
   footer: |
     Download and independently verify `checksums.txt` before using any archive.
-    This release is private to `aresowj/minao`; it does not publish packages or update downstream repositories.
+    This public release is published from `aresowj/minao`; it does not publish packages or update downstream repositories.

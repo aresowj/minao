@@ -53,6 +53,13 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		`mv -- "${GITHUB_WORKSPACE}/.minao-trusted" "${TRUSTED_ROOT}/checkout"`,
 		"GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN }}",
 		"working-directory: ${{ steps.trusted.outputs.dir }}",
+		"gh release download \"v${RELEASE_VERSION}\" --repo aresowj/minao --pattern \"$archive\"",
+		"curl --fail --location --silent --show-error --retry 3 --proto '=https' --tlsv1.2",
+		`https://github.com/aresowj/minao/releases/download/v${RELEASE_VERSION}/${archive}`,
+		`if [[ -n "${GH_TOKEN:-}" ]]; then`,
+		"unset GH_TOKEN",
+		`printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -`,
+		`tar -xzf "$archive" --no-same-owner minao actions/claude/action.yml`,
 		"&& !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository",
 		"(github.event_name == 'pull_request' && github.event.action == 'closed') ||",
 		"github.event.issue.pull_request != null",
@@ -115,6 +122,8 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 		"--permission-mode acceptEdits",
 		"scripts/pr-review.sh",
 		"pr-review-claude.mjs",
+		"Missing MINAO_RELEASE_TOKEN",
+		"secrets.GITHUB_TOKEN }}:",
 	} {
 		if strings.Contains(yml, forbidden) {
 			t.Errorf("reference workflow contains forbidden legacy/unsafe token %q", forbidden)
@@ -146,6 +155,31 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 	}
 	if strings.Contains(yml, "Bash(gh pr comment:*)") {
 		t.Error("workflow must not permit direct gh pr comment writes")
+	}
+}
+
+func TestReleaseWorkflowPublicDistribution(t *testing.T) {
+	releaseYML := readParityFile(t, ".github/workflows/release.yml")
+	for _, want := range []string{
+		`if [[ "$REPO" != "aresowj/minao" ]]; then`,
+		`gh api "repos/${REPO}/compare/${SHA}...main"`,
+		`repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=success`,
+		"name: release",
+		"MINAO_VERIFY_RELEASE: \"1\"",
+		"go test -count=1 -run '^(TestReleaseDistribution|TestNativeArchiveSmoke)$' ./internal/releasecheck",
+		"gh release edit \"$TAG\" --repo \"$REPO\" --draft=false --verify-tag",
+	} {
+		if !strings.Contains(releaseYML, want) {
+			t.Errorf("release workflow missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{".private", "private repository", "private release", "private Minao"} {
+		if strings.Contains(releaseYML, forbidden) {
+			t.Errorf("release workflow still contains private-only marker %q", forbidden)
+		}
+	}
+	if strings.Count(releaseYML, `if [[ "$REPO" != "aresowj/minao" ]]; then`) != 2 {
+		t.Error("release and publish jobs must both guard the canonical aresowj/minao repository")
 	}
 }
 

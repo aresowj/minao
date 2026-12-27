@@ -2,11 +2,11 @@
 
 Independent reviews from AI and humans.
 
-Minao is a private, standalone review CLI and GitHub Actions integration.
-The v0.1.0 release is produced by a private cross-platform pipeline for Linux,
-macOS, and Windows (`amd64` and `arm64`). Defaults are read-only and
-non-publishing; no daemon, database, dynamic code plugins, MCP server, public
-package, or public release surface is included.
+Minao is a standalone review CLI and GitHub Actions integration. Releases are
+built by a public cross-platform pipeline for Linux, macOS, and Windows
+(`amd64` and `arm64`) and published from `aresowj/minao`. Defaults are
+read-only and non-publishing; no daemon, database, dynamic code plugins, MCP
+server, or GitHub Packages package is included.
 
 ## Usage
 
@@ -30,18 +30,20 @@ For GitHub automation, the reference workflow lives at
 [examples/github/on-demand-pr-review.yml](examples/github/on-demand-pr-review.yml)
 and the trusted Claude composite action at
 [actions/claude/action.yml](actions/claude/action.yml).
-[Configure the private release token, version and SHA-256 pins](docs/release.md#configuring-a-consumer-workflow)
-before enabling the workflow. The consumer needs no Minao source checkout.
+[Configure the consumer workflow's version and SHA-256 pins](docs/release.md#configuring-the-advanced-consumer-workflow)
+before enabling it; public releases download anonymously, and
+`MINAO_RELEASE_TOKEN` is only needed if `aresowj/minao` is private. The
+consumer needs no Minao source checkout.
 
 ## Releases
 
-Private releases are built with GoReleaser v2, verified per platform, and
-published only from authorized `v*` tags on tested `main` in the private
-repository. See [docs/release.md](docs/release.md) for the release procedure,
-artifact names and members, checksums, the read-only
-`MINAO_RELEASE_TOKEN` used to fetch private assets, rollback, and the
-v0.1.0 handoff checks. See [docs/rename.md](docs/rename.md) for renaming the
-brand, module, or release identity.
+Public releases are built with GoReleaser v2, verified per platform, and
+published only from authorized `v*` tags on tested `main` in `aresowj/minao`.
+See [docs/release.md](docs/release.md) for the release procedure, artifact
+names and members, checksums, anonymous asset downloads, the optional
+read-only `MINAO_RELEASE_TOKEN` for private access, rollback, and the v0.1.0
+handoff checks. See [docs/rename.md](docs/rename.md) for renaming the brand,
+module, or release identity.
 
 ## Development
 
