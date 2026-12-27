@@ -8,6 +8,10 @@ import (
 )
 
 // NewBackendCatalog returns the explicit catalog of built-in backend adapters.
+//
+// This is additive staged work: internal/cli still constructs backends through
+// its legacy switch in registry.go, and the follow-up migration (PR-3) switches
+// production callers to this catalog and removes that duplicate switch.
 func NewBackendCatalog() (*backend.Catalog, error) {
 	return backend.NewCatalog(
 		claudeDefinition(),

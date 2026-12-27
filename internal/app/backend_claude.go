@@ -15,7 +15,7 @@ func claudeDefinition() backend.Definition {
 	}
 }
 
-func buildClaudeBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+func claudeOptions(rp provider.ResolvedProvider, opts backend.BuildOptions) claude.Options {
 	claudeOpts := claude.Options{
 		Binary:            binaryFor(opts, rp),
 		Home:              opts.Home,
@@ -36,7 +36,11 @@ func buildClaudeBackend(rp provider.ResolvedProvider, opts backend.BuildOptions)
 			HeadOID:  opts.FixGrant.HeadOID,
 		}
 	}
-	built, err := claude.New(claudeOpts)
+	return claudeOpts
+}
+
+func buildClaudeBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+	built, err := claude.New(claudeOptions(rp, opts))
 	if err != nil {
 		return nil, err
 	}

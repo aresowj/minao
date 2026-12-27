@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -248,14 +249,101 @@ func TestOpencodeInstallSkillsTranslation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBackendCatalog: %v", err)
 	}
-	opts := testBuildOptions(nil)
+	lookup := func(name string) (string, bool) {
+		if name == "OPENCODE_API_KEY" {
+			return "test-secret", true
+		}
+		return "", false
+	}
+	opts := testBuildOptions(lookup)
 	opts.InstallSkills = true
-	built, err := catalog.Build(opencodeResolved("opencode"), opts)
+	rp := opencodeResolved("opencode")
+	cfg, err := opencodeConfig(rp, opts)
+	if err != nil {
+		t.Fatalf("opencodeConfig: %v", err)
+	}
+	if !cfg.InstallSkills {
+		t.Fatal("InstallSkills = false, want true")
+	}
+	manifest, err := provider.DefaultSkills()
+	if err != nil {
+		t.Fatalf("DefaultSkills: %v", err)
+	}
+	if cfg.Skills.Schema != manifest.Schema || cfg.Skills.Version != manifest.Version {
+		t.Fatalf("skills header = %q v%d, want %q v%d", cfg.Skills.Schema, cfg.Skills.Version, manifest.Schema, manifest.Version)
+	}
+	if len(cfg.Skills.Skills) != len(manifest.Skills) {
+		t.Fatalf("translated skills = %d, want %d", len(cfg.Skills.Skills), len(manifest.Skills))
+	}
+	for i, want := range manifest.Skills {
+		got := cfg.Skills.Skills[i]
+		if got.Name != want.Name || got.Repo != want.Repo || got.Commit != want.Commit ||
+			got.Path != want.Path || got.Entrypoint != want.Entrypoint || got.Description != want.Description {
+			t.Fatalf("skills[%d] = %+v, want %+v", i, got, want)
+		}
+	}
+	if got := cfg.Credentials["OPENCODE_API_KEY"]; got != "test-secret" {
+		t.Fatalf("Credentials[OPENCODE_API_KEY] = %q, want test-secret", got)
+	}
+	built, err := catalog.Build(rp, opts)
 	if err != nil {
 		t.Fatalf("Build with InstallSkills: %v", err)
 	}
 	if built.ID() != "opencode" {
 		t.Fatalf("ID = %q, want opencode", built.ID())
+	}
+}
+
+func TestCredentialAndAuthTranslation(t *testing.T) {
+	lookup := func(name string) (string, bool) {
+		switch name {
+		case "ANTHROPIC_API_KEY", "OPENCODE_API_KEY", "CODEX_API_KEY":
+			return "test-secret", true
+		default:
+			return "", false
+		}
+	}
+	opts := testBuildOptions(lookup)
+	opts.AllowProfileAuth = true
+	opts.Binaries = map[string]string{"claude": "/opt/claude", "codex": "/opt/codex"}
+
+	claudeOpts := claudeOptions(claudeResolved("claude"), opts)
+	if got := claudeOpts.Credentials["ANTHROPIC_API_KEY"]; got != "test-secret" {
+		t.Fatalf("claude Credentials[ANTHROPIC_API_KEY] = %q, want test-secret", got)
+	}
+	if len(claudeOpts.Credentials) != 1 {
+		t.Fatalf("claude Credentials = %v, want only declared ANTHROPIC_API_KEY", claudeOpts.Credentials)
+	}
+	if !claudeOpts.AllowProfileAuth {
+		t.Fatal("claude AllowProfileAuth = false, want true")
+	}
+	if claudeOpts.Binary != "/opt/claude" {
+		t.Fatalf("claude Binary = %q, want /opt/claude", claudeOpts.Binary)
+	}
+
+	opencodeCfg, err := opencodeConfig(opencodeResolved("opencode"), opts)
+	if err != nil {
+		t.Fatalf("opencodeConfig: %v", err)
+	}
+	if got := opencodeCfg.Credentials["OPENCODE_API_KEY"]; got != "test-secret" {
+		t.Fatalf("opencode Credentials[OPENCODE_API_KEY] = %q, want test-secret", got)
+	}
+	if len(opencodeCfg.Credentials) != 1 {
+		t.Fatalf("opencode Credentials = %v, want only declared OPENCODE_API_KEY", opencodeCfg.Credentials)
+	}
+
+	codexOpts := codexOptions(codexResolved("codex"), opts)
+	if len(codexOpts.Auth.EnvNames) != 1 || codexOpts.Auth.EnvNames[0] != "CODEX_API_KEY" {
+		t.Fatalf("codex Auth.EnvNames = %v, want [CODEX_API_KEY]", codexOpts.Auth.EnvNames)
+	}
+	if !codexOpts.Auth.UseProfile {
+		t.Fatal("codex Auth.UseProfile = false, want true")
+	}
+	if want := filepath.Join(opts.Home, ".codex"); codexOpts.Auth.SourceCodexHome != want {
+		t.Fatalf("codex Auth.SourceCodexHome = %q, want %q", codexOpts.Auth.SourceCodexHome, want)
+	}
+	if codexOpts.Binary != "/opt/codex" {
+		t.Fatalf("codex Binary = %q, want /opt/codex", codexOpts.Binary)
 	}
 }
 
@@ -266,14 +354,29 @@ func TestFixGrantTranslation(t *testing.T) {
 	}
 	opts := testBuildOptions(nil)
 	opts.FixEnabled = true
-	opts.FixGrant = fixedGrant()
+	grant := fixedGrant()
+	opts.FixGrant = grant
 
+	claudeOpts := claudeOptions(claudeResolved("claude"), opts)
+	if !claudeOpts.FixPolicy.Allowed || !claudeOpts.FixPolicy.Verified ||
+		claudeOpts.FixPolicy.HeadRef != grant.HeadRef ||
+		claudeOpts.FixPolicy.BaseRef != grant.BaseRef ||
+		claudeOpts.FixPolicy.HeadOID != grant.HeadOID {
+		t.Fatalf("claude FixPolicy = %+v, want grant %+v", claudeOpts.FixPolicy, grant)
+	}
 	claudeBackend, err := catalog.Build(claudeResolved("claude"), opts)
 	if err != nil {
 		t.Fatalf("claude Build: %v", err)
 	}
 	if claudeBackend.Capabilities().ReadOnly {
 		t.Fatal("claude with fix grant must not be read-only")
+	}
+	opencodeCfg, err := opencodeConfig(opencodeResolved("opencode"), opts)
+	if err != nil {
+		t.Fatalf("opencodeConfig: %v", err)
+	}
+	if !opencodeCfg.AutoFix {
+		t.Fatal("opencode AutoFix = false, want true")
 	}
 	opencodeBackend, err := catalog.Build(opencodeResolved("opencode"), opts)
 	if err != nil {

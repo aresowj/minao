@@ -15,7 +15,7 @@ func httpDefinition() backend.Definition {
 	}
 }
 
-func buildHTTPBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+func httpConfig(rp provider.ResolvedProvider, opts backend.BuildOptions) openai.Config {
 	model := modelForProvider(opts.Registry, rp, opts.ProviderOverride, opts.ModelOverride)
 	apiKeyEnv := ""
 	for _, name := range []string{rp.Provider.ProbeEnvVar} {
@@ -40,7 +40,7 @@ func buildHTTPBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (
 			}
 		}
 	}
-	built, err := openai.New(openai.Config{
+	return openai.Config{
 		ID:                rp.HarnessName,
 		BaseURL:           rp.Provider.BaseURL,
 		Model:             model,
@@ -48,7 +48,11 @@ func buildHTTPBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (
 		MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
 		MaxTimeoutSeconds: rp.Harness.Capabilities.MaxTimeoutSeconds,
 		HTTPClient:        opts.HTTPClient,
-	})
+	}
+}
+
+func buildHTTPBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+	built, err := openai.New(httpConfig(rp, opts))
 	if err != nil {
 		return nil, err
 	}

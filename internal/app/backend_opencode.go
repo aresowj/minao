@@ -15,7 +15,7 @@ func opencodeDefinition() backend.Definition {
 	}
 }
 
-func buildOpencodeBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+func opencodeConfig(rp provider.ResolvedProvider, opts backend.BuildOptions) (opencode.Config, error) {
 	cfg := opencode.Config{
 		ID:                rp.HarnessName,
 		Binary:            binaryFor(opts, rp),
@@ -38,7 +38,7 @@ func buildOpencodeBackend(rp provider.ResolvedProvider, opts backend.BuildOption
 	if opts.InstallSkills {
 		manifest, err := provider.DefaultSkills()
 		if err != nil {
-			return nil, review.WrapError(review.ClassInvalidRequest, "app.backend", err)
+			return opencode.Config{}, review.WrapError(review.ClassInvalidRequest, "app.backend", err)
 		}
 		cfg.Skills = opencode.SkillManifest{Schema: manifest.Schema, Version: manifest.Version}
 		for _, skill := range manifest.Skills {
@@ -48,6 +48,14 @@ func buildOpencodeBackend(rp provider.ResolvedProvider, opts backend.BuildOption
 			})
 		}
 		cfg.InstallSkills = true
+	}
+	return cfg, nil
+}
+
+func buildOpencodeBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+	cfg, err := opencodeConfig(rp, opts)
+	if err != nil {
+		return nil, err
 	}
 	built, err := opencode.New(cfg)
 	if err != nil {

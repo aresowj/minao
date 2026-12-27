@@ -17,12 +17,12 @@ func codexDefinition() backend.Definition {
 	}
 }
 
-func buildCodexBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+func codexOptions(rp provider.ResolvedProvider, opts backend.BuildOptions) codex.Options {
 	authNames := append([]string(nil), providerDeclaredEnvNames(rp.Provider)...)
 	if len(authNames) == 0 {
 		authNames = append(authNames, codex.DefaultAuthEnvNames...)
 	}
-	codexOpts := codex.Options{
+	return codex.Options{
 		ID:         rp.HarnessName,
 		Binary:     binaryFor(opts, rp),
 		Home:       opts.Home,
@@ -37,7 +37,10 @@ func buildCodexBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) 
 		MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
 		MaxTimeoutSeconds: rp.Harness.Capabilities.MaxTimeoutSeconds,
 	}
-	built, err := codex.New(codexOpts)
+}
+
+func buildCodexBackend(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+	built, err := codex.New(codexOptions(rp, opts))
 	if err != nil {
 		return nil, err
 	}
