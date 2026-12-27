@@ -84,7 +84,8 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 	  }
 	}`)
 	var capturedReq review.ExecutionRequest
-	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, observer review.Observer) (review.ExecutionResult, error) {
+		review.NotifyObserver(observer, review.Progress{Stage: "opencode.error", Message: "provider failed ci-canary-deepseek-secret"})
 		capturedReq = request
 		return review.ExecutionResult{
 			Status:   review.StatusCompleted,
@@ -120,6 +121,9 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 		}
 	}
 	output := diagnostics.String()
+	if !strings.Contains(output, "minao ci: opencode.error: provider failed") {
+		t.Fatalf("missing provider stderr: %s", output)
+	}
 	for _, leak := range []string{
 		"ghp_ci_secret_canary_123456",
 		"ci-canary-deepseek-secret",

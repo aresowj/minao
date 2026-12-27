@@ -212,6 +212,10 @@ func runFakeOpenCode() int {
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), int(1<<20)+2048))
 	case "empty":
 		return 0
+	case "empty-with-diagnostic":
+		fmt.Fprintln(os.Stderr, "WARN retrying")
+		fmt.Fprintln(os.Stderr, "ERROR maximum steps reached", os.Getenv("DEEPSEEK_API_KEY"), "prompt=TRACE_MARKER\nTRACE_CONTINUATION")
+		return 0
 	default:
 		fmt.Fprintln(os.Stdout, "Review verdict: APPROVE")
 	}
@@ -523,6 +527,11 @@ func TestExecuteSuccessStagesIsolatedEnvironmentAttachmentsAndConfig(t *testing.
 		t.Fatal("expected progress events")
 	}
 	encodedEvents, _ := json.Marshal(events)
+	for _, field := range []string{"max_steps=", "timeout=", "prompt_bytes=", "attachments=2"} {
+		if !strings.Contains(string(encodedEvents), field) {
+			t.Errorf("missing %s in progress: %s", field, encodedEvents)
+		}
+	}
 	for _, secret := range []string{"sk-run-deepseek-secret", "sk-run-opencode-secret", "sk-profile-secret", "Review carefully"} {
 		if strings.Contains(string(encodedEvents), secret) {
 			t.Errorf("progress events leaked %q: %s", secret, encodedEvents)
@@ -769,7 +778,18 @@ func TestExecuteQuotaAuthAndOutputFiltering(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			_, err = backend.Execute(context.Background(), testRequest(""), nil)
+			var diagnostics string
+			_, err = backend.Execute(context.Background(), testRequest(""), review.ObserverFunc(func(event review.Progress) {
+				if event.Stage == "opencode.error" {
+					diagnostics += event.Message
+				}
+			}))
+			if tc.behavior == "fail" && diagnostics != "" {
+				t.Fatalf("unexpected free-form stderr: %q", diagnostics)
+			}
+			if strings.Contains(diagnostics, "sk-test-secret-1234567890") || strings.Contains(diagnostics, "FIRST_LINE_DROPPED") {
+				t.Fatalf("unfiltered stderr: %q", diagnostics)
+			}
 			if err == nil {
 				t.Fatal("expected error")
 			}
@@ -901,13 +921,24 @@ func TestExecuteTimeoutCancellationAndTruncationCleanup(t *testing.T) {
 		backend, err := New(Config{
 			Binary:      binary,
 			Source:      testSource(),
-			Credentials: helperCredentials(capturePath, "FAKE_BEHAVIOR", "empty"),
+			Credentials: helperCredentials(capturePath, "FAKE_BEHAVIOR", "empty-with-diagnostic", "DEEPSEEK_API_KEY", "private-test-value"),
 			TempParent:  t.TempDir(),
 		})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
-		result, err := backend.Execute(context.Background(), testRequest(""), nil)
+		var diagnostic string
+		result, err := backend.Execute(context.Background(), testRequest(""), review.ObserverFunc(func(event review.Progress) {
+			if event.Stage == "opencode.error" {
+				diagnostic += event.Message
+			}
+		}))
+		if !strings.Contains(diagnostic, "ERROR maximum steps reached") || strings.Contains(diagnostic, "TRACE") || strings.Contains(diagnostic, "WARN") || strings.Contains(diagnostic, "private-test-value") {
+			t.Fatalf("unexpected diagnostic: %q", diagnostic)
+		}
+		if err == nil || !strings.Contains(err.Error(), "maximum steps reached") || strings.Contains(err.Error(), "TRACE") || strings.Contains(err.Error(), "private-test-value") {
+			t.Fatalf("expected redacted stderr: %v", err)
+		}
 		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete || !strings.Contains(err.Error(), "no review output") {
 			t.Fatalf("err = %v class=%q", err, review.ErrorClassOf(err))
 		}
@@ -1647,6 +1678,40 @@ func TestExplicitlyEmptySourceIgnoresHostEnvironment(t *testing.T) {
 			if strings.Contains(entry, value) {
 				t.Errorf("child environment leaked host credential via %q", entry)
 			}
+		}
+	}
+}
+
+func TestReviewErrorLinesOnlyEmitsFixedSignals(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"ERROR message: provider unavailable", "ERROR provider unavailable"},
+		{"ERROR request: dial tcp refused", "ERROR connection refused"},
+		{"ERROR review carefully PRIVATE PROMPT", ""},
+		{`ERROR {"content":"PRIVATE","text":"PRIVATE"}`, ""},
+		{`ERROR {"text":"provider unavailable PRIVATE"}`, "ERROR provider unavailable"},
+		{"dial tcp refused PRIVATE", "ERROR connection refused"},
+		{"ERROR 429 rate limit\nERROR 429", "ERROR rate limit"},
+		{"ERROR 401 unauthorized", "ERROR authentication failure"},
+		{"ERROR timeout\nERROR timeout and 401 unauthorized", "ERROR timeout\nERROR authentication failure"},
+		{"ERROR quota exhausted", "ERROR quota or overload"},
+		{"INFO timeout\nDEBUG rate limit\n[WARN] 401\nlevel=trace quota", ""},
+		{"2026-12-27T05:40:25Z level=info timeout\n[ERROR] 403", "ERROR authentication failure"},
+	} {
+		if got := strings.Join(reviewErrorLines([]byte(tc.raw), true), "\n"); got != tc.want {
+			t.Errorf("summary for %q = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestReviewErrorLinesSuccessfulRun(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"ERROR timeout", "ERROR timeout"},
+		{"INFO timeout", ""},
+		{"dial tcp refused", ""},
+		{"level=error 429", "ERROR rate limit"},
+	} {
+		if got := strings.Join(reviewErrorLines([]byte(tc.raw), false), "\n"); got != tc.want {
+			t.Errorf("summary for %q = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
 }

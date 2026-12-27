@@ -5,6 +5,7 @@
 package opencode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -500,7 +501,7 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 	args := buildReviewArgs(b.cfg.ReviewTitle, cliModel(request.Model), sessionID, attachments)
 	childEnv := setEnvValue(env.Env(), "OPENCODE_CONFIG_CONTENT", configContent)
 	timeout := b.timeoutFor(request.TimeoutSeconds)
-	review.NotifyObserver(observer, review.Progress{Stage: "opencode.run", Message: "running OpenCode review", Backend: b.id, Model: request.Model.String()})
+	review.NotifyObserver(observer, review.Progress{Stage: "opencode.run", Message: fmt.Sprintf("running OpenCode review: max_steps=%d timeout=%s prompt_bytes=%d attachments=%d preflight=%t", b.cfg.MaxSteps, timeout, len(prompt), len(attachments), b.cfg.Preflight), Backend: b.id, Model: request.Model.String()})
 
 	result, runErr := b.runner.Run(ctx, runtime.Command{
 		Path: binary,
@@ -514,6 +515,14 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 		MaxStdoutBytes: runtime.DefaultMaxOutputBytes,
 		MaxStderrBytes: runtime.DefaultMaxOutputBytes,
 	})
+	failed := runErr != nil || result.StdoutTruncated || len(bytes.TrimSpace(result.Stdout)) == 0
+	errorLines := reviewErrorLines(result.Stderr, failed)
+	if failed && (len(errorLines) == 0 || result.StderrTruncated) {
+		review.NotifyObserver(observer, review.Progress{Stage: "opencode.stderr", Message: fmt.Sprintf("captured_bytes=%d truncated=%t forwarded_lines=%d", len(result.Stderr), result.StderrTruncated, len(errorLines)), Backend: b.id, Model: request.Model.String()})
+	}
+	for _, line := range errorLines {
+		review.NotifyObserver(observer, review.Progress{Stage: "opencode.error", Message: line, Backend: b.id, Model: request.Model.String()})
+	}
 	if runErr != nil {
 		classified := b.classifyError(op, result, runErr, env, false)
 		return review.ExecutionResult{
@@ -530,11 +539,15 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 		}, review.WrapError(review.ClassIncomplete, op, errors.New("opencode review output was truncated"))
 	}
 	if strings.TrimSpace(string(result.Stdout)) == "" {
+		cause := errors.New("opencode returned no review output")
+		if diagnostic := strings.Join(errorLines, "\n"); diagnostic != "" {
+			cause = fmt.Errorf("%w: stderr: %s", cause, diagnostic)
+		}
 		return review.ExecutionResult{
 			Status:      review.StatusFailed,
 			Reason:      "opencode returned no review output",
 			Limitations: append([]string(nil), skillLimitations...),
-		}, review.WrapError(review.ClassIncomplete, op, errors.New("opencode returned no review output (the run may have hit its step budget before producing a final response)"))
+		}, review.WrapError(review.ClassIncomplete, op, cause)
 	}
 
 	review.NotifyObserver(observer, review.Progress{Stage: "opencode.complete", Message: "OpenCode review finished", Backend: b.id, Model: request.Model.String()})
@@ -544,6 +557,46 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 		Markdown:    string(result.Stdout),
 		Limitations: skillLimitations,
 	}, nil
+}
+
+var logSeverityPattern = regexp.MustCompile(`(?i)^(?:\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\s+)?(?:\[|level=)?(error|info|debug|trace|warn(?:ing)?)\b`)
+
+var diagnosticSignals = [...]struct {
+	pattern *regexp.Regexp
+	label   string
+}{
+	{regexp.MustCompile(`(?i)(maximum (number of )?steps reached|step (budget|limit) (exceeded|exhausted|reached))`), "maximum steps reached"},
+	{regexp.MustCompile(`(?i)provider unavailable`), "provider unavailable"},
+	{regexp.MustCompile(`(?i)(dial tcp.*refused|connection refused)`), "connection refused"},
+	{regexp.MustCompile(`(?i)(timed out|timeout|deadline exceeded)`), "timeout"},
+	{rateLimitPattern, "rate limit"},
+	{authFailurePattern, "authentication failure"},
+	// The failover pattern also includes rate limits and auth failures.
+	{regexp.MustCompile(`(?i)(quota|resource.?exhausted|insufficient.?balance|credit balance|overloaded)`), "quota or overload"},
+}
+
+// Stderr may echo arbitrary review material, even on an ERROR line.
+// Only emit fixed labels, once per signal, never the matched text.
+func reviewErrorLines(stderr []byte, failed bool) []string {
+	var lines []string
+	var seen [len(diagnosticSignals)]bool
+	for raw := range bytes.Lines(stderr) {
+		level := logSeverityPattern.FindSubmatch(bytes.TrimSpace(raw))
+		if level == nil {
+			if !failed {
+				continue
+			}
+		} else if !bytes.EqualFold(level[1], []byte("error")) {
+			continue
+		}
+		for i, signal := range diagnosticSignals {
+			if !seen[i] && signal.pattern.Match(raw) {
+				lines = append(lines, "ERROR "+signal.label)
+				seen[i] = true
+			}
+		}
+	}
+	return lines
 }
 
 func (b *Backend) timeoutFor(requested int) time.Duration {
