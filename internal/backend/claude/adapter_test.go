@@ -65,6 +65,9 @@ func TestClaudeFakeProcess(t *testing.T) {
 		_, _ = os.Stdout.WriteString(`{"type":"system","subtype":"init"}` + "\n")
 		writeJSON(ResultRecord{Type: "result", Subtype: "success", IsError: false, Result: resultText})
 		os.Exit(0)
+	case "empty":
+		writeJSON(ResultRecord{Type: "result", Subtype: "success", IsError: false, Result: ""})
+		os.Exit(0)
 	case "quota":
 		writeJSON(ResultRecord{Type: "result", Subtype: "error_during_execution", IsError: true, Result: "API Error: 429 rate limit exceeded"})
 		os.Exit(1)
@@ -1005,6 +1008,60 @@ func TestExecuteRedactionAndFailureClassification(t *testing.T) {
 		if result.Status != review.StatusFailed || result.Verdict != "" {
 			t.Fatalf("bad json result = %+v", result)
 		}
+	})
+}
+
+func TestEmptyReviewOutputIsIncomplete(t *testing.T) {
+	t.Run("finalize", func(t *testing.T) {
+		adapter, err := New(Options{
+			SourceEnv:   []string{},
+			Credentials: map[string]string{"ANTHROPIC_API_KEY": "secret-token-value"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := baseRequest()
+		req.Context.Limitations = []string{"context limitation"}
+		result, err := adapter.Finalize(context.Background(), FinalizeInput{
+			Request: req,
+			Stdout:  []byte(`{"type":"result","subtype":"success","is_error":false,"result":" \n\t "}`),
+		})
+		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete {
+			t.Fatalf("err = %v, class = %q", err, review.ErrorClassOf(err))
+		}
+		if result.Status != review.StatusFailed || result.Reason != "claude returned no review output" || result.Verdict != "" {
+			t.Fatalf("result = %+v", result)
+		}
+		if len(result.Limitations) != 1 || result.Limitations[0] != "context limitation" {
+			t.Fatalf("limitations = %v", result.Limitations)
+		}
+	})
+
+	t.Run("execute", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("fake claude wrapper script requires a POSIX shell")
+		}
+		parent := t.TempDir()
+		adapter, err := New(Options{
+			Binary:     fakeClaudeBinary(t),
+			TempParent: parent,
+			SourceEnv:  []string{"PATH=" + os.Getenv("PATH")},
+			ExtraEnv: map[string]string{
+				"MINAO_CLAUDE_FAKE": "1",
+				"MINAO_CLAUDE_MODE": "empty",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := adapter.Execute(context.Background(), baseRequest(), nil)
+		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete {
+			t.Fatalf("err = %v, class = %q", err, review.ErrorClassOf(err))
+		}
+		if result.Status != review.StatusFailed || result.Reason != "claude returned no review output" || result.Verdict != "" {
+			t.Fatalf("result = %+v", result)
+		}
+		assertDirEmpty(t, parent)
 	})
 }
 

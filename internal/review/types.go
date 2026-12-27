@@ -270,15 +270,35 @@ func (r ExecutionRequest) Validate() error {
 	return nil
 }
 
+// ResponseFormat identifies how a backend supplied its execution result. The
+// zero value preserves the raw Markdown contract; structured results populate
+// Verdict, Summary, Findings, and Limitations directly.
+type ResponseFormat string
+
+const (
+	// ResponseFormatMarkdown is the zero-value raw Markdown contract. Markdown
+	// carries the response and is parsed into review fields.
+	ResponseFormatMarkdown ResponseFormat = ""
+	// ResponseFormatStructured declares that Verdict, Summary, Findings, and
+	// Limitations are authoritative and Markdown is presentation-only.
+	ResponseFormatStructured ResponseFormat = "structured"
+)
+
+// Valid reports whether f is a known response format.
+func (f ResponseFormat) Valid() bool {
+	return f == ResponseFormatMarkdown || f == ResponseFormatStructured
+}
+
 // ExecutionResult is one backend's raw outcome before aggregation.
 type ExecutionResult struct {
-	Status      Status    `json:"status"`
-	Verdict     Verdict   `json:"verdict,omitempty"`
-	Summary     string    `json:"summary,omitempty"`
-	Findings    []Finding `json:"findings,omitempty"`
-	Limitations []string  `json:"limitations,omitempty"`
-	Markdown    string    `json:"markdown,omitempty"`
-	Reason      string    `json:"reason,omitempty"`
+	Status         Status         `json:"status"`
+	ResponseFormat ResponseFormat `json:"response_format,omitempty"`
+	Verdict        Verdict        `json:"verdict,omitempty"`
+	Summary        string         `json:"summary,omitempty"`
+	Findings       []Finding      `json:"findings,omitempty"`
+	Limitations    []string       `json:"limitations,omitempty"`
+	Markdown       string         `json:"markdown,omitempty"`
+	Reason         string         `json:"reason,omitempty"`
 }
 
 // Location points at a file and optional line range in the reviewed material.
