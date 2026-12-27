@@ -149,6 +149,14 @@ content):
   `GITHUB_API_URL` (loopback plain HTTP allowed for tests; remote must be
   HTTPS), `MINAO_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`,
   `GITHUB_REPOSITORY`, and `GITHUB_ACTOR`. Tokens are never logged.
+  `MINAO_GITHUB_TOKEN` takes precedence over `GH_TOKEN`, then `GITHUB_TOKEN`.
+  Any GitHub bearer token is accepted for API transport, so a consumer-owned
+  GitHub App installation token or a fine-grained personal access token can
+  replace the default identity. Only `github-actions[bot]` is recognized as
+  the trusted review bot, so a different identity disables incremental
+  review on synchronize and stale-review dismissal. The GitHub Actions job
+  `GITHUB_TOKEN` remains the recommended default because it needs no setup,
+  expires with the job, and stays scoped to one repository.
 
 Opt-in `codex` and `http` harnesses are usable through trusted provider
 overlays in personal or trusted project configuration. New backends are never
