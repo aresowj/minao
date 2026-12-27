@@ -73,6 +73,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	}
 	cfg, err := app.loadConfig(provider.Settings{
 		Provider: opts.Provider,
+		Profile:  opts.Profile,
 		Model:    opts.Model,
 		Effort:   opts.Effort,
 	})
@@ -116,6 +117,10 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	if profile != nil {
 		promptOptions.Criteria = profile.Criteria
 	}
+	profileName := ""
+	if profile != nil {
+		profileName = strings.TrimSpace(cfg.Settings.Profile)
+	}
 	eng, err := engine.New(engine.Options{
 		Registry:    reg,
 		Discovery:   app.Discovery(),
@@ -124,6 +129,8 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		Publisher:   prepared.publisher,
 		Diagnostics: app.Stderr(),
 		Observer:    observer,
+		Profile:     profile,
+		ProfileName: profileName,
 		Prompt:      promptOptions,
 	})
 	if err != nil {
@@ -137,6 +144,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		RepoProvider:     repoProvider,
 		RepoModel:        repoModel,
 		Profile:          profile,
+		ProfileName:      profileName,
 		DryRun:           opts.DryRun,
 		AuthorizePublish: opts.Publish,
 		AutoFix:          prepared.fix.state.enabled,

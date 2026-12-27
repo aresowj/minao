@@ -342,6 +342,20 @@ func (a *App) loadConfig(explicit provider.Settings) (provider.Config, error) {
 		if a.opts.Registry != nil {
 			cfg.Registry = a.opts.Registry.Clone()
 		}
+		if name := strings.TrimSpace(explicit.Profile); name != "" {
+			_, resolved := cfg.ResolvedProfiles[name]
+			raw, defined := cfg.Profiles[name]
+			if !resolved && !defined {
+				return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config",
+					fmt.Errorf("selected profile %q is not defined", name))
+			}
+			if !resolved {
+				if _, err := provider.ResolveProfile(cfg.Registry, raw); err != nil {
+					return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", fmt.Errorf("profile %q: %w", name, err))
+				}
+			}
+			cfg.Settings.Profile = name
+		}
 		return cfg, nil
 	}
 	if len(explicit.ModelOptions) == 0 {
@@ -651,16 +665,68 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 			app.fail(err)
 			return exitForError(err)
 		}
+		cfg.Registry = reg
+	}
+	profile, err := cfg.ActiveProfile()
+	if err != nil {
+		app.fail(err)
+		return exitForError(err)
+	}
+	policy, err := cfg.RoutingPolicy()
+	if err != nil {
+		app.fail(err)
+		return exitForError(err)
+	}
+	profileName := strings.TrimSpace(cfg.Settings.Profile)
+	profileView := map[string]any{
+		"name":               profileName,
+		"configured":         profile != nil,
+		"provider":           "",
+		"model":              "",
+		"effort":             "",
+		"focusConfigured":    false,
+		"criteriaConfigured": false,
+	}
+	if profile != nil {
+		profileView["provider"] = profile.Provider
+		profileView["model"] = profile.Model
+		profileView["effort"] = profile.Effort
+		profileView["focusConfigured"] = strings.TrimSpace(profile.Focus) != ""
+		profileView["criteriaConfigured"] = strings.TrimSpace(profile.Criteria) != ""
+	}
+	routing := make([]any, 0, len(policy.FallbackList)+1)
+	if profile != nil && (strings.TrimSpace(profile.Provider) != "" || strings.TrimSpace(profile.Model) != "") {
+		routing = append(routing, map[string]any{
+			"provider": profile.Provider,
+			"model":    profile.Model,
+			"source":   "primary",
+		})
+	}
+	for _, entry := range policy.FallbackList {
+		routing = append(routing, map[string]any{
+			"provider": entry.Provider,
+			"model":    entry.Model,
+			"source":   "fallback",
+		})
+	}
+	limits := map[string]any{
+		"maxAttempts":           policy.MaxAttempts,
+		"attemptTimeoutSeconds": policy.AttemptTimeoutSeconds,
+		"totalBudgetSeconds":    policy.TotalBudgetSeconds,
 	}
 	redactor := rt.NewRedactor()
 	view := map[string]any{
 		"sources": append([]string(nil), cfg.Sources...),
 		"settings": map[string]any{
+			"profile":      profileName,
 			"provider":     cfg.Settings.Provider,
 			"model":        cfg.Settings.Model,
 			"effort":       cfg.Settings.Effort,
 			"modelOptions": toPlainValue(cfg.Settings.ModelOptions),
 		},
+		"profile": profileView,
+		"routing": routing,
+		"limits":  limits,
 		"registry": map[string]any{
 			"defaultProvider": reg.DefaultProvider,
 			"fallbackList":    reg.FallbackList,
@@ -682,9 +748,22 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 	}
 	fmt.Fprintf(app.Stdout(), "# %s configuration\n\n", brand.DisplayName)
 	fmt.Fprintf(app.Stdout(), "- Sources: %s\n", strings.Join(cfg.Sources, ", "))
+	fmt.Fprintf(app.Stdout(), "- Profile: %s\n", nonEmptyOr(profileName, "(none)"))
 	fmt.Fprintf(app.Stdout(), "- Provider: %s\n", nonEmptyOr(cfg.Settings.Provider, "(default routing)"))
 	fmt.Fprintf(app.Stdout(), "- Model: %s\n", nonEmptyOr(cfg.Settings.Model, "(provider default)"))
 	fmt.Fprintf(app.Stdout(), "- Effort: %s\n", nonEmptyOr(cfg.Settings.Effort, "(provider default)"))
+	fmt.Fprintf(app.Stdout(), "\n## Effective Routing\n\n")
+	if len(routing) == 0 {
+		fmt.Fprintln(app.Stdout(), "- (none)")
+	}
+	for _, entry := range routing {
+		row, _ := entry.(map[string]any)
+		fmt.Fprintf(app.Stdout(), "- %s (%s) — %v\n", markdownCell(fmt.Sprint(row["provider"])), markdownCell(fmt.Sprint(row["model"])), row["source"])
+	}
+	fmt.Fprintf(app.Stdout(), "\n## Effective Limits\n\n")
+	fmt.Fprintf(app.Stdout(), "- Max attempts: %d\n", policy.MaxAttempts)
+	fmt.Fprintf(app.Stdout(), "- Attempt timeout seconds: %d\n", policy.AttemptTimeoutSeconds)
+	fmt.Fprintf(app.Stdout(), "- Total budget seconds: %d\n", policy.TotalBudgetSeconds)
 	fmt.Fprintf(app.Stdout(), "\n## Providers\n\n")
 	for _, name := range sortedProviderNames(reg) {
 		rp, err := reg.ValidateProvider(name)
@@ -811,6 +890,7 @@ Input flags:
 Review flags:
   --instructions <text>  Trusted subject-specific review intent.
   --focus <text>         Trusted emphasis for the review.
+  --profile <name>       Trusted named review profile from configuration.
   --provider <name>      Explicit provider selection (no fallback).
   --backend <id>         Require a specific backend adapter.
   --model <id>           Explicit model selection (no fallback).

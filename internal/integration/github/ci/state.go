@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -96,6 +98,59 @@ type ResultState struct {
 	Reason         string `json:"reason,omitempty"`
 }
 
+// ProfileSnapshot is the secret-free, checksummed copy of the effective
+// trusted review profile captured during prepare. Execute and resume apply
+// this snapshot instead of re-reading a potentially changed profile definition.
+type ProfileSnapshot struct {
+	Name                  string                   `json:"name"`
+	Provider              string                   `json:"provider,omitempty"`
+	Model                 string                   `json:"model,omitempty"`
+	Effort                string                   `json:"effort,omitempty"`
+	FallbackList          []provider.FallbackEntry `json:"fallback_list"`
+	Focus                 string                   `json:"focus,omitempty"`
+	Criteria              string                   `json:"criteria,omitempty"`
+	MaxAttempts           int                      `json:"max_attempts,omitempty"`
+	AttemptTimeoutSeconds int                      `json:"attempt_timeout_seconds,omitempty"`
+	TotalBudgetSeconds    int                      `json:"total_budget_seconds,omitempty"`
+}
+
+func snapshotProfile(name string, profile provider.ResolvedProfile) *ProfileSnapshot {
+	fallback := make([]provider.FallbackEntry, len(profile.FallbackList))
+	copy(fallback, profile.FallbackList)
+	return &ProfileSnapshot{
+		Name:                  strings.TrimSpace(name),
+		Provider:              profile.Provider,
+		Model:                 profile.Model,
+		Effort:                profile.Effort,
+		FallbackList:          fallback,
+		Focus:                 profile.Focus,
+		Criteria:              profile.Criteria,
+		MaxAttempts:           profile.MaxAttempts,
+		AttemptTimeoutSeconds: profile.AttemptTimeoutSeconds,
+		TotalBudgetSeconds:    profile.TotalBudgetSeconds,
+	}
+}
+
+func (s *ProfileSnapshot) resolvedProfile() provider.ResolvedProfile {
+	if s == nil {
+		return provider.ResolvedProfile{}
+	}
+	fallback := make([]provider.FallbackEntry, len(s.FallbackList))
+	copy(fallback, s.FallbackList)
+	return provider.ResolvedProfile{
+		Provider:              s.Provider,
+		Model:                 s.Model,
+		Effort:                s.Effort,
+		FallbackList:          fallback,
+		FallbackExplicit:      true,
+		Focus:                 s.Focus,
+		Criteria:              s.Criteria,
+		MaxAttempts:           s.MaxAttempts,
+		AttemptTimeoutSeconds: s.AttemptTimeoutSeconds,
+		TotalBudgetSeconds:    s.TotalBudgetSeconds,
+	}
+}
+
 // PhaseState is the versioned, checksummed contract shared by gate-adjacent
 // prepare, execute/resume, and finalize phases. It must never contain
 // credential values; strict decoding rejects unknown fields.
@@ -120,14 +175,15 @@ type PhaseState struct {
 	TrustedHead    bool   `json:"trusted_head,omitempty"`
 	CheckoutRef    string `json:"checkout_ref,omitempty"`
 
-	Provider       string `json:"provider,omitempty"`
-	Harness        string `json:"harness,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
-	EffortOverride string `json:"effort_override,omitempty"`
-	AuthMode       string `json:"auth_mode,omitempty"`
-	Profile        string `json:"profile,omitempty"`
-	ProfileRoute   bool   `json:"profile_route,omitempty"`
+	Provider        string           `json:"provider,omitempty"`
+	Harness         string           `json:"harness,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	Effort          string           `json:"effort,omitempty"`
+	EffortOverride  string           `json:"effort_override,omitempty"`
+	AuthMode        string           `json:"auth_mode,omitempty"`
+	Profile         string           `json:"profile,omitempty"`
+	ProfileRoute    bool             `json:"profile_route,omitempty"`
+	ProfileSnapshot *ProfileSnapshot `json:"profile_snapshot,omitempty"`
 
 	AutoFix             bool            `json:"auto_fix,omitempty"`
 	AutoFixRequested    bool            `json:"auto_fix_requested,omitempty"`
@@ -362,6 +418,21 @@ func validateStateFields(state *PhaseState) error {
 	default:
 		return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: invalid auth_mode %q", ErrStateInvalid, state.AuthMode))
 	}
+	if strings.TrimSpace(state.Profile) == "" {
+		if state.ProfileSnapshot != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: profile_snapshot requires a selected profile", ErrStateInvalid))
+		}
+	} else {
+		if state.ProfileSnapshot == nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: selected profile requires profile_snapshot", ErrStateInvalid))
+		}
+		if state.ProfileSnapshot.Name != strings.TrimSpace(state.Profile) {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: profile_snapshot name does not match profile", ErrStateInvalid))
+		}
+		if err := validateProfileSnapshot(state.ProfileSnapshot); err != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: %v", ErrStateInvalid, err))
+		}
+	}
 	if state.Scope.BaseSHA != "" {
 		if err := validateCommitSHA(state.Scope.BaseSHA); err != nil {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: scope base: %v", ErrStateInvalid, err))
@@ -406,6 +477,52 @@ func validateStateFields(state *PhaseState) error {
 	for _, reviewer := range state.Reviewers {
 		if _, err := publish.ParseReviewer(reviewer); err != nil {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: reviewer: %v", ErrStateInvalid, err))
+		}
+	}
+	return nil
+}
+
+func validateProfileSnapshot(s *ProfileSnapshot) error {
+	if s == nil {
+		return errors.New("profile snapshot is nil")
+	}
+	if strings.TrimSpace(s.Name) == "" || len(s.Name) > 128 || strings.ContainsRune(s.Name, 0) {
+		return errors.New("profile snapshot name is invalid")
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"provider", s.Provider},
+		{"model", s.Model},
+		{"effort", s.Effort},
+	} {
+		if strings.ContainsRune(field.value, 0) {
+			return fmt.Errorf("profile snapshot %s contains NUL", field.name)
+		}
+	}
+	if len(s.Effort) > 64 {
+		return errors.New("profile snapshot effort is too long")
+	}
+	if utf8.RuneCountInString(s.Focus) > provider.MaxProfileFocusBytes || strings.ContainsRune(s.Focus, 0) {
+		return errors.New("profile snapshot focus is too long or invalid")
+	}
+	if utf8.RuneCountInString(s.Criteria) > provider.MaxProfileCriteriaBytes || strings.ContainsRune(s.Criteria, 0) {
+		return errors.New("profile snapshot criteria is too long or invalid")
+	}
+	if s.MaxAttempts < 0 || s.MaxAttempts > provider.MaxProfileMaxAttempts {
+		return errors.New("profile snapshot max attempts is out of range")
+	}
+	if s.AttemptTimeoutSeconds < 0 || s.AttemptTimeoutSeconds > provider.MaxProfileAttemptTimeoutSeconds {
+		return errors.New("profile snapshot attempt timeout is out of range")
+	}
+	if s.TotalBudgetSeconds < 0 || s.TotalBudgetSeconds > provider.MaxProfileTotalBudgetSeconds {
+		return errors.New("profile snapshot total budget is out of range")
+	}
+	for i, entry := range s.FallbackList {
+		if strings.TrimSpace(entry.Provider) == "" || strings.TrimSpace(entry.Model) == "" ||
+			strings.ContainsRune(entry.Provider, 0) || strings.ContainsRune(entry.Model, 0) {
+			return fmt.Errorf("profile snapshot fallback_list[%d] is invalid", i)
 		}
 	}
 	return nil

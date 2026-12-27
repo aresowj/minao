@@ -89,6 +89,7 @@ type ReviewOptions struct {
 	Focus           string
 	FocusSet        bool
 	Provider        string
+	Profile         string
 	Backend         string
 	Model           string
 	Effort          string
@@ -293,6 +294,12 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Provider = value
+		case "profile":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Profile = value
 		case "backend":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {
