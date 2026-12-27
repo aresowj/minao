@@ -257,6 +257,18 @@ func TestPrepareValidatesGitHubLocatorAndRequestOptionsWithoutIO(t *testing.T) {
 	if _, err := preparer.Prepare(context.Background(), otherIntegration, app.PrepareOptions{RequestID: "req"}); review.ErrorClassOf(err) != review.ClassUnsupported {
 		t.Fatalf("other integration error = %v, class %s", err, review.ErrorClassOf(err))
 	}
+	nonDefaultHost := app.TargetSpec{Kind: app.TargetKindChange, Change: &app.ChangeTarget{
+		IntegrationID: IntegrationID, Host: "ghe.example.com", Project: "owner/repo", ChangeID: "42",
+	}}
+	if _, err := preparer.Prepare(context.Background(), nonDefaultHost, app.PrepareOptions{RequestID: "req"}); review.ErrorClassOf(err) != review.ClassUnsupported {
+		t.Fatalf("non-default host error = %v, class %s", err, review.ErrorClassOf(err))
+	}
+	hostWithPort := app.TargetSpec{Kind: app.TargetKindChange, Change: &app.ChangeTarget{
+		IntegrationID: IntegrationID, Host: "github.com:443", Project: "owner/repo", ChangeID: "42",
+	}}
+	if _, err := preparer.Prepare(context.Background(), hostWithPort, app.PrepareOptions{RequestID: "req"}); review.ErrorClassOf(err) != review.ClassUnsupported {
+		t.Fatalf("host with port error = %v, class %s", err, review.ErrorClassOf(err))
+	}
 
 	cases := []struct {
 		name   string
@@ -292,6 +304,33 @@ func TestPrepareValidatesGitHubLocatorAndRequestOptionsWithoutIO(t *testing.T) {
 	}
 	if requests != 0 {
 		t.Fatalf("validation made %d GitHub requests", requests)
+	}
+}
+
+func TestNewPreparerPreservesExplicitlyEmptyEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "host/repo")
+	t.Setenv("GITHUB_TOKEN", "host-secret")
+	t.Setenv("GH_TOKEN", "host-gh-secret")
+	t.Setenv("MINAO_GITHUB_TOKEN", "host-minao-secret")
+
+	preparer := NewPreparer(Options{Environ: []string{}, RepoDir: t.TempDir()})
+	if got := preparer.env("GITHUB_REPOSITORY"); got != "" {
+		t.Fatalf("explicit empty environment read host GITHUB_REPOSITORY = %q", got)
+	}
+	if got := preparer.pushToken(); got != "" {
+		t.Fatalf("explicit empty environment read host GitHub token = %q", got)
+	}
+	if _, err := preparer.ResolveRepository(context.Background(), ""); review.ErrorClassOf(err) != review.ClassInvalidRequest {
+		t.Fatalf("explicit empty environment resolved repository: %v", err)
+	}
+
+	defaultPreparer := NewPreparer(Options{RepoDir: t.TempDir()})
+	repo, err := defaultPreparer.ResolveRepository(context.Background(), "")
+	if err != nil || repo != "host/repo" {
+		t.Fatalf("nil environment repository = %q, %v; want host/repo", repo, err)
+	}
+	if got := defaultPreparer.pushToken(); got != "host-minao-secret" {
+		t.Fatalf("nil environment token = %q, want host-minao-secret", got)
 	}
 }
 

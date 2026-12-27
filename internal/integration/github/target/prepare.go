@@ -62,9 +62,10 @@ var _ app.TargetPreparer = (*Preparer)(nil)
 func NewPreparer(opts Options) *Preparer {
 	if opts.Environ == nil {
 		opts.Environ = os.Environ()
-	} else {
-		opts.Environ = append([]string(nil), opts.Environ...)
 	}
+	envCopy := make([]string, len(opts.Environ))
+	copy(envCopy, opts.Environ)
+	opts.Environ = envCopy
 	if opts.Discovery == nil {
 		opts.Discovery = provider.NewOSDiscovery()
 	}
@@ -109,6 +110,10 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 	if change.IntegrationID != IntegrationID {
 		return nil, review.WrapError(review.ClassUnsupported, op,
 			fmt.Errorf("github preparer does not support integration %q", change.IntegrationID))
+	}
+	if host := strings.ToLower(strings.TrimSpace(change.Host)); host != DefaultHost {
+		return nil, review.WrapError(review.ClassUnsupported, op,
+			fmt.Errorf("github preparer does not support host %q; only %q is supported", change.Host, DefaultHost))
 	}
 	if err := opts.Validate(); err != nil {
 		return nil, err
