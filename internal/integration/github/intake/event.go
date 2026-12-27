@@ -351,7 +351,7 @@ func EvaluateGate(event Event) GateDecision {
 				}
 			}
 		case ActionLabeled:
-			if event.Label == "ai-review" || strings.HasPrefix(event.Label, "ai-review:") {
+			if isGateReviewLabel(event.Label) {
 				shouldRun = true
 				groupTrigger = true
 				trigger = TriggerLabel
@@ -549,6 +549,9 @@ func ResolveTriggerWithPolicy(event Event, policy TriggerPolicy) (TriggerResolut
 		case ActionReadyForReview, ActionOpened, ActionSynchronize:
 			// Automatic triggers always use repository/default routing.
 		case ActionLabeled:
+			if !isGateReviewLabel(event.Label) {
+				return res, fmt.Errorf("%w: %q", ErrLabelNotMapped, event.Label)
+			}
 			provider, ok := policy.ProviderForReviewLabel(event.Label)
 			if !ok {
 				return res, fmt.Errorf("%w: %q", ErrLabelNotMapped, event.Label)

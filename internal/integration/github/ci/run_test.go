@@ -1563,3 +1563,40 @@ func TestCIProfileFallbackRebuildsBackendForSelectedRouteModel(t *testing.T) {
 		t.Fatalf("execute calls = %d, want 2", h.backend.callCount())
 	}
 }
+
+func TestPrepareRejectsCustomReviewLabelMappingBeforeSideEffects(t *testing.T) {
+	h := newCIHarness(t, false)
+	writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "config.json"), `{
+	  "version": 2,
+	  "reviewLabels": {"custom-label": "deepseek"}
+	}`)
+	eventPath := h.writeEvent("pr-labeled-custom", map[string]any{
+		"action":     "labeled",
+		"repository": map[string]any{"full_name": "example/minao"},
+		"pull_request": map[string]any{
+			"number": 42,
+			"title":  "Synthetic PR",
+			"draft":  false,
+			"head": map[string]any{
+				"sha": h.hub.headSHA, "ref": "feat/pr",
+				"repo": map[string]any{"full_name": "example/minao"},
+			},
+			"base": map[string]any{
+				"sha": h.hub.baseSHA, "ref": "main",
+				"repo": map[string]any{"full_name": "example/minao"},
+			},
+		},
+		"label":  map[string]any{"name": "custom-label"},
+		"sender": map[string]any{"login": "octocat"},
+	})
+	if _, err := h.prepare("pull_request", eventPath); err == nil ||
+		review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "reviewLabels") {
+		t.Fatalf("Prepare custom label error = %v, want invalid reviewLabels rejection", err)
+	}
+	if len(h.hub.writes()) != 0 {
+		t.Fatalf("rejected custom label wrote to GitHub: %+v", h.hub.writes())
+	}
+	if h.backend.callCount() != 0 {
+		t.Fatalf("backend calls = %d, want 0", h.backend.callCount())
+	}
+}

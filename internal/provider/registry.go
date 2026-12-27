@@ -399,6 +399,9 @@ func (r *Registry) Validate() error {
 		if strings.TrimSpace(label) == "" {
 			return fmt.Errorf("reviewLabels contains an empty label")
 		}
+		if label != "ai-review" && !strings.HasPrefix(label, "ai-review:") {
+			return fmt.Errorf("reviewLabels key %q must be %q or start with %q", label, "ai-review", "ai-review:")
+		}
 		if _, err := r.resolveProviderName(name); err != nil {
 			return fmt.Errorf("reviewLabels[%q]: %w", label, err)
 		}

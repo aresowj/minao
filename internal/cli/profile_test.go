@@ -328,3 +328,49 @@ func TestConfigShowRoutingRespectsTopLevelProviderOverride(t *testing.T) {
 		t.Fatalf("config show override routing = %+v", view.Routing)
 	}
 }
+
+func TestInjectedConfigWithoutRegistryUsesDefaultRegistry(t *testing.T) {
+	opts := isolatedOptions(t, "DEEPSEEK_API_KEY=test-key")
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{
+		"commandcode": backend,
+		"deepseek":    backend,
+	}
+	opts.Config = &provider.Config{
+		Settings: provider.Settings{
+			Provider: "commandcode",
+			Model:    "commandcode/deepseek/deepseek-v4.1-flash",
+		},
+		Profiles: map[string]provider.ReviewProfile{
+			"security": {
+				Provider: "deepseek",
+				Model:    "deepseek/deepseek-flash",
+				Effort:   "high",
+			},
+		},
+	}
+	inputPath := filepath.Join(opts.WorkDir, "sample.go")
+	writeCLIFile(t, inputPath, "package sample\n")
+
+	code, stdout, stderr := runCLIWithOptions(t, opts, "review", inputPath, "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("injected config nil registry = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("result = %+v", result)
+	}
+
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath, "--profile", "security", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("injected config nil registry --profile = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	captured := backend.captured()
+	if len(captured) != 2 {
+		t.Fatalf("backend calls = %d, want 2", len(captured))
+	}
+	if got := captured[1].Model; got.Provider != "deepseek" || got.ID != "deepseek/deepseek-flash" || got.Effort != "high" {
+		t.Fatalf("profile model = %+v", got)
+	}
+}

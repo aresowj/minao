@@ -335,13 +335,19 @@ func parseEnvBool(name, raw string) (bool, error) {
 func (a *App) loadConfig(explicit provider.Settings) (provider.Config, error) {
 	if a.opts.Config != nil {
 		cfg := *a.opts.Config
-		if cfg.Registry != nil {
-			cfg.Registry = cfg.Registry.Clone()
-		}
-		cfg.Sources = append([]string(nil), cfg.Sources...)
 		if a.opts.Registry != nil {
 			cfg.Registry = a.opts.Registry.Clone()
+		} else if cfg.Registry != nil {
+			cfg.Registry = cfg.Registry.Clone()
 		}
+		if cfg.Registry == nil {
+			reg, err := provider.DefaultRegistry()
+			if err != nil {
+				return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", err)
+			}
+			cfg.Registry = reg
+		}
+		cfg.Sources = append([]string(nil), cfg.Sources...)
 		applied, err := cfg.ApplyExplicit(explicit)
 		if err != nil {
 			return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", err)

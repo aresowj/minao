@@ -370,3 +370,21 @@ func TestResolveTriggerWithPolicyLabelsAndLegacyWrappers(t *testing.T) {
 		t.Fatalf("legacy comment resolution = %+v", legacy)
 	}
 }
+
+func TestTriggerPolicyRejectsCustomNonEligibleReviewLabels(t *testing.T) {
+	reg := mustPolicyTestRegistry(t)
+	reg.ReviewLabels["custom-label"] = "deepseek"
+	if err := reg.Validate(); err == nil || !strings.Contains(err.Error(), "reviewLabels") {
+		t.Fatalf("Registry.Validate custom label error = %v, want rejection", err)
+	}
+	if _, err := NewTriggerPolicy(reg); err == nil || !strings.Contains(err.Error(), "reviewLabels") {
+		t.Fatalf("NewTriggerPolicy custom label error = %v, want rejection", err)
+	}
+
+	policy := mustPolicy(t, mustPolicyTestRegistry(t))
+	if _, err := ResolveTriggerWithPolicy(Event{
+		Name: EventPullRequest, Action: ActionLabeled, PRNumber: 42, Label: "custom-label",
+	}, policy); !errors.Is(err, ErrLabelNotMapped) {
+		t.Fatalf("ResolveTriggerWithPolicy custom label error = %v, want ErrLabelNotMapped", err)
+	}
+}

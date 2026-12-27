@@ -10,6 +10,13 @@ import (
 
 const genericReviewLabel = "ai-review"
 
+// isGateReviewLabel reports whether a PR label is one the gate accepts as an
+// automatic review trigger. Review label mappings outside this eligibility set
+// are rejected so configuration cannot add custom label triggers.
+func isGateReviewLabel(label string) bool {
+	return label == genericReviewLabel || strings.HasPrefix(label, genericReviewLabel+":")
+}
+
 // fixedGateCommentAssociations is the single source for comment trigger
 // eligibility shared by the workflow gate and TriggerPolicy. Custom or
 // injected registries cannot narrow or otherwise alter this set.
@@ -73,6 +80,10 @@ func NewTriggerPolicy(reg *provider.Registry) (TriggerPolicy, error) {
 	for label, name := range reg.ReviewLabels {
 		if strings.TrimSpace(label) == "" {
 			return TriggerPolicy{}, fmt.Errorf("trigger policy: invalid review label %q", label)
+		}
+		if !isGateReviewLabel(label) {
+			return TriggerPolicy{}, fmt.Errorf("trigger policy: review label %q must be %q or start with %q",
+				label, genericReviewLabel, genericReviewLabel+":")
 		}
 		canonical, err := reg.ResolveProviderName(name)
 		if err != nil {
