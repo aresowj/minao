@@ -70,6 +70,14 @@ jobs:
           set -euo pipefail
           echo "dir=$(mktemp -d "${RUNNER_TEMP}/minao-trusted.XXXXXXXX")" >> "$GITHUB_OUTPUT"
 
+      - &setup_go
+        name: Set up Go
+        if: github.event_name != 'pull_request' || github.event.action != 'closed'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.0"
+          cache: false
+
       - &install
         name: Build Minao from main
         if: github.event_name != 'pull_request' || github.event.action != 'closed'
@@ -85,6 +93,7 @@ jobs:
           src="$PWD/.minao-source"
           rm -rf -- "$src"
           gh repo clone "$MINAO_REPOSITORY" "$src" -- --depth 1 --branch "$MINAO_REF" --quiet
+          unset GH_TOKEN
           mkdir -p actions/claude
           cp "$src/actions/claude/action.yml" actions/claude/action.yml
           (
@@ -139,6 +148,7 @@ jobs:
       concurrency_group: ${{ steps.decide.outputs.concurrency_group }}
     steps:
       - *trusted
+      - *setup_go
       - *install
 
       # The main-branch CLI handles opened events, including the draft check.
@@ -241,6 +251,7 @@ jobs:
     if: always() && !cancelled() && needs.debounce.outputs.skip != 'true' && needs.gate.outputs.should_run == 'true'
     steps:
       - *trusted
+      - *setup_go
       - *install
 
       - *retarget

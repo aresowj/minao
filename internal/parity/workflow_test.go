@@ -166,10 +166,14 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 func TestSelfReviewWorkflowUsesMainSource(t *testing.T) {
 	yml := readParityFile(t, ".github/workflows/on-demand-pr-review.yml")
 	for _, want := range []string{
+		"name: Set up Go",
+		"uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0",
+		`go-version: "1.27.0"`,
 		"name: Build Minao from main",
 		"MINAO_REPOSITORY: ${{ github.repository }}",
 		"MINAO_REF: main",
 		`gh repo clone "$MINAO_REPOSITORY" "$src" -- --depth 1 --branch "$MINAO_REF" --quiet`,
+		"unset GH_TOKEN",
 		`cp "$src/actions/claude/action.yml" actions/claude/action.yml`,
 		`CGO_ENABLED=0 go build -trimpath -o "$PWD/../minao" ./cmd/minao`,
 		`[[ "$version" == "minao dev" ]]`,
@@ -177,6 +181,15 @@ func TestSelfReviewWorkflowUsesMainSource(t *testing.T) {
 		if !strings.Contains(yml, want) {
 			t.Errorf("self-review workflow missing %q", want)
 		}
+	}
+	clone := strings.Index(yml, `gh repo clone "$MINAO_REPOSITORY" "$src"`)
+	unset := strings.Index(yml, "unset GH_TOKEN")
+	build := strings.Index(yml, `CGO_ENABLED=0 go build -trimpath`)
+	if clone < 0 || unset < 0 || build < 0 || clone > unset || unset > build {
+		t.Error("self-review workflow must unset GH_TOKEN after cloning and before building")
+	}
+	if strings.Count(yml, "- *setup_go\n") != 2 || strings.Count(yml, "- *install\n") != 2 {
+		t.Error("self-review workflow must reuse the shared Go setup and install steps in both downstream jobs")
 	}
 	for _, forbidden := range []string{
 		"vars.MINAO_VERSION",
