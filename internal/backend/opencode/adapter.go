@@ -571,7 +571,8 @@ var diagnosticSignals = [...]struct {
 	{regexp.MustCompile(`(?i)(timed out|timeout|deadline exceeded)`), "timeout"},
 	{rateLimitPattern, "rate limit"},
 	{authFailurePattern, "authentication failure"},
-	{quotaSignalPattern, "quota or overload"},
+	// The failover pattern also includes rate limits and auth failures.
+	{regexp.MustCompile(`(?i)(quota|resource.?exhausted|insufficient.?balance|credit balance|overloaded)`), "quota or overload"},
 }
 
 // Stderr may echo arbitrary review material, even on an ERROR line.
@@ -588,14 +589,10 @@ func reviewErrorLines(stderr []byte, failed bool) []string {
 		} else if !bytes.EqualFold(level[1], []byte("error")) {
 			continue
 		}
-		// First match wins, including when that label was already reported.
 		for i, signal := range diagnosticSignals {
-			if signal.pattern.Match(raw) {
-				if !seen[i] {
-					lines = append(lines, "ERROR "+signal.label)
-					seen[i] = true
-				}
-				break
+			if !seen[i] && signal.pattern.Match(raw) {
+				lines = append(lines, "ERROR "+signal.label)
+				seen[i] = true
 			}
 		}
 	}

@@ -1692,11 +1692,25 @@ func TestReviewErrorLinesOnlyEmitsFixedSignals(t *testing.T) {
 		{"dial tcp refused PRIVATE", "ERROR connection refused"},
 		{"ERROR 429 rate limit\nERROR 429", "ERROR rate limit"},
 		{"ERROR 401 unauthorized", "ERROR authentication failure"},
+		{"ERROR timeout\nERROR timeout and 401 unauthorized", "ERROR timeout\nERROR authentication failure"},
 		{"ERROR quota exhausted", "ERROR quota or overload"},
 		{"INFO timeout\nDEBUG rate limit\n[WARN] 401\nlevel=trace quota", ""},
 		{"2026-12-27T05:40:25Z level=info timeout\n[ERROR] 403", "ERROR authentication failure"},
 	} {
 		if got := strings.Join(reviewErrorLines([]byte(tc.raw), true), "\n"); got != tc.want {
+			t.Errorf("summary for %q = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestReviewErrorLinesSuccessfulRun(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"ERROR timeout", "ERROR timeout"},
+		{"INFO timeout", ""},
+		{"dial tcp refused", ""},
+		{"level=error 429", "ERROR rate limit"},
+	} {
+		if got := strings.Join(reviewErrorLines([]byte(tc.raw), false), "\n"); got != tc.want {
 			t.Errorf("summary for %q = %q, want %q", tc.raw, got, tc.want)
 		}
 	}
