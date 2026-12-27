@@ -74,6 +74,9 @@ func TestCIActionPrepareThreadsTrustedShellPermissionsLocal(t *testing.T) {
 			if !strings.Contains(prepared.ClaudeArgs, tc.wantArg) || !strings.Contains(prepared.ClaudeArgs, tc.denyArg) {
 				t.Fatalf("claude args = %q, want %q and %q", prepared.ClaudeArgs, tc.wantArg, tc.denyArg)
 			}
+			if tc.wantMode == "allowlist" && !strings.Contains(prepared.ClaudeArgs, "'Bash(git *--no-index*)'") {
+				t.Fatalf("allowlist claude args missing dangerous git flag deny: %q", prepared.ClaudeArgs)
+			}
 		})
 	}
 }

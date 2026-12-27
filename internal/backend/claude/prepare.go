@@ -277,6 +277,11 @@ func claudeActionReviewRules(shellMode string, allowedShellCommands []string) ([
 		for _, command := range allowedShellCommands {
 			allowed = append(allowed, claudeShellRule(command))
 		}
+		disallowed = append(disallowed,
+			"Bash(git *--no-index*)",
+			"Bash(git *--output*)",
+			"Bash(git *--ext-diff*)",
+		)
 	case "full":
 		allowed = append(allowed, "Bash")
 	}

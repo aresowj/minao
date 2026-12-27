@@ -481,7 +481,10 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 			}
 		}
 		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
-		for _, want := range []string{"ScheduleWakeup", "WebFetch", "WebSearch"} {
+		for _, want := range []string{
+			"ScheduleWakeup", "WebFetch", "WebSearch",
+			"Bash(git *--no-index*)", "Bash(git *--output*)", "Bash(git *--ext-diff*)",
+		} {
 			if !containsToken(denied, want) {
 				t.Errorf("allowlist denied missing %q: %v", want, denied)
 			}
@@ -530,6 +533,13 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
 			if containsToken(denied, forbidden) {
 				t.Errorf("incremental allowlist must not deny %q: %v", forbidden, denied)
+			}
+		}
+		for _, want := range []string{
+			"Bash(git *--no-index*)", "Bash(git *--output*)", "Bash(git *--ext-diff*)",
+		} {
+			if !containsToken(denied, want) {
+				t.Errorf("incremental allowlist denied missing %q: %v", want, denied)
 			}
 		}
 	})
