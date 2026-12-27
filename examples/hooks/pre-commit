@@ -1,0 +1,4 @@
+#!/bin/sh
+# Minao incremental staged review pre-commit hook.
+# Requires minao on PATH and a configured provider.
+exec minao hook pre-commit --format markdown

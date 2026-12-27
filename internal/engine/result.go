@@ -43,12 +43,16 @@ func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionR
 	if len(parsed.Findings) == 0 && len(result.Findings) > 0 {
 		parsed.Findings = append([]review.Finding(nil), result.Findings...)
 	}
+	if len(parsed.FindingUpdates) == 0 && len(result.FindingUpdates) > 0 {
+		parsed.FindingUpdates = append([]review.FindingUpdate(nil), result.FindingUpdates...)
+	}
 	parsed.Limitations = mergeUniqueStrings(parsed.Limitations, result.Limitations)
 	parsed.Markdown = result.Markdown
 	if !parsed.Verdict.Valid() {
 		parsed.Verdict = review.VerdictComment
 	}
 	parsed.ResponseFormat = review.ResponseFormatStructured
+	parsed.ParsedResponse = true
 	return output.NormalizeExecutionResult(parsed, parseOpts)
 }
 
@@ -64,13 +68,15 @@ func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review
 		limitations = appendUniqueString(limitations, "approval withheld because findings or limitations were reported")
 	}
 	final := review.ReviewResult{
-		Status:      review.StatusCompleted,
-		Verdict:     verdict,
-		Summary:     parsed.Summary,
-		Findings:    findings,
-		Limitations: limitations,
-		Attempts:    append([]review.Attempt(nil), attempts...),
-		Markdown:    parsed.Markdown,
+		Status:             review.StatusCompleted,
+		Verdict:            verdict,
+		Summary:            parsed.Summary,
+		Findings:           findings,
+		Limitations:        limitations,
+		FindingUpdates:     append([]review.FindingUpdate(nil), parsed.FindingUpdates...),
+		Attempts:           append([]review.Attempt(nil), attempts...),
+		Markdown:           parsed.Markdown,
+		StructuredFindings: parsed.StructuredFindings,
 	}.Normalize()
 	if err := final.Validate(); err != nil {
 		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate", err)

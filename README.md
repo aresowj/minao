@@ -101,6 +101,14 @@ minao review --pr 42 --publish --reviewer @username
 See the [CLI reference](docs/cli.md#review) for all flags and
 [review inputs and limits](docs/inputs.md) for what Minao includes.
 
+For review loops, use `minao review --staged --incremental --format json`,
+`minao watch`, or `minao hook pre-commit` to track stable finding IDs and
+lifecycle states (`new`, `confirmed`, `addressed`, `verified`, `reopened`)
+across runs. Record explicit human dispositions with
+`minao findings feedback <id> --accepted-risk` or `--false-positive`, and see
+[durable findings and reconciliation](docs/findings.md) for safe local-to-PR
+transfer, structured envelope updates, and machine-readable reports.
+
 ## Detailed quick start
 
 If you've already run a review, you can skip installation and go straight to

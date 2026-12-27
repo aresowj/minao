@@ -118,6 +118,24 @@ func RegisterCommands(r *Registry) error {
 			Usage:   configUsage(),
 			Run:     runConfig,
 		},
+		{
+			Name:    "findings",
+			Summary: "List, annotate, transfer, and reconcile durable finding state.",
+			Usage:   findingsUsage(),
+			Run:     runFindings,
+		},
+		{
+			Name:    "watch",
+			Summary: "Watch local Git changes and run incremental reviews.",
+			Usage:   watchUsage(),
+			Run:     runWatchCommand,
+		},
+		{
+			Name:    "hook",
+			Summary: "Run review workflows for Git hooks (pre-commit).",
+			Usage:   hookUsage(),
+			Run:     runHook,
+		},
 	}
 	for _, cmd := range commands {
 		if err := r.Register(cmd); err != nil {

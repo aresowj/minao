@@ -920,6 +920,11 @@ Review flags:
   --format json|markdown Output format (default markdown).
   --dry-run              Print a safe preview; no model call, auth, or setup.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
+  --incremental          Opt-in incremental findings review (local Git or --pr).
+  --transfer-local       With --pr, explicitly copy local finding state into PR.
+  --watch                Local Git only: re-run incrementally when the diff changes.
+  --watch-interval <dur> Watch polling interval (default 2s; minimum 10ms).
+  --watch-max-runs <n>   Stop watch after n review runs.
   --publish              Explicitly publish the PR review and status comment.
   --reviewer <@user|@org/team> Explicit human reviewer; repeatable; requires --publish.
   --fix                  Request guarded auto-fix on a validated PR target.

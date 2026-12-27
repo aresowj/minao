@@ -21,6 +21,7 @@ import (
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/provider"
+	"github.com/aresowj/minao/internal/reconcile"
 	"github.com/aresowj/minao/internal/review"
 	rt "github.com/aresowj/minao/internal/runtime"
 	"github.com/aresowj/minao/internal/workspace"
@@ -36,6 +37,7 @@ type preparedReview struct {
 	request   review.ReviewRequest
 	publisher review.Publisher
 	fix       runFix
+	findings  *findingsContext
 	skip      *review.ReviewResult
 	closeFn   func()
 }
@@ -60,6 +62,13 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
+	if opts.Watch {
+		return runWatchReview(ctx, app, opts)
+	}
+	return runReviewOnce(ctx, app, opts)
+}
+
+func runReviewOnce(ctx context.Context, app *App, opts ReviewOptions) int {
 	if err := validateExplicitFixBackend(opts); err != nil {
 		app.fail(err)
 		return exitForError(err)
@@ -121,16 +130,25 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	if profile != nil {
 		promptOptions.Criteria = profile.Criteria
 	}
+	promptOptions.BackendGuidance = app.effectivePromptGuidance(prepared.findings, promptOptions.BackendGuidance)
 	profileName := ""
 	if profile != nil {
 		profileName = strings.TrimSpace(cfg.Settings.Profile)
+	}
+	var publisher review.Publisher = prepared.publisher
+	if prepared.findings != nil && publisher != nil {
+		publisher = &reconcilingPublisher{
+			inner:           publisher,
+			session:         prepared.findings,
+			embedCheckpoint: prepared.findings.scope.Kind == reconcile.ScopeKindPR,
+		}
 	}
 	eng, err := engine.New(engine.Options{
 		Registry:    reg,
 		Discovery:   app.Discovery(),
 		Source:      prepared.source,
 		BackendFor:  app.backendFactory(cfg, reg, selection, prepared.fix.state, bs),
-		Publisher:   prepared.publisher,
+		Publisher:   publisher,
 		Diagnostics: app.Stderr(),
 		Observer:    observer,
 		Profile:     profile,
@@ -162,6 +180,14 @@ func runReview(ctx context.Context, app *App, args []string) int {
 			return ExitExecution
 		}
 		return ExitSuccess
+	}
+	if prepared.findings != nil && !opts.DryRun && outcome.Result.Status == review.StatusCompleted {
+		reconciled, applyErr := prepared.findings.apply(outcome.Result)
+		if applyErr != nil {
+			app.fail(applyErr)
+			return ExitExecution
+		}
+		outcome.Result = reconciled
 	}
 	exit := exitForOutcome(outcome, runErr)
 	if outcome.Result.Status == review.StatusCompleted || outcome.Result.Status == review.StatusSkipped {
@@ -228,6 +254,10 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 	if err != nil {
 		return nil, err
 	}
+	target := ""
+	if changes, changesErr := source.Changes(ctx); changesErr == nil {
+		target = localTargetDigest(changes)
+	}
 	var wrapped review.InputSource = source
 	wrapped = wrapAttachments(wrapped, opts.Attachments)
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
@@ -236,8 +266,19 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 	if err != nil {
 		return nil, err
 	}
-	_ = ctx
-	return &preparedReview{source: wrapped, request: request, closeFn: func() {}}, nil
+	wrapped, findings, err := a.prepareFindingsForLocal(ctx, opts, wrapped, target)
+	if err != nil {
+		return nil, err
+	}
+	prepared := &preparedReview{source: wrapped, request: request, findings: findings, closeFn: func() {}}
+	if opts.Incremental && len(opts.Attachments) == 0 && findings != nil && findings.priorExists && findings.prior.Target != "" &&
+		findings.prior.Target == target {
+		prepared.skip = &review.ReviewResult{
+			Status:  review.StatusSkipped,
+			Summary: "no local changes since the last incremental review; previous finding state was preserved",
+		}
+	}
+	return prepared, nil
 }
 
 func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
@@ -249,6 +290,34 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	baseOID, err := gitinput.ResolveCommit(ctx, repoDir, opts.Base)
 	if err != nil {
 		return nil, err
+	}
+	findings, err := func() (*findingsContext, error) {
+		scope, _, scopeErr := a.localFindingsScope(ctx, opts)
+		if scopeErr != nil {
+			return nil, scopeErr
+		}
+		return a.newFindingsContext(scope, headOID, opts.Incremental)
+	}()
+	if err != nil {
+		return nil, err
+	}
+	effectiveBase := baseOID
+	narrowed := false
+	if opts.Incremental && findings != nil && findings.priorExists && findings.prior.Target != "" {
+		priorTarget := findings.prior.Target
+		switch {
+		case priorTarget == headOID:
+			effectiveBase = headOID
+			narrowed = true
+		case priorTarget != baseOID:
+			if ancestor, ancestorErr := gitinput.IsAncestor(ctx, repoDir, priorTarget, headOID); ancestorErr == nil && ancestor {
+				effectiveBase = priorTarget
+				narrowed = true
+			}
+		}
+	}
+	if narrowed && findings != nil {
+		findings.scopeIncremental = true
 	}
 	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
 		SourceDir:           repoDir,
@@ -269,7 +338,7 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
 		RepoDir: repoDir,
 		Mode:    gitinput.LocalBranch,
-		Base:    baseOID,
+		Base:    effectiveBase,
 		Head:    headOID,
 	})
 	if err != nil {
@@ -285,12 +354,25 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	if err != nil {
 		return nil, err
 	}
+	if findings != nil {
+		wrapped = findings.wrapSource(wrapped)
+	}
+	prepared := &preparedReview{
+		source:   wrapped,
+		request:  request,
+		findings: findings,
+		closeFn:  func() { _ = snapshot.Close() },
+	}
+	if narrowed && len(opts.Attachments) == 0 {
+		if changes, changesErr := source.Changes(ctx); changesErr == nil && changes.Empty() {
+			prepared.skip = &review.ReviewResult{
+				Status:  review.StatusSkipped,
+				Summary: "no new commits since the last incremental local review",
+			}
+		}
+	}
 	ok = true
-	return &preparedReview{
-		source:  wrapped,
-		request: request,
-		closeFn: func() { _ = snapshot.Close() },
-	}, nil
+	return prepared, nil
 }
 
 // preparePullRequest is the compatibility shim from --pr flags to the GitHub
@@ -341,11 +423,35 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 	if prepared.FixEnabled() {
 		fix.state = fixState{enabled: true, grant: prepared.FixGrant}
 	}
+	var findings *findingsContext
+	source := prepared.Source
+	if prepared.Skip == nil {
+		target := ""
+		if prepared.Snapshot != nil {
+			if head, headErr := gitinput.ResolveCommit(ctx, prepared.Snapshot.Dir(), "HEAD"); headErr == nil {
+				target = head
+			}
+		}
+		scope := reconcile.Scope{Repository: repository, Kind: reconcile.ScopeKindPR, Name: strconv.Itoa(opts.PR)}
+		if opts.TransferLocal {
+			if _, transferErr := a.transferLocalFindingsToPR(ctx, scope, false); transferErr != nil {
+				_ = prepared.Close()
+				return nil, transferErr
+			}
+		}
+		findings, err = a.newFindingsContext(scope, target, opts.Incremental)
+		if err != nil {
+			_ = prepared.Close()
+			return nil, err
+		}
+		source = findings.wrapSource(source)
+	}
 	return &preparedReview{
-		source:    prepared.Source,
+		source:    source,
 		request:   prepared.Request,
 		publisher: prepared.Publisher,
 		fix:       fix,
+		findings:  findings,
 		skip:      prepared.Skip,
 		closeFn:   func() { _ = prepared.Close() },
 	}, nil

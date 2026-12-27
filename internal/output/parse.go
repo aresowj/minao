@@ -92,11 +92,12 @@ type ParseOptions struct {
 // Envelope is the structured representation accepted either as the entire
 // response or inside one fenced block tagged minao-review.
 type Envelope struct {
-	Verdict     string           `json:"verdict,omitempty"`
-	Summary     string           `json:"summary,omitempty"`
-	Findings    []review.Finding `json:"findings,omitempty"`
-	Limitations []string         `json:"limitations,omitempty"`
-	Markdown    string           `json:"markdown,omitempty"`
+	Verdict        string                 `json:"verdict,omitempty"`
+	Summary        string                 `json:"summary,omitempty"`
+	Findings       []review.Finding       `json:"findings,omitempty"`
+	Limitations    []string               `json:"limitations,omitempty"`
+	FindingUpdates []review.FindingUpdate `json:"finding_updates,omitempty"`
+	Markdown       string                 `json:"markdown,omitempty"`
 }
 
 // ParseResponse decodes a backend's final response into an execution result.
@@ -127,11 +128,13 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 			return review.ExecutionResult{}, err
 		}
 		result := review.ExecutionResult{
-			Status:      review.StatusCompleted,
-			Summary:     env.Summary,
-			Findings:    append([]review.Finding(nil), env.Findings...),
-			Limitations: append([]string(nil), env.Limitations...),
-			Markdown:    env.Markdown,
+			Status:             review.StatusCompleted,
+			Summary:            env.Summary,
+			Findings:           append([]review.Finding(nil), env.Findings...),
+			Limitations:        append([]string(nil), env.Limitations...),
+			FindingUpdates:     append([]review.FindingUpdate(nil), env.FindingUpdates...),
+			Markdown:           env.Markdown,
+			StructuredFindings: true,
 		}
 		warning := resolveStructuredVerdict(&result, env.Verdict, env.Markdown)
 		finishResult(&result, warning, opts.Diagnostics)
@@ -163,6 +166,8 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 	result.Summary = env.Summary
 	result.Findings = append([]review.Finding(nil), env.Findings...)
 	result.Limitations = append([]string(nil), env.Limitations...)
+	result.FindingUpdates = append([]review.FindingUpdate(nil), env.FindingUpdates...)
+	result.StructuredFindings = true
 	// The outer Markdown is authoritative and retained verbatim.
 	result.Markdown = response
 
@@ -234,9 +239,20 @@ func decodeEnvelope(data []byte) (Envelope, error) {
 
 func validateEnvelopeFindings(env *Envelope) error {
 	for i := range env.Findings {
+		// Reconciliation metadata is tool-owned and never trusted from a
+		// backend envelope, even if a model emits these fields.
+		env.Findings[i].ID = ""
+		env.Findings[i].State = ""
+		env.Findings[i].Feedback = ""
 		env.Findings[i].Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(env.Findings[i].Severity))))
 		if err := env.Findings[i].Validate(); err != nil {
 			return malformed("findings[%d]: %v", i, err)
+		}
+	}
+	for i := range env.FindingUpdates {
+		env.FindingUpdates[i].Status = strings.ToLower(strings.TrimSpace(env.FindingUpdates[i].Status))
+		if err := env.FindingUpdates[i].Validate(); err != nil {
+			return malformed("finding_updates[%d]: %v", i, err)
 		}
 	}
 	return nil

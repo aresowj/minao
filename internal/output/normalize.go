@@ -21,6 +21,9 @@ func NormalizeExecutionResult(result review.ExecutionResult, opts ParseOptions) 
 		return copyExecutionResult(result), nil
 	}
 	if result.ResponseFormat == review.ResponseFormatStructured {
+		if !result.ParsedResponse {
+			result.StructuredFindings = true
+		}
 		return normalizeStructuredResult(result)
 	}
 
@@ -55,9 +58,18 @@ func normalizeStructuredResult(result review.ExecutionResult) (review.ExecutionR
 	}
 	for i := range out.Findings {
 		finding := &out.Findings[i]
+		finding.ID = ""
+		finding.State = ""
+		finding.Feedback = ""
 		finding.Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(finding.Severity))))
 		if err := finding.Validate(); err != nil {
 			return review.ExecutionResult{}, normalizeMalformed("findings[%d]: %v", i, err)
+		}
+	}
+	for i := range out.FindingUpdates {
+		out.FindingUpdates[i].Status = strings.ToLower(strings.TrimSpace(out.FindingUpdates[i].Status))
+		if err := out.FindingUpdates[i].Validate(); err != nil {
+			return review.ExecutionResult{}, normalizeMalformed("finding_updates[%d]: %v", i, err)
 		}
 	}
 	if !hasMeaningfulContent(out) {
@@ -90,6 +102,7 @@ func copyExecutionResult(result review.ExecutionResult) review.ExecutionResult {
 	out := result
 	out.Findings = append([]review.Finding(nil), result.Findings...)
 	out.Limitations = append([]string(nil), result.Limitations...)
+	out.FindingUpdates = append([]review.FindingUpdate(nil), result.FindingUpdates...)
 	return out
 }
 

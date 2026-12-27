@@ -16,6 +16,9 @@ minao review --changes [flags]
 minao review --staged [flags]
 minao review --base <rev> [flags]
 minao review --pr <number> [flags]
+minao watch [flags]
+minao findings list|feedback|transfer|apply [flags]
+minao hook pre-commit [flags]
 minao doctor [--discovery-only] [flags]
 minao providers [--json] [flags]
 minao config show [--json] [flags]
@@ -64,6 +67,19 @@ Review flags:
   with `--publish` or `--fix`.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
+- `--incremental`: opt in to durable incremental findings review for local Git
+  scopes (and PR findings context). Local `--changes`/`--staged` runs carry
+  prior findings and skip unchanged targets; `--base <rev>` narrows to commits
+  since the previous reviewed `HEAD` when it is an ancestor; `--pr` includes
+  prior durable PR findings.
+- `--transfer-local`: with `--pr`, explicitly copy local finding state for this
+  repository into the PR finding scope before review.
+- `--watch`: for local Git scopes only, run incrementally and repeat when the
+  selected diff changes (foreground watcher, no daemon).
+- `--watch-interval <dur>`: watch polling interval (default `2s`, minimum
+  `10ms`); requires `--watch`.
+- `--watch-max-runs <n>`: stop the watcher after `n` review runs; requires
+  `--watch`.
 - `--publish`: explicitly publish a PR review and separate status comment.
   Requires `--pr`.
 - `--reviewer <@user|@org/team>` (repeatable): request explicit human reviewers.
@@ -84,6 +100,40 @@ Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use
 private snapshots with hook isolation, scrubbed OpenCode project config, and
 cleanup on success, failure, timeout, or cancellation.
+
+
+### findings
+
+`minao findings` inspects and manages private durable finding state for local
+Git scopes (`changes`, `staged`, `base:<rev>`) and PR scopes (`--pr` with
+`--repo` or `GITHUB_REPOSITORY`). State is isolated by repository, scope,
+checksummed, private, and bounded; see [findings](findings.md) for the
+lifecycle, state paths, structured envelope `finding_updates` extension,
+checkpoint markers, and limits.
+
+- `findings list [--scope <scope>] [--pr <n> --repo <r>] [--format json|markdown]`
+  lists tracked findings and lifecycle counts.
+- `findings feedback <id> --accepted-risk|--false-positive [--note <text>]`
+  records explicit human disposition; `--clear` removes it. If `--scope` is
+  omitted, every matching finding in the current repository's local scopes is
+  updated.
+- `findings transfer --pr <n> --repo <r> [--from <scope>|all] [--include-verified]`
+  safely copies bounded local findings into a PR scope without overwriting
+  destination state or feedback.
+- `findings apply --scope <scope> --input <result.json|-> [--format json|markdown]`
+  reconciles an existing structured envelope or review result offline.
+
+### watch and hook
+
+`minao watch` is a foreground local watcher defaulting to
+`--changes --incremental`; pass `--staged` or `--base <rev>` to select another
+local scope, and `--watch-interval`/`--watch-max-runs` to bound behavior.
+
+`minao hook pre-commit` runs `review --staged --incremental` with the supplied
+review flags. It exits 0 when there are no active blockers (including findings
+with explicit accepted-risk/false-positive feedback) and 1 for a blocking
+verdict, making it suitable for a Git hook or pre-commit framework entry. An
+example script is at `examples/hooks/pre-commit`.
 
 ### doctor
 
@@ -140,6 +190,10 @@ directory. Project config is ignored by default; trust it explicitly with
 
 Environment inputs (all trusted operator environment, never review-target
 content):
+
+- Finding state: `MINAO_FINDINGS_DIR` (private state root), otherwise
+  `XDG_STATE_HOME/minao/findings/v1`, otherwise
+  `$HOME/.local/state/minao/findings/v1`.
 
 - Selection: `MINAO_PROVIDER`, `MINAO_MODEL`, `MINAO_EFFORT`,
   `MINAO_MODEL_OPTIONS`. Legacy bridge fallbacks `PR_REVIEW_PROVIDER`,

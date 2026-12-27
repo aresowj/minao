@@ -76,32 +76,38 @@ type Options struct {
 
 // ReviewOptions is the parsed review invocation.
 type ReviewOptions struct {
-	Inputs          []string
-	Changes         bool
-	Staged          bool
-	Base            string
-	BaseSet         bool
-	PR              int
-	PRSet           bool
-	Attachments     []string
-	Instructions    string
-	InstructionsSet bool
-	Focus           string
-	FocusSet        bool
-	Provider        string
-	Profile         string
-	Backend         string
-	Model           string
-	Effort          string
-	ShellMode       string
-	ShellModeSet    bool
-	AllowShell      []string
-	Format          output.Format
-	Publish         bool
-	Reviewers       []string
-	Fix             bool
-	DryRun          bool
-	Repo            string
+	Inputs           []string
+	Changes          bool
+	Staged           bool
+	Base             string
+	BaseSet          bool
+	PR               int
+	PRSet            bool
+	Attachments      []string
+	Instructions     string
+	InstructionsSet  bool
+	Focus            string
+	FocusSet         bool
+	Provider         string
+	Profile          string
+	Backend          string
+	Model            string
+	Effort           string
+	ShellMode        string
+	ShellModeSet     bool
+	AllowShell       []string
+	Format           output.Format
+	Publish          bool
+	Reviewers        []string
+	Fix              bool
+	DryRun           bool
+	Repo             string
+	Incremental      bool
+	Watch            bool
+	WatchInterval    time.Duration
+	WatchIntervalSet bool
+	WatchMaxRuns     int
+	TransferLocal    bool
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -176,6 +182,35 @@ func (o *ReviewOptions) Validate() error {
 	}
 	if o.Fix && !o.PRSet {
 		return errors.New("--fix requires --pr with a validated Git target and pull request metadata")
+	}
+	if o.Incremental && !(o.Changes || o.Staged || o.BaseSet || o.PRSet) {
+		return errors.New("--incremental requires --changes, --staged, --base, or --pr")
+	}
+	if o.TransferLocal && !o.PRSet {
+		return errors.New("--transfer-local requires --pr")
+	}
+	if o.TransferLocal && o.DryRun {
+		return errors.New("--transfer-local cannot be combined with --dry-run")
+	}
+	if o.Watch {
+		if !(o.Changes || o.Staged || o.BaseSet) {
+			return errors.New("--watch is only available for local Git reviews (--changes, --staged, or --base)")
+		}
+		if o.DryRun || o.Publish || o.Fix || len(o.Reviewers) > 0 || o.TransferLocal {
+			return errors.New("--watch cannot be combined with --dry-run, --publish, --fix, --reviewer, or --transfer-local")
+		}
+		if o.WatchMaxRuns < 0 {
+			return errors.New("--watch-max-runs must be positive")
+		}
+	}
+	if o.WatchInterval != 0 && o.WatchInterval < 10*time.Millisecond {
+		return errors.New("--watch-interval must be at least 10ms")
+	}
+	if o.WatchIntervalSet && !o.Watch {
+		return errors.New("--watch-interval requires --watch")
+	}
+	if o.WatchMaxRuns != 0 && !o.Watch {
+		return errors.New("--watch-max-runs requires --watch")
 	}
 	if o.Repo != "" {
 		if _, err := intake.RepositoryPath(o.Repo); err != nil {
@@ -396,6 +431,45 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Repo = value
+		case "incremental":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Incremental = v
+		case "transfer-local":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.TransferLocal = v
+		case "watch":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Watch = v
+		case "watch-interval":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			duration, err := time.ParseDuration(value)
+			if err != nil || duration < 10*time.Millisecond {
+				return ReviewOptions{}, fmt.Errorf("--watch-interval must be a duration of at least 10ms")
+			}
+			opts.WatchInterval = duration
+			opts.WatchIntervalSet = true
+		case "watch-max-runs":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			count, err := strconv.Atoi(value)
+			if err != nil || count <= 0 {
+				return ReviewOptions{}, fmt.Errorf("--watch-max-runs must be a positive integer")
+			}
+			opts.WatchMaxRuns = count
 		default:
 			return ReviewOptions{}, fmt.Errorf("unknown flag --%s", name)
 		}

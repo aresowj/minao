@@ -474,3 +474,23 @@ func containsString(values []string, target string) bool {
 	}
 	return false
 }
+
+func TestParseResponseStructuredFindingUpdatesAndIgnoresToolMetadata(t *testing.T) {
+	input := `{"verdict":"changes_requested","summary":"One issue.","findings":[{"id":"f-0000000000000000","state":"verified","feedback":"accepted_risk","severity":"high","location":{"path":"a.go","start_line":1},"description":"Missing check."}],"finding_updates":[{"id":"f-1111111111111111","status":"verified","evidence":"checked"}],"markdown":"Review verdict: REQUEST_CHANGES\n"}`
+	result, err := ParseResponse(input, ParseOptions{})
+	if err != nil {
+		t.Fatalf("ParseResponse: %v", err)
+	}
+	if !result.StructuredFindings {
+		t.Fatal("structured envelope did not mark StructuredFindings")
+	}
+	if len(result.Findings) != 1 || result.Findings[0].ID != "" || result.Findings[0].State != "" || result.Findings[0].Feedback != "" {
+		t.Fatalf("backend finding metadata was trusted: %+v", result.Findings)
+	}
+	if len(result.FindingUpdates) != 1 || result.FindingUpdates[0].ID != "f-1111111111111111" || result.FindingUpdates[0].Status != "verified" {
+		t.Fatalf("finding updates = %+v", result.FindingUpdates)
+	}
+	if _, err := ParseResponse(`{"verdict":"comment","finding_updates":[{"id":"f-1","status":"maybe"}]}`, ParseOptions{}); !errors.Is(err, ErrMalformedResponse) {
+		t.Fatalf("invalid update status error = %v, want ErrMalformedResponse", err)
+	}
+}
