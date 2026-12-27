@@ -60,7 +60,8 @@ type Options struct {
 	// BackendFor overrides backend construction entirely when non-nil. It
 	// accepts either func(provider.ResolvedProvider) (review.Backend, error) or
 	// func(provider.ResolvedProvider, string) (review.Backend, error), where the
-	// second argument is the selected route model.
+	// second argument is the selected route model. NewApp validates and rejects
+	// typed nil functions and unsupported values.
 	BackendFor any
 	// BackendCatalog injects an explicit adapter catalog. Nil uses the
 	// compiled-in app.NewBackendCatalog().

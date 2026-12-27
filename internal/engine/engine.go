@@ -53,6 +53,40 @@ func (f ParserFunc) Parse(response string, opts output.ParseOptions) (review.Exe
 // PromptComposer composes trusted and untrusted layers into one prompt.
 type PromptComposer func(input prompt.Input) (prompt.Composition, error)
 
+// BackendResolver constructs a backend for a resolved provider and the selected
+// route model.
+type BackendResolver func(provider.ResolvedProvider, string) (review.Backend, error)
+
+// NormalizeBackendResolver validates a BackendFor option value and adapts the
+// supported one- and two-argument resolver signatures into a BackendResolver.
+// A typed nil function or unsupported value is rejected.
+func NormalizeBackendResolver(value any) (BackendResolver, error) {
+	if value == nil {
+		return nil, nil
+	}
+	switch resolve := value.(type) {
+	case BackendResolver:
+		if resolve == nil {
+			return nil, errors.New("backend resolver must not be a nil function")
+		}
+		return resolve, nil
+	case func(provider.ResolvedProvider, string) (review.Backend, error):
+		if resolve == nil {
+			return nil, errors.New("backend resolver must not be a nil function")
+		}
+		return BackendResolver(resolve), nil
+	case func(provider.ResolvedProvider) (review.Backend, error):
+		if resolve == nil {
+			return nil, errors.New("backend resolver must not be a nil function")
+		}
+		return func(rp provider.ResolvedProvider, _ string) (review.Backend, error) {
+			return resolve(rp)
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported backend resolver type %T", value)
+	}
+}
+
 // PromptOptions configures the trusted layers supplied to the prompt composer.
 type PromptOptions struct {
 	ProjectInstructions string
@@ -71,7 +105,8 @@ type Options struct {
 	// BackendFor overrides backend construction. It accepts either
 	// func(provider.ResolvedProvider) (review.Backend, error) or
 	// func(provider.ResolvedProvider, string) (review.Backend, error), where
-	// the second argument is the selected route model.
+	// the second argument is the selected route model. New validates and
+	// rejects typed nil functions and unsupported values.
 	BackendFor         any
 	Parser             Parser
 	ComposePrompt      PromptComposer
@@ -121,6 +156,7 @@ type Engine struct {
 	clock             Clock
 	modelCapabilities ModelCapabilityResolver
 	failover          FailoverClassifier
+	backendResolver   BackendResolver
 	opts              Options
 }
 
@@ -160,6 +196,10 @@ func New(opts Options) (*Engine, error) {
 		}
 		opts.Backends = copied
 	}
+	backendResolver, err := NormalizeBackendResolver(opts.BackendFor)
+	if err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+	}
 	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
@@ -172,6 +212,7 @@ func New(opts Options) (*Engine, error) {
 		clock:             opts.Clock,
 		modelCapabilities: opts.ModelCapabilities,
 		failover:          opts.FailoverClassifier,
+		backendResolver:   backendResolver,
 		opts:              opts,
 	}, nil
 }
@@ -201,19 +242,8 @@ func (e *Engine) Defaults() Options {
 }
 
 func (e *Engine) backendFor(rp provider.ResolvedProvider, model string) (review.Backend, error) {
-	if e.opts.BackendFor != nil {
-		var (
-			backend review.Backend
-			err     error
-		)
-		switch resolve := e.opts.BackendFor.(type) {
-		case func(provider.ResolvedProvider, string) (review.Backend, error):
-			backend, err = resolve(rp, model)
-		case func(provider.ResolvedProvider) (review.Backend, error):
-			backend, err = resolve(rp)
-		default:
-			return nil, fmt.Errorf("unsupported backend resolver type %T", e.opts.BackendFor)
-		}
+	if e.backendResolver != nil {
+		backend, err := e.backendResolver(rp, model)
 		if err != nil {
 			return nil, err
 		}

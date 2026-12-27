@@ -205,15 +205,8 @@ func (a *App) backendFactory(cfg provider.Config, reg *provider.Registry, sel ba
 			err     error
 		)
 		switch {
-		case a.opts.BackendFor != nil:
-			switch resolve := a.opts.BackendFor.(type) {
-			case func(provider.ResolvedProvider, string) (review.Backend, error):
-				backend, err = resolve(rp, routeSel.Model)
-			case func(provider.ResolvedProvider) (review.Backend, error):
-				backend, err = resolve(rp)
-			default:
-				err = fmt.Errorf("unsupported BackendFor resolver type %T", a.opts.BackendFor)
-			}
+		case a.backendResolver != nil:
+			backend, err = a.backendResolver(rp, routeSel.Model)
 		case injectedBackend(a.opts.Backends, rp) != nil:
 			backend = injectedBackend(a.opts.Backends, rp)
 		default:

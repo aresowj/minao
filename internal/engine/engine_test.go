@@ -1589,6 +1589,66 @@ func TestProfileBudgetDoesNotMaskNegativeRunLimits(t *testing.T) {
 	}
 }
 
+func TestEngineNormalizesBackendForAtConstruction(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	t.Run("one argument adapter receives provider", func(t *testing.T) {
+		var gotName string
+		backend := &fakeBackend{id: "opencode"}
+		e, err := New(Options{
+			Registry: reg,
+			BackendFor: func(rp provider.ResolvedProvider) (review.Backend, error) {
+				gotName = rp.Name
+				return backend, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		got, err := e.backendFor(provider.ResolvedProvider{Name: "deepseek"}, "deepseek/deepseek-flash")
+		if err != nil || got != backend || gotName != "deepseek" {
+			t.Fatalf("backendFor = %v, %v name=%q", got, err, gotName)
+		}
+	})
+	t.Run("two arguments receive route model", func(t *testing.T) {
+		var gotModel string
+		backend := &fakeBackend{id: "opencode"}
+		e, err := New(Options{
+			Registry: reg,
+			BackendFor: func(_ provider.ResolvedProvider, model string) (review.Backend, error) {
+				gotModel = model
+				return backend, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		got, err := e.backendFor(provider.ResolvedProvider{Name: "deepseek"}, "deepseek/deepseek-flash")
+		if err != nil || got != backend || gotModel != "deepseek/deepseek-flash" {
+			t.Fatalf("backendFor = %v, %v model=%q", got, err, gotModel)
+		}
+	})
+	t.Run("rejects typed nil and unsupported values", func(t *testing.T) {
+		var nilOneArg func(provider.ResolvedProvider) (review.Backend, error)
+		var nilTwoArg func(provider.ResolvedProvider, string) (review.Backend, error)
+		for name, value := range map[string]any{
+			"typed nil one argument":  nilOneArg,
+			"typed nil two arguments": nilTwoArg,
+			"typed nil adapter":       BackendResolver(nil),
+			"unsupported type":        "not a resolver",
+		} {
+			t.Run(name, func(t *testing.T) {
+				_, err := New(Options{Registry: reg, BackendFor: value})
+				if err == nil {
+					t.Fatal("New accepted invalid BackendFor")
+				}
+				if review.ErrorClassOf(err) != review.ClassInvalidRequest {
+					t.Fatalf("error class = %q, err = %v", review.ErrorClassOf(err), err)
+				}
+			})
+		}
+	})
+}
+
 func TestEngineBackendForReceivesSelectedRouteModel(t *testing.T) {
 	reg := mustDefaultRegistry(t)
 	profile, err := provider.ResolveProfile(reg, provider.ReviewProfile{
