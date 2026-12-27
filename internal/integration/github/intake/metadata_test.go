@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const testSHA = "3333333333333333333333333333333333333333"
@@ -398,8 +399,8 @@ func TestLastReviewedSHATrustedBotStamp(t *testing.T) {
 	}
 }
 
-func TestPriorAIReviewBodyPaginatedTruncated(t *testing.T) {
-	huge := "HEADER-" + strings.Repeat("x", MaxPriorReviewBodyBytes+50)
+func TestPriorAIReviewBodyMatchesCommitAndTruncatesSafely(t *testing.T) {
+	huge := "HEADER-" + strings.Repeat("é", MaxPriorReviewBodyBytes)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/example/minao/pulls/42/reviews" {
@@ -411,13 +412,14 @@ func TestPriorAIReviewBodyPaginatedTruncated(t *testing.T) {
 		case "", "1":
 			w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/pulls/42/reviews?per_page=100&page=2>; rel="next"`)
 			_, _ = w.Write([]byte(`[
-				{"id":1,"user":{"login":"github-actions[bot]"},"state":"COMMENTED","body":"first body"},
-				{"id":2,"user":{"login":"human"},"state":"COMMENTED","body":"human body must be ignored"}
+				{"id":1,"user":{"login":"github-actions[bot]"},"state":"COMMENTED","commit_id":"` + testSHA + `","body":"first body"},
+				{"id":2,"user":{"login":"human"},"state":"COMMENTED","commit_id":"` + testSHA + `","body":"human body must be ignored"}
 			]`))
 		case "2":
 			body, _ := json.Marshal([]map[string]any{
-				{"id": 3, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "body": ""},
-				{"id": 4, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "body": huge},
+				{"id": 3, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": testSHA, "body": ""},
+				{"id": 4, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": strings.Repeat("4", 40), "body": "other commit must be ignored"},
+				{"id": 5, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": testSHA, "body": huge},
 			})
 			_, _ = w.Write(body)
 		default:
@@ -426,30 +428,50 @@ func TestPriorAIReviewBodyPaginatedTruncated(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newTestClient(t, server, 1)
-	body, err := PriorAIReviewBody(context.Background(), client, "example/minao", 42)
+	body, truncated, err := PriorAIReviewBody(context.Background(), client, "example/minao", 42, testSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(body) != MaxPriorReviewBodyBytes {
-		t.Fatalf("PriorAIReviewBody().len = %d, want %d", len(body), MaxPriorReviewBodyBytes)
+	if !truncated {
+		t.Fatal("PriorAIReviewBody() truncated = false, want true")
+	}
+	if len(body) > MaxPriorReviewBodyBytes {
+		t.Fatalf("PriorAIReviewBody().len = %d, want <= %d", len(body), MaxPriorReviewBodyBytes)
 	}
 	if !strings.HasPrefix(body, "HEADER-") {
 		t.Fatalf("PriorAIReviewBody() lost the latest trusted review body")
 	}
+	if !strings.Contains(body, "truncated") {
+		t.Fatalf("PriorAIReviewBody() missing truncation notice: %q", body[len(body)-120:])
+	}
+	if strings.Contains(body, "other commit must be ignored") {
+		t.Fatal("PriorAIReviewBody() used a review for a different commit")
+	}
+	if !utf8.ValidString(body) {
+		t.Fatal("PriorAIReviewBody() split a UTF-8 character")
+	}
+
+	mismatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"user":{"login":"github-actions[bot]"},"commit_id":"` + strings.Repeat("4", 40) + `","body":"stale review"}]`))
+	}))
+	defer mismatch.Close()
+	if body, truncated, err := PriorAIReviewBody(context.Background(), newTestClient(t, mismatch, 1), "example/minao", 42, testSHA); err != nil || body != "" || truncated {
+		t.Fatalf("mismatched commit body = %q, %v, %v", body, truncated, err)
+	}
 
 	empty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"user":{"login":"github-actions[bot]"},"body":""},{"user":{"login":"human"},"body":"ignored"}]`))
+		_, _ = w.Write([]byte(`[{"user":{"login":"github-actions[bot]"},"commit_id":"` + testSHA + `","body":""},{"user":{"login":"human"},"commit_id":"` + testSHA + `","body":"ignored"}]`))
 	}))
 	defer empty.Close()
-	if body, err := PriorAIReviewBody(context.Background(), newTestClient(t, empty, 1), "example/minao", 42); err != nil || body != "" {
-		t.Fatalf("empty prior body = %q, %v", body, err)
+	if body, truncated, err := PriorAIReviewBody(context.Background(), newTestClient(t, empty, 1), "example/minao", 42, testSHA); err != nil || body != "" || truncated {
+		t.Fatalf("empty prior body = %q, %v, %v", body, truncated, err)
 	}
 
 	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusBadRequest)
 	}))
 	defer fail.Close()
-	if _, err := PriorAIReviewBody(context.Background(), newTestClient(t, fail, 1), "example/minao", 42); err == nil {
+	if _, _, err := PriorAIReviewBody(context.Background(), newTestClient(t, fail, 1), "example/minao", 42, testSHA); err == nil {
 		t.Fatal("API failure must return an error")
 	}
 }

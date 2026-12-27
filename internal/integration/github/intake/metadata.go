@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -270,14 +271,21 @@ func LastReviewedSHA(ctx context.Context, client *Client, repository string, num
 }
 
 // PriorAIReviewBody returns the most recent non-empty review body posted by
-// the trusted review bot, capped at MaxPriorReviewBodyBytes bytes.
-func PriorAIReviewBody(ctx context.Context, client *Client, repository string, number int) (string, error) {
+// the trusted review bot for commitSHA. Bodies longer than
+// MaxPriorReviewBodyBytes are truncated on a UTF-8 rune boundary with an
+// explicit notice, and truncated reports that content was removed. Reviews for
+// other commits are ignored so the injected findings match the incremental
+// range derived from the trusted stamp.
+func PriorAIReviewBody(ctx context.Context, client *Client, repository string, number int, commitSHA string) (body string, truncated bool, err error) {
 	if number <= 0 {
-		return "", fmt.Errorf("%w: PR number must be positive", ErrInvalidRequest)
+		return "", false, fmt.Errorf("%w: PR number must be positive", ErrInvalidRequest)
+	}
+	if !ValidCommitSHA(commitSHA) {
+		return "", false, fmt.Errorf("%w: commit SHA must be a full lowercase commit id", ErrInvalidRequest)
 	}
 	prefix, err := RepositoryPath(repository)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var last string
 	err = client.GetPages(ctx, fmt.Sprintf("%s/pulls/%d/reviews", prefix, number), func(resp Response) error {
@@ -285,25 +293,31 @@ func PriorAIReviewBody(ctx context.Context, client *Client, repository string, n
 			User struct {
 				Login string `json:"login"`
 			} `json:"user"`
-			Body string `json:"body"`
+			CommitID string `json:"commit_id"`
+			Body     string `json:"body"`
 		}
 		if err := json.Unmarshal(resp.Body, &reviews); err != nil {
 			return fmt.Errorf("github intake: decode PR #%d reviews: %w", number, err)
 		}
 		for _, review := range reviews {
-			if review.User.Login == ReviewBotLogin && review.Body != "" {
+			if review.User.Login == ReviewBotLogin && review.CommitID == commitSHA && review.Body != "" {
 				last = review.Body
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if len(last) > MaxPriorReviewBodyBytes {
-		last = last[:MaxPriorReviewBodyBytes]
+	if len(last) <= MaxPriorReviewBodyBytes {
+		return last, false, nil
 	}
-	return last, nil
+	notice := fmt.Sprintf("\n\n[Previous review truncated at the %d-byte context limit; later findings may be missing.]", MaxPriorReviewBodyBytes)
+	cut := MaxPriorReviewBodyBytes - len(notice)
+	for cut > 0 && !utf8.RuneStart(last[cut]) {
+		cut--
+	}
+	return last[:cut] + notice, true, nil
 }
 
 // ValidCommitSHA reports whether value is a full lowercase SHA-1 or SHA-256 Git object ID.

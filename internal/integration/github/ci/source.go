@@ -72,21 +72,31 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 	}
 	source := &ciScopeSource{scope: scope, title: state.Title, workspace: snapshot.Dir()}
 	if scope.Mode == gitinput.ScopeIncremental {
-		body, fetchErr := intake.PriorAIReviewBody(ctx, client, state.Repository, state.PRNumber)
-		if fetchErr != nil || strings.TrimSpace(body) == "" {
-			body = "Previous review unavailable. Findings could not be verified."
+		body, truncated, fetchErr := intake.PriorAIReviewBody(ctx, client, state.Repository, state.PRNumber, scope.LastReviewedSHA)
+		switch {
+		case fetchErr != nil:
+			source.previousReview = "Previous review unavailable. Findings could not be verified."
+			source.previousReviewLimitation = "The previous AI review body could not be fetched from GitHub; previous findings could not be verified."
+		case strings.TrimSpace(body) == "":
+			source.previousReview = "Previous review unavailable. Findings could not be verified."
+			source.previousReviewLimitation = "No previous AI review body matched the last reviewed commit; previous findings could not be verified."
+		default:
+			source.previousReview = body
+			if truncated {
+				source.previousReviewLimitation = fmt.Sprintf("The previous AI review exceeded the %d-byte context limit and was truncated; later findings may be missing.", intake.MaxPriorReviewBodyBytes)
+			}
 		}
-		source.previousReview = body
 	}
 	ok = true
 	return snapshot, source, nil
 }
 
 type ciScopeSource struct {
-	previousReview string
-	title          string
-	scope          gitinput.ScopeResult
-	workspace      string
+	previousReview           string
+	previousReviewLimitation string
+	title                    string
+	scope                    gitinput.ScopeResult
+	workspace                string
 }
 
 func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (review.ReviewContext, error) {
@@ -117,6 +127,9 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 		collected.Text = append(collected.Text, review.LabeledText{
 			Label: "pr:previous-review", Text: "Last reviewed commit: " + s.scope.LastReviewedSHA + "\n" + s.previousReview,
 		})
+		if s.previousReviewLimitation != "" {
+			collected.Limitations = append(collected.Limitations, s.previousReviewLimitation)
+		}
 	}
 	// Keep the title in context for backends that receive only text blocks.
 	if strings.TrimSpace(s.title) != "" {

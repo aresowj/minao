@@ -28,16 +28,18 @@ type ciRequestRecord struct {
 }
 
 type fakeCIHub struct {
-	previousSHA   string
-	previousBody  string
-	mu            sync.Mutex
-	server        *httptest.Server
-	headSHA       string
-	baseSHA       string
-	headRepo      string
-	isCross       bool
-	nextCommentID int64
-	requests      []ciRequestRecord
+	previousSHA          string
+	previousBody         string
+	previousReviewCommit string
+	reviewsErrorCount    int
+	mu                   sync.Mutex
+	server               *httptest.Server
+	headSHA              string
+	baseSHA              string
+	headRepo             string
+	isCross              bool
+	nextCommentID        int64
+	requests             []ciRequestRecord
 }
 
 func newFakeCIHub(t *testing.T, headSHA, baseSHA string) *fakeCIHub {
@@ -96,8 +98,23 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPatch && strings.HasPrefix(path, "/repos/example/minao/issues/comments/"):
 		_, _ = w.Write([]byte(`{}`))
 	case r.Method == http.MethodGet && path == "/repos/example/minao/pulls/42/reviews":
+		h.mu.Lock()
+		failReviews := h.reviewsErrorCount > 0
+		if failReviews {
+			h.reviewsErrorCount--
+		}
+		h.mu.Unlock()
+		if failReviews {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message":"boom"}`))
+			return
+		}
 		if h.previousSHA != "" {
-			_ = json.NewEncoder(w).Encode([]any{map[string]any{"user": map[string]string{"login": intake.ReviewBotLogin}, "body": h.previousBody}})
+			commit := h.previousReviewCommit
+			if commit == "" {
+				commit = h.previousSHA
+			}
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"user": map[string]string{"login": intake.ReviewBotLogin}, "commit_id": commit, "body": h.previousBody}})
 			return
 		}
 		_, _ = w.Write([]byte("[]"))
@@ -1657,5 +1674,119 @@ func TestIncrementalReviewIncludesPreviousFindings(t *testing.T) {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("missing %q", want)
 		}
+	}
+}
+
+func previousReviewPrompt(t *testing.T, h *ciHarness) (string, review.ReviewContext) {
+	t.Helper()
+	if len(h.backend.instructions) != 1 || len(h.backend.contexts) != 1 {
+		t.Fatalf("got %d prompts, %d contexts", len(h.backend.instructions), len(h.backend.contexts))
+	}
+	prompt := h.backend.instructions[0]
+	for _, block := range h.backend.contexts[0].Text {
+		if block.Label == "pr:previous-review" {
+			prompt += block.Text
+		}
+	}
+	return prompt, h.backend.contexts[0]
+}
+
+func TestIncrementalReviewReportsUnavailablePreviousFindings(t *testing.T) {
+	cases := []struct {
+		name       string
+		configure  func(*fakeCIHub)
+		wantReason string
+	}{
+		{
+			name: "mismatched commit",
+			configure: func(hub *fakeCIHub) {
+				hub.previousReviewCommit = strings.Repeat("9", 40)
+				hub.previousBody = "Stale finding from another commit"
+			},
+			wantReason: "No previous AI review body matched",
+		},
+		{
+			name: "fetch error",
+			configure: func(hub *fakeCIHub) {
+				hub.reviewsErrorCount = 3
+				hub.previousBody = "Unfetchable finding"
+			},
+			wantReason: "could not be fetched",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newCIHarness(t, false)
+			h.hub.previousSHA = h.hub.baseSHA
+			tc.configure(h.hub)
+			if _, err := h.prepare("pull_request", h.prEvent("synchronize", false)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+				t.Fatal(err)
+			}
+			prompt, ctx := previousReviewPrompt(t, h)
+			if !strings.Contains(prompt, "Previous review unavailable") {
+				t.Fatalf("prompt missing unavailable placeholder: %s", prompt)
+			}
+			if strings.Contains(prompt, h.hub.previousBody) {
+				t.Fatalf("prompt includes mismatched or unfetched review body")
+			}
+			found := false
+			for _, limitation := range ctx.Limitations {
+				if strings.Contains(limitation, tc.wantReason) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("limitations = %q, want %q", ctx.Limitations, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestIncrementalReviewReportsTruncatedPreviousFindings(t *testing.T) {
+	h := newCIHarness(t, false)
+	h.hub.previousSHA = h.hub.baseSHA
+	h.hub.previousBody = "HEADER-" + strings.Repeat("x", intake.MaxPriorReviewBodyBytes+100)
+	if _, err := h.prepare("pull_request", h.prEvent("synchronize", false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+		t.Fatal(err)
+	}
+	prompt, ctx := previousReviewPrompt(t, h)
+	if !strings.Contains(prompt, "Previous review truncated") {
+		t.Fatalf("prompt missing truncation notice")
+	}
+	found := false
+	for _, limitation := range ctx.Limitations {
+		if strings.Contains(limitation, "was truncated") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("limitations = %q, want truncation limitation", ctx.Limitations)
+	}
+}
+
+func TestNonIncrementalReviewOmitsPreviousReviewBlock(t *testing.T) {
+	h := newCIHarness(t, false)
+	if _, err := h.prepare("pull_request", h.prEvent("opened", false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.backend.contexts) != 1 {
+		t.Fatalf("got %d contexts", len(h.backend.contexts))
+	}
+	for _, block := range h.backend.contexts[0].Text {
+		if block.Label == "pr:previous-review" {
+			t.Fatal("non-incremental review included pr:previous-review block")
+		}
+	}
+	if len(h.backend.contexts[0].Limitations) != 0 {
+		t.Fatalf("limitations = %q, want none", h.backend.contexts[0].Limitations)
 	}
 }
