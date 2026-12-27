@@ -24,7 +24,11 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		err := review.WrapError(review.ClassInvalidRequest, "engine.Run", errors.New("run limits must not be negative"))
 		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
 	}
-	opts = applyProfileRunLimits(opts)
+	profile, err := e.effectiveProfile(opts.Profile, opts.ProfileName)
+	if err != nil {
+		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
+	}
+	applyProfileLimits(&opts, profile)
 	if opts.MaxAttempts == 0 {
 		opts.MaxAttempts = DefaultMaxAttempts
 	}
@@ -60,6 +64,19 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		review.NotifyObserver(observer, progress)
 	}
 
+	parentCtx := ctx
+	var (
+		hasRunDeadline bool
+		runDeadline    time.Time
+	)
+	if profile != nil && profile.profile.TotalBudgetSeconds > 0 {
+		totalBudget := time.Duration(profile.profile.TotalBudgetSeconds) * time.Second
+		runDeadline = e.clock.Now().Add(totalBudget)
+		hasRunDeadline = true
+		deadlineCtx, cancelDeadline := context.WithTimeout(ctx, totalBudget)
+		defer cancelDeadline()
+		ctx = deadlineCtx
+	}
 	if err := ctx.Err(); err != nil {
 		wrapped := wrapContextError("engine.Run", err)
 		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(wrapped)}, wrapped
@@ -80,7 +97,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	material = cloneReviewContext(material)
 
-	composed, err := e.composePrompt(request, material)
+	composed, err := e.composePromptFor(request, material, profile)
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
 	}
@@ -99,12 +116,19 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		RepoProvider:        opts.RepoProvider,
 		RepoModel:           opts.RepoModel,
 		Profile:             opts.Profile,
+		resolvedProfile:     profile,
 		Excludes:            append([]string(nil), opts.Excludes...),
 		Check:               opts.Check,
 		RequireAuth:         !opts.DryRun,
 		AllowWrite:          opts.AutoFix && opts.FixAuthorized,
 		RequiredMedia:       requiredMedia,
 		EstimatedInputBytes: estimatedBytes,
+	}
+	if profile != nil {
+		canonical := profile.profile.Clone()
+		opts.Profile = &canonical
+		routeInput.Profile = &canonical
+		routeInput.resolvedProfile = profile
 	}
 	route, err := e.PlanRoute(ctx, routeInput)
 	if err != nil {
@@ -117,13 +141,6 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	notify("route", "selected review provider and model", 0, &route)
 
-	if opts.DryRun {
-		preview := buildPreview(route, composed.Full, instructions, material, opts)
-		result := review.ReviewResult{Status: review.StatusSkipped}
-		notify("dry_run", "preview only; no model call or publication performed", 0, &route)
-		return RunOutcome{Result: result, Preview: &preview, ExitCode: ExitSuccess}, nil
-	}
-
 	baseTimeout := route.TimeoutSeconds
 	if opts.TimeoutOverride > 0 {
 		if override := int(opts.TimeoutOverride / time.Second); override > 0 && override < baseTimeout {
@@ -131,6 +148,13 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		}
 	}
 	route.TimeoutSeconds = baseTimeout
+
+	if opts.DryRun {
+		preview := e.buildPreview(route, composed.Full, instructions, material, opts, profile)
+		result := review.ReviewResult{Status: review.StatusSkipped}
+		notify("dry_run", "preview only; no model call or publication performed", 0, &route)
+		return RunOutcome{Result: result, Preview: &preview, ExitCode: ExitSuccess}, nil
+	}
 
 	maxAttempts := opts.MaxAttempts
 	seen := make(map[string]bool)
@@ -146,8 +170,18 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		if err := ctx.Err(); err != nil {
 			wrapped := wrapContextError("engine.Run", err)
 			final := failedReviewResult(attempts, &material)
-			notify("complete", "review canceled", attempt, &current)
+			message := "review canceled"
+			if errors.Is(err, context.DeadlineExceeded) {
+				message = "review deadline exceeded"
+			}
+			notify("complete", message, attempt, &current)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+		}
+		if deadlineExpired(hasRunDeadline, runDeadline, e.clock.Now()) {
+			err := review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
+			final := failedReviewResult(attempts, &material)
+			notify("complete", "review deadline exceeded", attempt, &current)
+			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 		}
 		key := routeKey(current.Selection.Provider, current.Selection.Model)
 		if seen[key] {
@@ -202,6 +236,21 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 					key, timeout, durationSeconds(opts.StepBudget)), attempt, &current)
 			}
 		}
+		attemptTimeout := time.Duration(timeout) * time.Second
+		if remaining, ok := remainingRunBudget(parentCtx, hasRunDeadline, runDeadline, e.clock.Now()); ok {
+			if remaining <= 0 {
+				err := review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
+				final := failedReviewResult(attempts, &material)
+				notify("complete", "review deadline exceeded", attempt, &current)
+				return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
+			}
+			previous := timeout
+			timeout, attemptTimeout = attemptBudget(timeout, remaining, true)
+			if timeout < previous && hasRunDeadline {
+				notify("route", fmt.Sprintf("narrowing '%s' to %ds to stay inside the run deadline",
+					key, timeout), attempt, &current)
+			}
+		}
 		if attempt >= maxAttempts {
 			hasNext = false
 		}
@@ -221,7 +270,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		}
 
 		notify("attempt", "starting review attempt", attempt, &current)
-		attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		started := e.clock.Now()
 		// Action completion evidence belongs to the initial prepared Action
 		// invocation. A later failover attempt must execute its own backend
@@ -248,16 +297,19 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		}
 		parentErr := ctx.Err()
 		parentCanceled := parentErr != nil
-		attemptTimedOut := !parentCanceled && attemptCtx.Err() == context.DeadlineExceeded
+		logicalDeadlineExceeded := deadlineExpired(hasRunDeadline, runDeadline, e.clock.Now())
+		deadlineFailure := parentCanceled || logicalDeadlineExceeded
+		attemptTimedOut := !deadlineFailure && attemptCtx.Err() == context.DeadlineExceeded
 		cancel()
 		durationMS := durationMilliseconds(e.clock.Now().Sub(started))
 
-		if parentCanceled {
+		if deadlineFailure {
 			reason := "review canceled"
 			var wrapped error
-			if errors.Is(parentErr, context.DeadlineExceeded) {
+			if (parentErr != nil && errors.Is(parentErr, context.DeadlineExceeded)) ||
+				(parentErr == nil && logicalDeadlineExceeded) {
 				reason = "review deadline exceeded"
-				wrapped = review.WrapError(review.ClassTimeout, "engine.Run", parentErr)
+				wrapped = review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
 			} else {
 				wrapped = review.WrapError(review.ClassCanceled, "engine.Run", context.Canceled)
 			}
@@ -335,6 +387,12 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 				final := failedReviewResult(attempts, &material)
 				notify("complete", "review canceled", attempt, &current)
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
+			}
+			if deadlineExpired(hasRunDeadline, runDeadline, e.clock.Now()) {
+				err := review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
+				final := failedReviewResult(attempts, &material)
+				notify("complete", "review deadline exceeded", attempt, &current)
+				return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 			}
 			expectedHead := ""
 			if material.Git != nil {

@@ -74,6 +74,10 @@ type RouteInput struct {
 	Excludes []string
 	Check    provider.CheckOptions
 
+	// resolvedProfile carries an already validated immutable profile from
+	// Run/PrepareAction so route planning shares one resolution.
+	resolvedProfile *effectiveProfile
+
 	// RequireAuth verifies credential/profile usability before selection.
 	RequireAuth bool
 	// AllowWrite permits a backend whose capabilities report read_only=false.
@@ -212,6 +216,11 @@ func (e *Engine) PlanRoute(ctx context.Context, input RouteInput) (RoutePlan, er
 	if err := ctx.Err(); err != nil {
 		return RoutePlan{}, wrapContextError("engine.PlanRoute", err)
 	}
+	resolved, err := e.routeProfile(input)
+	if err != nil {
+		return RoutePlan{}, err
+	}
+	input = withResolvedProfile(input, resolved)
 	if strings.TrimSpace(input.ExplicitProvider) != "" || strings.TrimSpace(input.ExplicitModel) != "" ||
 		strings.TrimSpace(input.RepoProvider) != "" || strings.TrimSpace(input.RepoModel) != "" {
 		sel, err := provider.ResolveProvider(ctx, e.registry, provider.ResolveInput{
@@ -242,28 +251,74 @@ func (e *Engine) NextRoute(ctx context.Context, input RouteInput) (RoutePlan, er
 	input.ExplicitModel = ""
 	input.RepoProvider = ""
 	input.RepoModel = ""
+	resolved, err := e.routeProfile(input)
+	if err != nil {
+		return RoutePlan{}, err
+	}
+	input = withResolvedProfile(input, resolved)
 	return e.planFallbackRoute(ctx, input)
+}
+
+func (e *Engine) routeProfile(input RouteInput) (*effectiveProfile, error) {
+	if input.resolvedProfile != nil {
+		return input.resolvedProfile, nil
+	}
+	if input.Profile != nil {
+		resolved, err := resolveEffectiveProfile(e.registry, *input.Profile)
+		if err != nil {
+			return nil, review.WrapError(review.ClassInvalidRequest, "engine.route.profile", err)
+		}
+		if resolved.name == "" && e.profile != nil && equalResolvedProfiles(e.profile.profile, resolved.profile) {
+			resolved.name = e.profile.name
+		}
+		return &resolved, nil
+	}
+	if e.profile != nil {
+		cloned := *e.profile
+		cloned.profile = cloned.profile.Clone()
+		cloned.policy = cloned.policy.Clone()
+		return &cloned, nil
+	}
+	return nil, nil
+}
+
+func withResolvedProfile(input RouteInput, resolved *effectiveProfile) RouteInput {
+	if resolved == nil {
+		return input
+	}
+	canonical := resolved.profile.Clone()
+	input.Profile = &canonical
+	input.resolvedProfile = resolved
+	return input
 }
 
 func (e *Engine) planFallbackRoute(ctx context.Context, input RouteInput) (RoutePlan, error) {
 	policy := provider.RoutingPolicy{}
 	var primary *provider.FallbackEntry
-	if input.Profile != nil {
-		resolvedPolicy, err := provider.ResolveRouting(e.registry, *input.Profile)
-		if err != nil {
-			return RoutePlan{}, review.WrapError(review.ClassInvalidRequest, "engine.route", err)
-		}
-		policy = resolvedPolicy
-		if strings.TrimSpace(input.Profile.Provider) != "" || strings.TrimSpace(input.Profile.Model) != "" {
+	fallbackEntries := e.registry.FallbackList
+	if input.resolvedProfile != nil {
+		profile := input.resolvedProfile
+		policy = profile.policy
+		fallbackEntries = policy.FallbackList
+		if strings.TrimSpace(profile.profile.Provider) != "" || strings.TrimSpace(profile.profile.Model) != "" {
 			primary = &provider.FallbackEntry{
-				Provider: strings.TrimSpace(input.Profile.Provider),
-				Model:    strings.TrimSpace(input.Profile.Model),
+				Provider: strings.TrimSpace(profile.profile.Provider),
+				Model:    strings.TrimSpace(profile.profile.Model),
 			}
 		}
-	}
-	fallbackEntries := e.registry.FallbackList
-	if input.Profile != nil {
+	} else if input.Profile != nil {
+		resolved, err := resolveEffectiveProfile(e.registry, *input.Profile)
+		if err != nil {
+			return RoutePlan{}, review.WrapError(review.ClassInvalidRequest, "engine.route.profile", err)
+		}
+		policy = resolved.policy
 		fallbackEntries = policy.FallbackList
+		if strings.TrimSpace(resolved.profile.Provider) != "" || strings.TrimSpace(resolved.profile.Model) != "" {
+			primary = &provider.FallbackEntry{
+				Provider: strings.TrimSpace(resolved.profile.Provider),
+				Model:    strings.TrimSpace(resolved.profile.Model),
+			}
+		}
 	}
 	if len(fallbackEntries) == 0 && primary == nil {
 		err := &NoEligibleModelError{Excludes: append([]string(nil), input.Excludes...), Cause: errors.New("fallbackList is empty")}

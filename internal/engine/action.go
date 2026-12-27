@@ -68,9 +68,12 @@ type ActionInvocation struct {
 	Prepared  PreparedAction `json:"-"`
 
 	engine     *Engine
+	profile    *effectiveProfile
 	material   review.ReviewContext
 	opts       RunOptions
 	preparedAt time.Time
+	budgetEnd  time.Time
+	hasBudget  bool
 	closed     bool
 }
 
@@ -104,7 +107,15 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	if opts.TimeoutOverride < 0 || opts.StepBudget < 0 || opts.MaxAttempts < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.PrepareAction", errors.New("limits must not be negative"))
 	}
-	opts = applyProfileRunLimits(opts)
+	profile, err := e.effectiveProfile(opts.Profile, opts.ProfileName)
+	if err != nil {
+		return nil, err
+	}
+	applyProfileLimits(&opts, profile)
+	if profile != nil {
+		canonical := profile.profile.Clone()
+		opts.Profile = &canonical
+	}
 	if err := request.Validate(); err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.PrepareAction", err)
 	}
@@ -116,6 +127,19 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	}
 	if observer == nil {
 		observer = e.opts.Observer
+	}
+	parentCtx := ctx
+	var (
+		hasBudget bool
+		budgetEnd time.Time
+	)
+	if profile != nil && profile.profile.TotalBudgetSeconds > 0 {
+		totalBudget := time.Duration(profile.profile.TotalBudgetSeconds) * time.Second
+		budgetEnd = e.clock.Now().Add(totalBudget)
+		hasBudget = true
+		deadlineCtx, cancelDeadline := context.WithTimeout(ctx, totalBudget)
+		defer cancelDeadline()
+		ctx = deadlineCtx
 	}
 	review.NotifyObserver(observer, review.Progress{Stage: "collect", Message: "collecting review material"})
 	material, err := e.opts.Source.Collect(ctx, request)
@@ -132,7 +156,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
 	}
 	material = cloneReviewContext(material)
-	composed, err := e.composePrompt(request, material)
+	composed, err := e.composePromptFor(request, material, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -146,12 +170,18 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		RepoProvider:        opts.RepoProvider,
 		RepoModel:           opts.RepoModel,
 		Profile:             opts.Profile,
+		resolvedProfile:     profile,
 		Excludes:            append([]string(nil), opts.Excludes...),
 		Check:               opts.Check,
 		RequireAuth:         true,
 		AllowWrite:          opts.AutoFix && opts.FixAuthorized,
 		RequiredMedia:       requiredMediaTypes(material),
 		EstimatedInputBytes: estimateInputBytes(instructions, material),
+	}
+	if profile != nil {
+		canonical := profile.profile.Clone()
+		routeInput.Profile = &canonical
+		routeInput.resolvedProfile = profile
 	}
 	route, err := e.PlanRoute(ctx, routeInput)
 	if err != nil {
@@ -178,6 +208,13 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 			timeout = narrowed
 		}
 	}
+	attemptTimeout := time.Duration(timeout) * time.Second
+	if remaining, ok := remainingRunBudget(parentCtx, hasBudget, budgetEnd, e.clock.Now()); ok {
+		if remaining <= 0 {
+			return nil, review.WrapError(review.ClassTimeout, "engine.PrepareAction", context.DeadlineExceeded)
+		}
+		timeout, attemptTimeout = attemptBudget(timeout, remaining, true)
+	}
 	route.TimeoutSeconds = timeout
 	execRequest := review.ExecutionRequest{
 		RequestID:      request.ID,
@@ -189,15 +226,21 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	if err := execRequest.Validate(); err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.attempt", err)
 	}
-	prepareCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	prepareCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	prepared, prepareErr := e.opts.Action.PrepareAction(prepareCtx, execRequest)
 	prepareCtxErr := prepareCtx.Err()
 	cancel()
-	if prepareErr == nil && ctx.Err() != nil {
+	parentErr := ctx.Err()
+	logicalExpired := deadlineExpired(hasBudget, budgetEnd, e.clock.Now())
+	if prepareErr == nil && (parentErr != nil || logicalExpired) {
 		if prepared != nil {
 			_ = prepared.Close()
 		}
-		return nil, wrapContextError("engine.PrepareAction", ctx.Err())
+		if (parentErr != nil && errors.Is(parentErr, context.DeadlineExceeded)) ||
+			(parentErr == nil && logicalExpired) {
+			return nil, review.WrapError(review.ClassTimeout, "engine.PrepareAction", context.DeadlineExceeded)
+		}
+		return nil, wrapContextError("engine.PrepareAction", parentErr)
 	}
 	if prepareCtxErr == context.DeadlineExceeded && (prepareErr == nil || !isTimeoutError(prepareErr)) {
 		if prepared != nil {
@@ -228,9 +271,12 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		Route:      route,
 		Prepared:   prepared,
 		engine:     e,
+		profile:    profile,
 		material:   material,
 		opts:       opts,
 		preparedAt: e.clock.Now(),
+		budgetEnd:  budgetEnd,
+		hasBudget:  hasBudget,
 	}, nil
 }
 
@@ -264,19 +310,32 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 	prepared := inv.Prepared
 	inv.Prepared = nil
 	inv.closed = true
-	attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	attemptTimeout := time.Duration(timeout) * time.Second
+	if remaining, ok := remainingRunBudget(ctx, inv.hasBudget, inv.budgetEnd, e.clock.Now()); ok {
+		if remaining <= 0 {
+			_ = prepared.Close()
+			err := review.WrapError(review.ClassTimeout, "engine.ResumeAction", context.DeadlineExceeded)
+			final := failedReviewResult(nil, &inv.material)
+			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
+		}
+		timeout, attemptTimeout = attemptBudget(timeout, remaining, true)
+	}
+	attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	result, execErr := e.opts.Action.ResumeAction(attemptCtx, inv.Execution, prepared, completion)
 	parentErr := ctx.Err()
 	parentCanceled := parentErr != nil
-	timedOut := !parentCanceled && attemptCtx.Err() == context.DeadlineExceeded
+	logicalExpired := deadlineExpired(inv.hasBudget, inv.budgetEnd, e.clock.Now())
+	deadlineFailure := parentCanceled || logicalExpired
+	timedOut := !deadlineFailure && attemptCtx.Err() == context.DeadlineExceeded
 	cancel()
 	_ = prepared.Close()
 	durationMS := durationMilliseconds(e.clock.Now().Sub(inv.preparedAt))
 
-	if parentCanceled {
+	if deadlineFailure {
 		var err error
-		if errors.Is(parentErr, context.DeadlineExceeded) {
-			err = review.WrapError(review.ClassTimeout, "engine.ResumeAction", parentErr)
+		if (parentErr != nil && errors.Is(parentErr, context.DeadlineExceeded)) ||
+			(parentErr == nil && logicalExpired) {
+			err = review.WrapError(review.ClassTimeout, "engine.ResumeAction", context.DeadlineExceeded)
 		} else {
 			err = review.WrapError(review.ClassCanceled, "engine.ResumeAction", context.Canceled)
 		}

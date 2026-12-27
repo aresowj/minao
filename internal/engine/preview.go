@@ -17,6 +17,9 @@ type Preview struct {
 	Source            string              `json:"source"`
 	Backend           string              `json:"backend"`
 	TimeoutSeconds    int                 `json:"timeout_seconds"`
+	Profile           string              `json:"profile,omitempty"`
+	Candidates        []PreviewCandidate  `json:"candidates,omitempty"`
+	Limits            PreviewLimits       `json:"limits"`
 	AutoFix           bool                `json:"auto_fix"`
 	DryRun            bool                `json:"dry_run"`
 	PromptFile        string              `json:"prompt_file,omitempty"`
@@ -27,6 +30,23 @@ type Preview struct {
 	Input             InputPreview        `json:"input"`
 	Capabilities      review.Capabilities `json:"capabilities"`
 	Limitations       []string            `json:"limitations,omitempty"`
+}
+
+// PreviewCandidate identifies one effective provider/model candidate in route
+// order without exposing credentials, endpoints, or executable paths.
+type PreviewCandidate struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+// PreviewLimits reports the effective bounded run limits for a preview.
+type PreviewLimits struct {
+	MaxAttempts            int `json:"max_attempts"`
+	TimeoutSeconds         int `json:"timeout_seconds,omitempty"`
+	AttemptTimeoutSeconds  int `json:"attempt_timeout_seconds,omitempty"`
+	TotalBudgetSeconds     int `json:"total_budget_seconds,omitempty"`
+	StepBudgetSeconds      int `json:"step_budget_seconds,omitempty"`
+	TimeoutOverrideSeconds int `json:"timeout_override_seconds,omitempty"`
 }
 
 // InputPreview describes collected material without its content or image bytes.
@@ -52,8 +72,9 @@ type AttachmentPreview struct {
 	SHA256    string `json:"sha256,omitempty"`
 }
 
-func buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions) Preview {
+func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile) Preview {
 	digest := sha256.Sum256([]byte(composed))
+	timeout := previewTimeoutSeconds(route.TimeoutSeconds, profile)
 	preview := Preview{
 		Provider:          route.Selection.Provider,
 		Harness:           route.Selection.Harness,
@@ -61,7 +82,10 @@ func buildPreview(route RoutePlan, composed, instructions string, material revie
 		Effort:            route.Selection.Effort,
 		Source:            route.Selection.Source,
 		Backend:           route.BackendID,
-		TimeoutSeconds:    route.TimeoutSeconds,
+		TimeoutSeconds:    timeout,
+		Profile:           previewProfileName(profile),
+		Candidates:        e.previewCandidates(route, profile),
+		Limits:            previewLimits(opts, timeout, profile),
 		AutoFix:           opts.AutoFix,
 		DryRun:            true,
 		PromptFile:        route.Resolved.Harness.PromptFile,
@@ -92,6 +116,71 @@ func buildPreview(route RoutePlan, composed, instructions string, material revie
 		})
 	}
 	return preview
+}
+
+func previewProfileName(profile *effectiveProfile) string {
+	if profile == nil {
+		return ""
+	}
+	return safeLabel(profile.name)
+}
+
+func previewTimeoutSeconds(routeTimeout int, profile *effectiveProfile) int {
+	if profile != nil && profile.profile.TotalBudgetSeconds > 0 &&
+		routeTimeout > profile.profile.TotalBudgetSeconds {
+		return profile.profile.TotalBudgetSeconds
+	}
+	return routeTimeout
+}
+
+func previewLimits(opts RunOptions, timeoutSeconds int, profile *effectiveProfile) PreviewLimits {
+	limits := PreviewLimits{
+		MaxAttempts:            opts.MaxAttempts,
+		TimeoutSeconds:         timeoutSeconds,
+		StepBudgetSeconds:      durationSeconds(opts.StepBudget),
+		TimeoutOverrideSeconds: durationSeconds(opts.TimeoutOverride),
+	}
+	if profile != nil {
+		limits.AttemptTimeoutSeconds = profile.profile.AttemptTimeoutSeconds
+		limits.TotalBudgetSeconds = profile.profile.TotalBudgetSeconds
+		if limits.MaxAttempts == 0 {
+			limits.MaxAttempts = profile.profile.MaxAttempts
+		}
+	}
+	if limits.MaxAttempts == 0 {
+		limits.MaxAttempts = DefaultMaxAttempts
+	}
+	return limits
+}
+
+func (e *Engine) previewCandidates(route RoutePlan, profile *effectiveProfile) []PreviewCandidate {
+	out := make([]PreviewCandidate, 0, 4)
+	seen := make(map[string]bool)
+	add := func(providerName, model string) {
+		providerName = strings.TrimSpace(providerName)
+		model = strings.TrimSpace(model)
+		if providerName == "" && model == "" {
+			return
+		}
+		key := routeKey(providerName, model)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, PreviewCandidate{Provider: providerName, Model: model})
+	}
+	add(route.Selection.Provider, route.Selection.Model)
+	if profile != nil {
+		add(profile.profile.Provider, profile.profile.Model)
+		for _, entry := range profile.policy.FallbackList {
+			add(entry.Provider, entry.Model)
+		}
+	} else if e != nil && e.registry != nil {
+		for _, entry := range e.registry.FallbackList {
+			add(entry.Provider, entry.Model)
+		}
+	}
+	return out
 }
 
 func requiredMediaTypes(material review.ReviewContext) []string {
