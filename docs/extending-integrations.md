@@ -16,9 +16,11 @@ stay separately testable. Trusted operator configuration and explicit caller
 options select adapters; target content, commits, prompts, or webhook payloads
 never select executable code, credentials, or policy. Everything is compiled
 into the binary and wired explicitly in the composition root: backends use the
-instance-owned `backend.Catalog`, while current target preparers are
-constructed directly by the CLI/CI paths. There is no runtime plugin loader or
-externally importable Go API.
+instance-owned `backend.Catalog`. The CLI path currently constructs the GitHub
+target preparer directly (`internal/cli/review.go`); the CI bridge still
+prepares PR targets inline in `internal/integration/github/ci` and does not yet
+use `app.TargetPreparer` or `app.TargetCatalog`. There is no runtime plugin
+loader or externally importable Go API.
 
 ## Review targets: `app.TargetPreparer`
 
@@ -204,8 +206,9 @@ the recipes above without changing core contracts:
 
 Supported today: compiled-in Go adapters/integrations, an explicit
 instance-owned backend catalog, the `app.TargetCatalog` contract for
-multi-preparer dispatch, direct composition-root wiring for current target
-preparers, trusted JSON configuration, and named review profiles. Deferred:
+multi-preparer dispatch, direct composition-root wiring for the CLI GitHub
+target preparer (the CI bridge still prepares PR targets inline), trusted JSON
+configuration, and named review profiles. Deferred:
 runtime third-party plugin loading, dynamic code/config supplied by targets, an
 externally importable Go SDK/API, and a universal host event or Action
 interface. Keep implementation packages internal and keep contribution paths

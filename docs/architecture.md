@@ -50,10 +50,13 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   credential checks. Diagnostics and phase state are credential-free and
   redacted.
 - **Explicit composition.** Backends are selected through an instance-owned
-  catalog created and injected by the composition root; current target
-  preparers are constructed directly by the CLI/CI paths, with an explicit
-  instance-owned `TargetCatalog` contract available for multi-preparer
-  dispatch. There is no global `init` registration, workflow DSL, database,
+  catalog created and injected by the composition root; only the CLI path
+  currently constructs a `TargetPreparer` directly (the GitHub preparer in
+  `internal/cli/review.go`), while the CI bridge still prepares PR targets
+  inline in `internal/integration/github/ci` and does not yet use
+  `app.TargetPreparer` or `app.TargetCatalog`. An explicit instance-owned
+  `TargetCatalog` contract is available for multi-preparer dispatch. There is
+  no global `init` registration, workflow DSL, database,
   daemon, or background service. Multiple instances stay independent.
 
 ## Supported extension surface
