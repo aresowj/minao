@@ -131,7 +131,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			fmt.Errorf("%w: PR head is %s but event head is %s", ErrHeadMoved, pr.HeadSHA, resolved.SHA))
 	}
 
-	title, _ := privacy.RedactContent(pr.Title)
+	title, titleRedacted := privacy.RedactContent(pr.Title)
 	state := PhaseState{
 		Version:        StateVersion,
 		Phase:          PhasePrepared,
@@ -141,6 +141,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		Trigger:        trigger.Trigger,
 		EventName:      eventName,
 		Title:          title,
+		TitleRedacted:  titleRedacted,
 		Author:         pr.Author,
 		HeadSHA:        pr.HeadSHA,
 		BaseSHA:        pr.BaseSHA,

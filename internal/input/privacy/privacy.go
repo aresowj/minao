@@ -102,9 +102,22 @@ func IsSecretFile(name string) bool {
 }
 
 // ClassifyPath applies the built-in exclusion and secret path policy. The path
-// is treated as slash-separated relative data; absolute paths still have each
-// component classified conservatively.
+// is treated as slash-separated relative data; every component is classified
+// consistently so secret-looking directory names cannot smuggle files past
+// filtering.
 func ClassifyPath(rel string, isDir bool) PathDecision {
+	return classifyPath(rel, isDir, true)
+}
+
+// ClassifySensitivePath applies only the built-in secret and repository
+// metadata rules, ignoring generated/vendor directory names. It is used for
+// absolute explicit inputs where host ancestor directories such as "build" or
+// "target" are outside the reviewed root.
+func ClassifySensitivePath(rel string, isDir bool) PathDecision {
+	return classifyPath(rel, isDir, false)
+}
+
+func classifyPath(rel string, isDir, includeExcludedDirs bool) PathDecision {
 	normalized := normalizePath(rel)
 	if normalized == "" {
 		return PathDecision{}
@@ -118,14 +131,17 @@ func ClassifyPath(rel string, isDir bool) PathDecision {
 		if lower == ".git" {
 			return PathDecision{Excluded: true, Silent: true, Reason: "repository metadata"}
 		}
-		if excludedDirectoryNames[lower] {
+		if includeExcludedDirs && excludedDirectoryNames[lower] {
 			return PathDecision{Excluded: true, Reason: "excluded directory"}
 		}
 		if secretDirectoryNames[lower] {
 			return PathDecision{Excluded: true, Reason: "secret directory"}
 		}
-		if (i == len(parts)-1 || isDir) && IsSecretFile(part) {
-			return PathDecision{Excluded: true, Reason: "secret file"}
+		if IsSecretFile(part) {
+			if i == len(parts)-1 && !isDir {
+				return PathDecision{Excluded: true, Reason: "secret file"}
+			}
+			return PathDecision{Excluded: true, Reason: "secret directory"}
 		}
 	}
 	return PathDecision{}

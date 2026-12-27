@@ -15,17 +15,24 @@ files, folder walks, and stdin) share one privacy policy in
   `.env.example`, `.env.sample`, and `.env.template`), credential files such as
   `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `.htpasswd`, `auth.json`,
   SSH keys, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.jks`, `.keystore`,
-  `*.secret`; secret directories `.ssh`, `.aws`, `.gnupg`; and generated/vendor
-  directories (`build`, `dist`, `vendor`, `node_modules`, etc.). `.git` is
-  skipped silently.
+  `*.secret`; secret directories `.ssh`, `.aws`, `.gnupg`; and directory
+  components named `secret`, `secrets`, `credentials`, or `.env*` at any depth
+  (for both Git and explicit file inputs). Generated/vendor directories
+  (`build`, `dist`, `vendor`, `node_modules`, etc.) are skipped inside the
+  reviewed root/relative input path, but host ancestor directories above a
+  reviewed root are not treated as part of the project. `.git` is skipped
+  silently.
 - Renames are filtered using both old and new paths, so renaming a sensitive
   path to a safe name (or vice versa) is skipped as a whole.
 - Collected content is redacted line by line before transport. Sensitive
   assignments (`API_KEY=...`, JSON/YAML secret fields), bearer/basic
-  credentials, URL userinfo, known token shapes, and private-key blocks are
-  replaced with `[REDACTED]`/`[REDACTED PRIVATE KEY]`. Unified diffs are
-  filtered too, including deleted (`-`) lines, so removing a committed secret
-  cannot send the removed value to the provider.
+  credentials, URL userinfo, known token shapes, and private-key blocks
+  (including PGP and incomplete blocks) are replaced with
+  `[REDACTED]`/`[REDACTED PRIVATE KEY]`. Unified diffs are filtered too,
+  including deleted (`-`) lines, so removing a committed secret cannot send the
+  removed value to the provider. Git changed-file lists, stats, material
+  labels, and limitation messages are content-redacted as well, and paths whose
+  names match sensitive content are skipped with a secret-free limitation.
 - Skipped paths, redacted content, excluded paths, and ignored files are
   reported in `ReviewContext.Limitations` with secret-free messages. A source
   that collects nothing after filtering fails with `no review material

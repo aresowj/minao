@@ -657,3 +657,68 @@ func TestCollectPrivacyRejectsExplicitSymlinkToSecret(t *testing.T) {
 		t.Fatalf("symlink limitations unsafe: %q", joined)
 	}
 }
+
+func TestCollectPrivacyFiltersIntermediateSecretDirectoriesAndAbsolutePaths(t *testing.T) {
+	const secret = "synthetic-dir-secret-444"
+	root := t.TempDir()
+	t.Chdir(root)
+	for _, rel := range []string{"secrets/prod.txt", "credentials/config.yaml", "secret/data.txt", ".env/config"} {
+		writeMaterialFile(t, root, rel, []byte("API_KEY="+secret+"\n"))
+	}
+	writeMaterialFile(t, root, "safe.txt", []byte("safe\n"))
+	for _, input := range []string{"secrets/prod.txt", filepath.Join(root, "credentials", "config.yaml"), filepath.Join(root, "secret", "data.txt")} {
+		ctx, err := collectMaterial(t, Options{Inputs: []string{input, "safe.txt"}})
+		if err != nil {
+			t.Fatalf("Collect(%q): %v", input, err)
+		}
+		got := labelSet(ctx)
+		if len(got) != 1 || got["safe.txt"] != "safe\n" || strings.Contains(got["safe.txt"], secret) {
+			t.Fatalf("Collect(%q) collected unsafe material: %+v", input, got)
+		}
+		joined := strings.Join(ctx.Limitations, "\n")
+		if strings.Contains(joined, secret) || !strings.Contains(joined, "skipped secret directory") {
+			t.Fatalf("Collect(%q) limitations = %q", input, joined)
+		}
+	}
+	// Directory input under an intermediate secret name is skipped, while its
+	// contents are never collected.
+	ctx, err := collectMaterial(t, Options{Inputs: []string{"secrets", "safe.txt"}})
+	if err != nil {
+		t.Fatalf("Collect directory secrets: %v", err)
+	}
+	if got := labelSet(ctx); len(got) != 1 {
+		t.Fatalf("secret directory collected files: %+v", got)
+	}
+	if joined := strings.Join(ctx.Limitations, "\n"); strings.Contains(joined, secret) || !strings.Contains(joined, "skipped secret directory") {
+		t.Fatalf("secret directory limitations = %q", joined)
+	}
+}
+
+func TestCollectMaterialIgnoresHostAncestorExcludedDirectoryNames(t *testing.T) {
+	const secret = "synthetic-ancestor-secret-777"
+	base := t.TempDir()
+	root := filepath.Join(base, "build", "target", "app")
+	if err := os.MkdirAll(filepath.Join(root, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeMaterialFile(t, root, "notes.txt", []byte("safe notes\n"))
+	writeMaterialFile(t, root, "docs/api.txt", []byte("API_KEY="+secret+"\n"))
+	t.Chdir(root)
+
+	ctx, err := collectMaterial(t, Options{Inputs: []string{".", "notes.txt"}})
+	if err != nil {
+		t.Fatalf("Collect under build/target ancestors: %v", err)
+	}
+	got := labelSet(ctx)
+	if strings.Contains(got["notes.txt"], secret) || !strings.Contains(got["notes.txt"], "safe notes") || got["docs/api.txt"] == "" || strings.Contains(got["docs/api.txt"], secret) {
+		t.Fatalf("collected under ancestors = %+v", got)
+	}
+	absFile := filepath.Join(root, "notes.txt")
+	ctx, err = collectMaterial(t, Options{Inputs: []string{absFile}})
+	if err != nil {
+		t.Fatalf("Collect explicit absolute under build/target: %v", err)
+	}
+	if got := labelSet(ctx); got[filepath.ToSlash(absFile)] != "safe notes\n" {
+		t.Fatalf("explicit absolute under ancestors = %+v", got)
+	}
+}

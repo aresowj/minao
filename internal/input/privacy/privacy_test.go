@@ -18,6 +18,10 @@ func TestPathClassificationCoversSecretsAndGeneratedPaths(t *testing.T) {
 		{path: ".env.sample"},
 		{path: ".ssh/config", reason: "secret directory"},
 		{path: "nested/.aws/credentials", reason: "secret directory"},
+		{path: "secrets/prod.txt", reason: "secret directory"},
+		{path: "credentials/config.yaml", reason: "secret directory"},
+		{path: "secret/data.txt", reason: "secret directory"},
+		{path: "nested/.env/config", reason: "secret directory"},
 		{path: "server.pem", reason: "secret file"},
 		{path: "id_rsa", reason: "secret file"},
 		{path: "nested/auth.json", reason: "secret file"},
@@ -32,6 +36,15 @@ func TestPathClassificationCoversSecretsAndGeneratedPaths(t *testing.T) {
 		if decision.Silent != tc.silent || decision.Reason != tc.reason {
 			t.Errorf("ClassifyPath(%q) = %+v, want reason %q silent %v", tc.path, decision, tc.reason, tc.silent)
 		}
+	}
+	if decision := ClassifySensitivePath("/home/user/build/app/notes.txt", false); decision.Excluded {
+		t.Fatalf("host ancestor generated directory must not exclude explicit path: %+v", decision)
+	}
+	if decision := ClassifySensitivePath("/home/user/secrets/app/notes.txt", false); !decision.Excluded || decision.Reason != "secret directory" {
+		t.Fatalf("secret path component should be excluded: %+v", decision)
+	}
+	if decision := ClassifyPath("build/app/notes.txt", false); !decision.Excluded {
+		t.Fatalf("relative generated directory should be excluded: %+v", decision)
 	}
 }
 
@@ -94,6 +107,26 @@ func TestRedactContentRemovesAssignmentsTokensAndDeletedLines(t *testing.T) {
 	again, changedAgain := RedactContent(redacted)
 	if changedAgain || again != redacted {
 		t.Fatalf("RedactContent is not idempotent: changed=%v\nfirst:\n%s\nsecond:\n%s", changedAgain, redacted, again)
+	}
+}
+
+func TestRedactContentCoversPGPPrivateKeyBlocksAndIncompleteInput(t *testing.T) {
+	const secret = "synthetic-pgp-key-material-789"
+	complete := "before\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + secret + "\n-----END PGP PRIVATE KEY BLOCK-----\nafter\n"
+	redacted, changed := RedactContent(complete)
+	if !changed || strings.Contains(redacted, secret) {
+		t.Fatalf("complete PGP block leaked: %q (changed=%v)", redacted, changed)
+	}
+	if !strings.Contains(redacted, "[REDACTED PRIVATE KEY]") || !strings.Contains(redacted, "before") || !strings.Contains(redacted, "after") {
+		t.Fatalf("complete PGP redaction = %q", redacted)
+	}
+	incomplete := "prefix\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + secret + "\nmissing end"
+	redacted, changed = RedactContent(incomplete)
+	if !changed || strings.Contains(redacted, secret) {
+		t.Fatalf("incomplete PGP block leaked: %q (changed=%v)", redacted, changed)
+	}
+	if !strings.Contains(redacted, "[REDACTED PRIVATE KEY]") || !strings.Contains(redacted, "prefix") {
+		t.Fatalf("incomplete PGP redaction = %q", redacted)
 	}
 }
 

@@ -482,3 +482,71 @@ func TestDiffCommitsPrivacyFiltersCommitRange(t *testing.T) {
 		t.Fatalf("missing redaction limitation: %v", changes.Limitations)
 	}
 }
+
+func TestLocalSourcePrivacyFiltersSecretDirectoriesAndSecretPathNames(t *testing.T) {
+	ctx := context.Background()
+	const secret = "synthetic-path-secret-333"
+	const token = "ghp_abcdefghijklmnopqrstuvwxyz"
+	repo := newTestRepo(t)
+	repo.commit(map[string]string{"src/base.go": "package base\n"}, "base")
+	for _, entry := range []string{
+		"secrets/prod.txt",
+		"credentials/config.yaml",
+		"secret/data.txt",
+		"nested/.env/config",
+	} {
+		repo.writeFile(entry, "API_KEY="+secret+"\n")
+		repo.run("add", entry)
+	}
+	repo.writeFile("API_KEY="+secret+".txt", "safe content\n")
+	repo.run("add", "API_KEY="+secret+".txt")
+	repo.writeFile(token+".txt", "safe content\n")
+	repo.run("add", token+".txt")
+	repo.writeFile("src/keep.go", "package keep\n")
+	repo.run("add", "src/keep.go")
+
+	for _, mode := range []LocalMode{LocalStaged, LocalChanges} {
+		source, err := NewLocalSource(LocalOptions{RepoDir: repo.dir, Mode: mode})
+		if err != nil {
+			t.Fatalf("%s NewLocalSource: %v", mode, err)
+		}
+		changes, err := source.Changes(ctx)
+		if err != nil {
+			t.Fatalf("%s Changes: %v", mode, err)
+		}
+		if got, want := changes.Files, []string{"src/keep.go"}; !equalStrings(got, want) {
+			t.Fatalf("%s Files = %v, want %v", mode, got, want)
+		}
+		joinedLimitations := strings.Join(changes.Limitations, "\n")
+		for _, want := range []string{
+			`skipped secret directory Git path "secrets/prod.txt"`,
+			`skipped secret directory Git path "credentials/config.yaml"`,
+			`skipped secret directory Git path "secret/data.txt"`,
+			`skipped sensitive-content Git path "API_KEY=[REDACTED]"`,
+			`skipped sensitive-content Git path "[REDACTED].txt"`,
+		} {
+			if !strings.Contains(joinedLimitations, want) {
+				t.Fatalf("%s limitations missing %q:\n%s", mode, want, joinedLimitations)
+			}
+		}
+		for _, secretValue := range []string{secret, token} {
+			for _, text := range []string{strings.Join(changes.Files, "\n"), changes.Stat, changes.Diff, joinedLimitations} {
+				if strings.Contains(text, secretValue) {
+					t.Fatalf("%s leaked %q in Git material", mode, secretValue)
+				}
+			}
+		}
+		if !strings.Contains(changes.Diff, "+package keep") || !strings.Contains(changes.Stat, "src/keep.go") {
+			t.Fatalf("%s safe change missing: diff=%q stat=%q", mode, changes.Diff, changes.Stat)
+		}
+		collected, err := source.Collect(ctx, review.ReviewRequest{})
+		if err != nil {
+			t.Fatalf("%s Collect: %v", mode, err)
+		}
+		for _, block := range collected.Text {
+			if strings.Contains(block.Text, secret) || strings.Contains(block.Text, token) {
+				t.Fatalf("%s Collect block %q leaked secret path: %q", mode, block.Label, block.Text)
+			}
+		}
+	}
+}

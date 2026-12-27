@@ -461,7 +461,8 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 			limitations = append(limitations, fmt.Sprintf("additional skipped material omitted after %d entries", maxLimitations))
 			return
 		}
-		limitations = append(limitations, fmt.Sprintf(format, args...))
+		message, _ := privacy.RedactContent(fmt.Sprintf(format, args...))
+		limitations = append(limitations, message)
 	}
 	kept := make([]Change, 0, len(changes))
 	for _, change := range changes {
@@ -469,15 +470,29 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 		if decision := policy.DecidePath(change.Path, false); decision.Excluded {
 			skipped = true
 			if !decision.Silent {
-				addLimitation("skipped %s Git path %q", decision.Reason, change.Path)
+				redactedPath, _ := privacy.RedactContent(change.Path)
+				addLimitation("skipped %s Git path %q", decision.Reason, redactedPath)
 			}
 		}
 		if !skipped && change.OldPath != "" {
 			if decision := policy.DecidePath(change.OldPath, false); decision.Excluded {
 				skipped = true
 				if !decision.Silent {
-					addLimitation("skipped %s Git path %q", decision.Reason, change.OldPath)
+					redactedPath, _ := privacy.RedactContent(change.OldPath)
+					addLimitation("skipped %s Git path %q", decision.Reason, redactedPath)
 				}
+			}
+		}
+		if !skipped {
+			if redactedPath, changed := privacy.RedactContent(change.Path); changed {
+				skipped = true
+				addLimitation("skipped sensitive-content Git path %q", redactedPath)
+			}
+		}
+		if !skipped && change.OldPath != "" {
+			if redactedPath, changed := privacy.RedactContent(change.OldPath); changed {
+				skipped = true
+				addLimitation("skipped sensitive-content Git path %q", redactedPath)
 			}
 		}
 		if skipped {
@@ -492,8 +507,14 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 	cs.Changes = kept
 	cs.Files = make([]string, 0, len(kept))
 	for _, change := range kept {
-		cs.Files = append(cs.Files, change.Path)
+		redactedPath, changed := privacy.RedactContent(change.Path)
+		if changed {
+			addLimitation("redacted sensitive content in Git path")
+			redactedPath = "[REDACTED]"
+		}
+		cs.Files = append(cs.Files, redactedPath)
 	}
+	cs.Limitations = limitations
 	var targetPaths []string
 	if len(kept) != len(changes) {
 		seen := make(map[string]bool, len(kept)*2)
@@ -517,7 +538,12 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 	if err != nil {
 		return ChangeSet{}, err
 	}
-	cs.Stat = strings.TrimRight(string(statOut), "\r\n")
+	stat, statRedacted := privacy.RedactContent(strings.TrimRight(string(statOut), "\r\n"))
+	if statRedacted {
+		addLimitation("redacted sensitive content in Git stat")
+	}
+	cs.Stat = stat
+	cs.Limitations = limitations
 
 	patchArgs := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"}
 	if mode == diffIndex {

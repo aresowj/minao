@@ -162,7 +162,8 @@ func (s *collectState) addLimitation(format string, args ...any) {
 		s.limitationsTruncated = true
 		return
 	}
-	s.limitations = append(s.limitations, fmt.Sprintf(format, args...))
+	message, _ := privacy.RedactContent(fmt.Sprintf(format, args...))
+	s.limitations = append(s.limitations, message)
 }
 
 func (s *collectState) collectExplicitFile(ctx context.Context, path string, info os.FileInfo, op string) error {
@@ -173,15 +174,20 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if absErr != nil {
 		abs = path
 	}
-	checked := abs
-	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
-		checked = resolved
+	resolved := abs
+	if evaluated, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+		resolved = evaluated
 	}
-	if decision := checkExplicitPath(path, checked, false, s.policy); decision.Excluded {
+	if decision := s.checkExplicitFile(path, resolved); decision.Excluded {
 		if !decision.Silent {
 			label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
 			s.addLimitation("skipped %s %q", decision.Reason, label)
 		}
+		return nil
+	}
+	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
+	if redactedLabel, changed := privacy.RedactContent(label); changed {
+		s.addLimitation("skipped sensitive-content path %q", redactedLabel)
 		return nil
 	}
 	if s.fileCount >= s.limits.MaxFiles {
@@ -214,7 +220,6 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if err := validateTextBytes(data); err != nil {
 		return invalidError(op, "input %q %v", path, err)
 	}
-	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
 	text, changed := privacy.RedactContent(string(data))
 	if changed {
 		s.addLimitation("redacted sensitive content in %q", label)
@@ -263,6 +268,10 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 		label = "stdin"
 	}
 	label = sanitizeLabel(label)
+	if redactedLabel, labelChanged := privacy.RedactContent(label); labelChanged {
+		label = redactedLabel
+		s.addLimitation("redacted sensitive content in the stdin label")
+	}
 	text, changed := privacy.RedactContent(string(data))
 	if changed {
 		s.addLimitation("redacted sensitive content in %q", label)
