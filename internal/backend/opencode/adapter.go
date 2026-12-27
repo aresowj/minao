@@ -559,8 +559,9 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 	}, nil
 }
 
-var errorLinePattern = regexp.MustCompile(`(?i)^(?:(?:\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\s+)?(?:\[error\]|error\b|level=error\b))`)
-var diagnosticSignals = []struct {
+var logSeverityPattern = regexp.MustCompile(`(?i)^(?:\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\s+)?(?:\[|level=)?(error|info|debug|trace|warn(?:ing)?)\b`)
+
+var diagnosticSignals = [...]struct {
 	pattern *regexp.Regexp
 	label   string
 }{
@@ -577,10 +578,23 @@ var diagnosticSignals = []struct {
 // Only emit fixed labels, once per signal, never the matched text.
 func reviewErrorLines(stderr []byte, failed bool) []string {
 	var lines []string
-	for _, signal := range diagnosticSignals {
-		for raw := range bytes.Lines(stderr) {
-			if (failed || errorLinePattern.Match(raw)) && signal.pattern.Match(raw) {
-				lines = append(lines, "ERROR "+signal.label)
+	var seen [len(diagnosticSignals)]bool
+	for raw := range bytes.Lines(stderr) {
+		level := logSeverityPattern.FindSubmatch(bytes.TrimSpace(raw))
+		if level == nil {
+			if !failed {
+				continue
+			}
+		} else if !bytes.EqualFold(level[1], []byte("error")) {
+			continue
+		}
+		// First match wins, including when that label was already reported.
+		for i, signal := range diagnosticSignals {
+			if signal.pattern.Match(raw) {
+				if !seen[i] {
+					lines = append(lines, "ERROR "+signal.label)
+					seen[i] = true
+				}
 				break
 			}
 		}
