@@ -1,13 +1,44 @@
 package policy
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
 
+func TestChangeMetadataAliasAndLegacyJSON(t *testing.T) {
+	// PullRequestMetadata remains a source-compatible alias during migration.
+	legacy := PullRequestMetadata{
+		HeadRefName:       "feat/same-repo",
+		BaseRefName:       "main",
+		HeadRefOID:        "0123456789abcdef0123456789abcdef01234567",
+		IsCrossRepository: true,
+	}
+	var neutral ChangeMetadata = legacy
+	if neutral != legacy {
+		t.Fatalf("alias mismatch: %+v != %+v", neutral, legacy)
+	}
+	data, err := json.Marshal(neutral)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{`"headRefName"`, `"baseRefName"`, `"headRefOid"`, `"isCrossRepository"`} {
+		if !strings.Contains(string(data), key) {
+			t.Fatalf("legacy JSON field %s missing from %s", key, data)
+		}
+	}
+	var decoded ChangeMetadata
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded != neutral {
+		t.Fatalf("roundtrip = %+v, want %+v", decoded, neutral)
+	}
+}
+
 func TestEvaluateFixRequestDenialReasons(t *testing.T) {
 	oid := "0123456789abcdef0123456789abcdef01234567"
-	base := PullRequestMetadata{
+	base := ChangeMetadata{
 		HeadRefName:       "feat/same-repo",
 		BaseRefName:       "main",
 		HeadRefOID:        oid,

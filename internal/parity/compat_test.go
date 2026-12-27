@@ -11,11 +11,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/aresowj/minao/internal/cli"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
@@ -753,46 +753,24 @@ func TestScopeCompatibilityFixtures(t *testing.T) {
 	}
 }
 
-func writeSyntheticGHStub(t *testing.T, fx FakeGHResponse) (path, argsLog string) {
+func fixtureChangeMetadata(t *testing.T, fx FakeGHResponse) policy.ChangeMetadata {
 	t.Helper()
-	if goruntime.GOOS == "windows" {
-		t.Skip("synthetic gh shell stub requires a POSIX shell")
-	}
-	dir := t.TempDir()
-	argsLog = filepath.Join(dir, "args.log")
-	stdoutPath := filepath.Join(dir, "stdout.txt")
-	stderrPath := filepath.Join(dir, "stderr.txt")
-	stdout := fx.Stdout
-	if stdout == "" && fx.Body != nil {
+	raw := fx.Stdout
+	if raw == "" && fx.Body != nil {
 		data, err := json.Marshal(fx.Body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		stdout = string(data) + "\n"
+		raw = string(data)
 	}
-	if err := os.WriteFile(stdoutPath, []byte(stdout), 0o600); err != nil {
-		t.Fatal(err)
+	var meta policy.ChangeMetadata
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		t.Fatalf("decode synthetic metadata fixture %s: %v", fx.ID, err)
 	}
-	if err := os.WriteFile(stderrPath, []byte(fx.Stderr), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
-	script := "#!/bin/sh\n" +
-		"printf '%s\\n' \"$@\" > " + quote(argsLog) + "\n" +
-		"cat " + quote(stdoutPath) + "\n" +
-		"cat " + quote(stderrPath) + " >&2\n" +
-		fmt.Sprintf("exit %d\n", fx.ExitCode)
-	path = filepath.Join(dir, "gh")
-	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return path, argsLog
+	return meta
 }
 
 func TestSyntheticGHProcessFixtures(t *testing.T) {
-	if goruntime.GOOS == "windows" {
-		t.Skip("synthetic gh shell stub requires a POSIX shell")
-	}
 	b, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -801,48 +779,29 @@ func TestSyntheticGHProcessFixtures(t *testing.T) {
 	for _, fx := range b.Events.FakeGHResponses {
 		fixtures[fx.ID] = fx
 	}
-	var expectedCall ExpectedCall
-	for _, call := range b.Events.ExpectedCalls {
-		if call.ID == "call-gh-pr-view" {
-			expectedCall = call
-			break
-		}
-	}
-	if expectedCall.ID == "" {
-		t.Fatal("call-gh-pr-view fixture not found")
+	ctx := context.Background()
+	injected := func(meta policy.ChangeMetadata) func(context.Context) (policy.ChangeMetadata, error) {
+		return func(context.Context) (policy.ChangeMetadata, error) { return meta, nil }
 	}
 
-	ctx := context.Background()
-	fx := fixtures["gh-pr-view-same-repo"]
-	stub, logPath := writeSyntheticGHStub(t, fx)
+	// Shared workspace validation consumes injected verified metadata and never
+	// launches gh or any other forge process itself.
+	sameMeta := fixtureChangeMetadata(t, fixtures["gh-pr-view-same-repo"])
 	grant, err := workspace.ResolveAutofix(ctx, workspace.AutofixOptions{
-		RepoDir: t.TempDir(), PRNumber: "42", Repo: b.Events.SyntheticRepository,
-		GhPath: stub, Timeout: 10 * time.Second,
+		RepoDir: t.TempDir(), ChangeID: "group/project!42",
+		FetchMetadata: injected(sameMeta), Timeout: 10 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("ResolveAutofix same-repo: %v", err)
 	}
-	if grant.AllowFix {
+	if grant.AllowFix || grant.Reason != policy.DowngradeRefFetchFailed {
 		t.Fatalf("synthetic PR metadata points at missing commit; grant must downgrade: %+v", grant)
 	}
-	rawArgs, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gotArgs := strings.Split(strings.TrimSuffix(string(rawArgs), "\n"), "\n")
-	if len(gotArgs) != len(expectedCall.Argv) {
-		t.Fatalf("synthetic gh argv = %v, want %v", gotArgs, expectedCall.Argv)
-	}
-	for i := range gotArgs {
-		if gotArgs[i] != expectedCall.Argv[i] {
-			t.Fatalf("synthetic gh argv[%d] = %q, want %q", i, gotArgs[i], expectedCall.Argv[i])
-		}
-	}
 
-	forkStub, _ := writeSyntheticGHStub(t, fixtures["gh-pr-view-fork"])
+	forkMeta := fixtureChangeMetadata(t, fixtures["gh-pr-view-fork"])
 	forkGrant, err := workspace.ResolveAutofix(ctx, workspace.AutofixOptions{
-		RepoDir: t.TempDir(), PRNumber: "42", Repo: b.Events.SyntheticRepository,
-		GhPath: forkStub, Timeout: 10 * time.Second,
+		RepoDir: t.TempDir(), ChangeID: "group/project!42",
+		FetchMetadata: injected(forkMeta), Timeout: 10 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("ResolveAutofix fork must not abort: %v", err)
@@ -851,15 +810,56 @@ func TestSyntheticGHProcessFixtures(t *testing.T) {
 		t.Fatalf("fork grant = %+v", forkGrant)
 	}
 
-	failStub, _ := writeSyntheticGHStub(t, fixtures["gh-api-failure"])
+	failureFixture := fixtures["gh-api-failure"]
+	if failureFixture.ExitCode == 0 {
+		t.Fatalf("gh-api-failure fixture must model a failed lookup: %+v", failureFixture)
+	}
 	failGrant, err := workspace.ResolveAutofix(ctx, workspace.AutofixOptions{
-		RepoDir: t.TempDir(), PRNumber: "42", Repo: b.Events.SyntheticRepository,
-		GhPath: failStub, Timeout: 10 * time.Second,
+		RepoDir: t.TempDir(), ChangeID: "group/project!42",
+		FetchMetadata: func(context.Context) (policy.ChangeMetadata, error) {
+			return policy.ChangeMetadata{}, fmt.Errorf("synthetic gh failure: %s", strings.TrimSpace(failureFixture.Stderr))
+		},
+		Timeout: 10 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("ResolveAutofix gh failure must downgrade, not abort: %v", err)
+		t.Fatalf("ResolveAutofix metadata failure must downgrade, not abort: %v", err)
 	}
 	if failGrant.AllowFix || failGrant.Reason != policy.DowngradeMetadataUnavailable || failGrant.DenyReason != policy.ReasonMetadataUnavailable {
-		t.Fatalf("gh failure grant = %+v", failGrant)
+		t.Fatalf("metadata failure grant = %+v", failGrant)
+	}
+}
+
+func TestNoRepositoryReviewNeverEntersFixSetup(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "input.txt")
+	if err := os.WriteFile(input, []byte("review material\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"material", []string{"review", "--fix", input}},
+		{"local changes", []string{"review", "--fix", "--changes"}},
+		{"staged changes", []string{"review", "--fix", "--staged"}},
+		{"base range", []string{"review", "--fix", "--base", "HEAD~1"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := cli.Execute(context.Background(), tc.args, cli.Options{
+				Stdin:   strings.NewReader(""),
+				Stdout:  &stdout,
+				Stderr:  &stderr,
+				WorkDir: dir,
+				Environ: []string{"PATH=" + t.TempDir()},
+			}, nil)
+			if code != cli.ExitInvalid {
+				t.Fatalf("exit code = %d, want %d; stderr=%q", code, cli.ExitInvalid, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "--fix requires --pr") {
+				t.Fatalf("stderr = %q, want --fix requires --pr", stderr.String())
+			}
+		})
 	}
 }
