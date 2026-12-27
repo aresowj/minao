@@ -249,7 +249,7 @@ Copy `examples/github/on-demand-pr-review.yml` to the consumer's
 `.github/workflows/` directory. That workflow remains the advanced on-demand
 reference with trigger gating, debounce, publication, guarded fixes, failover,
 and Claude Action compatibility. It uses isolated, single-job Linux runners
-with Bash, Git, `curl`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js,
+with Bash, Git, `curl`, `jq`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js,
 npm, and the Claude composite action bundled in the verified archive.
 
 Configure these values in the consumer repository's Actions settings before
@@ -258,6 +258,7 @@ enabling the workflow:
 | Setting | Value |
 | --- | --- |
 | Secret `MINAO_RELEASE_TOKEN` | Optional; read-only access only when `aresowj/minao` is private. Public assets download anonymously over HTTPS; the workflow targets `aresowj/minao`. |
+| Variable `PR_REVIEW_BASE_BRANCH` | Optional target branch for reviews. Defaults to the repository default branch. |
 | Variable `MINAO_VERSION` | Published version without the tag's leading `v`, e.g. `0.1.0` |
 | Variable `MINAO_SHA256_AMD64` | Independently verified 64-digit hex digest of the Linux amd64 archive for X64 runners |
 | Variable `MINAO_SHA256_ARM64` | Corresponding Linux arm64 digest for ARM64 runners |
@@ -276,7 +277,9 @@ non-`/review` issue comments, before requesting the token. A trusted `/review`
 comment on a fork PR still downloads the bundle, then Minao's prepare phase
 skips the fork secret-free. Closed pull requests run a lightweight cancellation
 job in the PR concurrency group without installing the bundle or requesting the
-token. Operators can still dispatch a review manually. The review job reads
+token. Automatic reviews, manual dispatch, and `/review` skip PRs targeting
+other branches. Retargeting a non-draft PR to the configured branch triggers a
+review. Retargeting away requests cancellation of any in-flight review. The review job reads
 consumer policy from the default branch and uses the Claude action from the
 verified archive. Update the version and pins together when upgrading or
 rolling back. Source builds report `dev`.

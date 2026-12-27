@@ -137,6 +137,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      cancel_review: ${{ steps.decide.outputs.cancel_review }}
       should_run: ${{ steps.decide.outputs.should_run }}
       concurrency_group: ${{ steps.decide.outputs.concurrency_group }}
     steps:
@@ -168,6 +169,7 @@ jobs:
           set -euo pipefail
           if [[ "$EVENT_NAME" == "pull_request" && "$PR_ACTION" == "closed" ]]; then
             {
+              echo "cancel_review=true"
               echo "should_run=false"
               echo "concurrency_group=pr-review-${PR_NUMBER}"
             } >> "$GITHUB_OUTPUT"
@@ -179,6 +181,10 @@ jobs:
           [[ -n "$base" && -n "$REVIEW_BASE" ]] || exit 1
           if [[ "$base" != "$REVIEW_BASE" ]]; then
             echo "should_run=false" >> "$GITHUB_OUTPUT"
+            if [[ "$EVENT_NAME" == "pull_request" && "$PR_ACTION" == "edited" ]]; then
+              echo "cancel_review=true" >> "$GITHUB_OUTPUT"
+              echo "concurrency_group=pr-review-${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
           "$MINAO_BIN" ci gate --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
@@ -194,9 +200,9 @@ jobs:
           fi
 
   close:
-    name: Cancel in-flight review for closed PR
+    name: Cancel in-flight review for closed or retargeted PR
     needs: [gate]
-    if: github.event_name == 'pull_request' && github.event.action == 'closed' && needs.gate.outputs.concurrency_group != ''
+    if: needs.gate.outputs.cancel_review == 'true' && needs.gate.outputs.concurrency_group != ''
     runs-on: [self-hosted, linux]
     timeout-minutes: 5
     permissions:
@@ -208,13 +214,13 @@ jobs:
       group: ${{ needs.gate.outputs.concurrency_group }}
       cancel-in-progress: true
     steps:
-      - name: Record closed PR cancellation
+      - name: Record PR cancellation
         shell: bash
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          echo "- Closed PR #${PR_NUMBER}: requested cancellation of any in-flight review." >> "$GITHUB_STEP_SUMMARY"
+          echo "- PR #${PR_NUMBER}: requested cancellation of any in-flight review." >> "$GITHUB_STEP_SUMMARY"
 
   review:
     name: Run On-Demand AI PR Review
@@ -265,9 +271,17 @@ jobs:
         shell: bash
         env:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          REVIEW_BASE: ${{ vars.PR_REVIEW_BASE_BRANCH || github.event.repository.default_branch }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # The base may have changed while this job waited for a runner.
+          base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.base.ref')
+          if [[ -z "$base" || "$base" != "$REVIEW_BASE" ]]; then
+            echo "PR no longer targets the review branch" >&2
+            exit 1
+          fi
           "$MINAO_BIN" ci gate --resolve-head --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
 
       - name: Checkout repository
