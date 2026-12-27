@@ -163,6 +163,14 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 		prompt += fmt.Sprintf(" INCREMENTAL REVIEW: this PR was reviewed up to commit %s; the head is now %s. Report new findings only for changes made after %s. Then check each finding of the previous AI review (read it with `gh pr view %s --json reviews`) and state whether it is addressed.", in.LastReviewedSHA, in.ReviewHead, in.LastReviewedSHA, in.PRNumber)
 		if in.ReviewBase != "" && in.ReviewBase != in.LastReviewedSHA {
 			prompt += fmt.Sprintf(" The base branch was merged into this PR since %s, so `git log %s..%s` also lists the base branch's own commits. Those belong to other PRs: do not review or report findings on them. The PR's own changes since the last review are exactly `git diff %s..%s` (%s is a local commit: %s with that merge applied); conflict resolutions in the merge commit are in scope.", in.LastReviewedSHA, in.LastReviewedSHA, in.ReviewHead, in.ReviewBase, in.ReviewHead, in.ReviewBase, in.LastReviewedSHA)
+		} else {
+			diffBase := in.ReviewBase
+			if diffBase == "" {
+				diffBase = in.LastReviewedSHA
+			}
+			if diffBase != "" && in.ReviewHead != "" && diffBase != in.ReviewHead {
+				prompt += fmt.Sprintf(" The PR's own changes since the last review are exactly `git diff %s..%s`.", diffBase, in.ReviewHead)
+			}
 		}
 	}
 	policy := strings.TrimSpace(in.ProjectInstructions)
@@ -277,9 +285,12 @@ func claudeActionReviewRules(in PrepareInput) ([]string, []string) {
 		if in.LastReviewedSHA != "" && in.ReviewHead != "" && in.LastReviewedSHA != in.ReviewHead {
 			allowed = append(allowed, "Bash(git log "+in.LastReviewedSHA+".."+in.ReviewHead+")")
 		}
-		if in.ReviewBase != "" && in.ReviewHead != "" && in.ReviewBase != in.ReviewHead &&
-			(in.LastReviewedSHA == "" || in.ReviewBase != in.LastReviewedSHA) {
-			allowed = append(allowed, "Bash(git diff "+in.ReviewBase+".."+in.ReviewHead+")")
+		diffBase := in.ReviewBase
+		if diffBase == "" {
+			diffBase = in.LastReviewedSHA
+		}
+		if diffBase != "" && in.ReviewHead != "" && diffBase != in.ReviewHead {
+			allowed = append(allowed, "Bash(git diff "+diffBase+".."+in.ReviewHead+")")
 		}
 		for _, command := range in.AllowedShellCommands {
 			allowed = append(allowed, claudeShellRule(command))
