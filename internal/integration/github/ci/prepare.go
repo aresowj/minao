@@ -393,7 +393,9 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		state.Profile = selectedName
 		if active != nil {
 			canonical := active.Clone()
-			canonical.Effort = strings.TrimSpace(effort)
+			if override := strings.TrimSpace(trigger.EffortOverride); override != "" {
+				canonical.Effort = override
+			}
 			profile = &canonical
 			state.ProfileSnapshot = snapshotProfile(selectedName, canonical)
 		}

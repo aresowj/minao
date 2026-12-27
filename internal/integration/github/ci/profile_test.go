@@ -337,3 +337,83 @@ func TestStateProfileSnapshotContractAndUnprofiledCompatibility(t *testing.T) {
 		t.Fatalf("resolved snapshot profile = %+v", resolved)
 	}
 }
+
+func TestCIProfileSnapshotDoesNotPinProviderDefaultEffortOnFallback(t *testing.T) {
+	h := newCIHarness(t, false, "ALPHA_KEY", "BETA_KEY")
+	configPath := filepath.Join(h.policyRoot, ".minao", "config.json")
+	writeCIFile(t, configPath, `{
+	  "version": 2,
+	  "profile": "security",
+	  "providers": {
+	    "alpha": {
+	      "displayName": "Alpha",
+	      "harness": "http",
+	      "model": "alpha/primary-model",
+	      "effort": "high",
+	      "baseURL": "http://127.0.0.1:9/v1",
+	      "authEnvVars": ["ALPHA_KEY"],
+	      "candidateEnvVars": ["ALPHA_KEY"]
+	    },
+	    "beta": {
+	      "displayName": "Beta",
+	      "harness": "http",
+	      "model": "beta/fallback-model",
+	      "effort": "low",
+	      "baseURL": "http://127.0.0.1:9/v1",
+	      "authEnvVars": ["BETA_KEY"],
+	      "candidateEnvVars": ["BETA_KEY"]
+	    }
+	  },
+	  "profiles": {
+	    "security": {
+	      "provider": "alpha",
+	      "model": "alpha/primary-model",
+	      "fallbackList": [
+	        { "provider": "beta", "model": "beta/fallback-model" }
+	      ],
+	      "maxAttempts": 2
+	    }
+	  }
+	}`)
+	eventPath := h.dispatchEvent(nil)
+	prepared, err := h.prepare("workflow_dispatch", eventPath)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if prepared.Provider != "alpha" || prepared.Effort != "high" {
+		t.Fatalf("prepared profile = %+v", prepared)
+	}
+	state, err := LoadState(StateFilePath(h.stateDir))
+	if err != nil {
+		t.Fatalf("LoadState: %v", err)
+	}
+	if state.ProfileSnapshot == nil || state.ProfileSnapshot.Effort != "" {
+		t.Fatalf("profile snapshot pinned provider-default effort: %+v", state.ProfileSnapshot)
+	}
+	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		if request.Model.Provider == "alpha" {
+			return review.ExecutionResult{}, review.WrapError(review.ClassUnavailable, "test.execute", errors.New("quota exhausted"))
+		}
+		return review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Verdict:  review.VerdictComment,
+			Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+		}, nil
+	}
+	result, err := h.runner.Execute(context.Background(), h.runRequest())
+	if err != nil || result.Status != string(review.StatusCompleted) {
+		t.Fatalf("Execute: result=%+v err=%v", result, err)
+	}
+	h.backend.mu.Lock()
+	models := append([]review.Model(nil), h.backend.models...)
+	h.backend.mu.Unlock()
+	if len(models) != 2 {
+		t.Fatalf("backend models = %+v, want primary and fallback", models)
+	}
+	if models[0].Provider != "alpha" || models[0].Effort != "high" {
+		t.Fatalf("primary attempt model = %+v, want alpha default high", models[0])
+	}
+	if models[1].Provider != "beta" || models[1].Effort != "low" {
+		t.Fatalf("fallback attempt model = %+v, want beta default low", models[1])
+	}
+}

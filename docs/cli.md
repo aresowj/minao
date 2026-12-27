@@ -42,6 +42,8 @@ Review flags:
 - `--attach <path>` (repeatable): attach validated PNG, JPEG, or WebP images.
 - `--instructions <text>`: trusted subject-specific review intent.
 - `--focus <text>`: trusted review emphasis layered separately from material.
+- `--profile <name>`: select a trusted named review profile from configuration.
+  Explicit `--provider`, `--model`, and `--effort` settings retain precedence.
 - `--provider <name>`: explicit provider (no fallback on failure).
 - `--backend <id>`: require a specific backend adapter (`claude`, `opencode`,
   `codex`, or `http`).
