@@ -1077,18 +1077,21 @@ func (a *Adapter) Finalize(ctx context.Context, input FinalizeInput) (review.Exe
 	}
 
 	markdown := redactor.Redact(record.Result)
-	verdict, verdictOK := ParseVerdict(markdown)
 	limitations := make([]string, 0, len(input.Request.Context.Limitations)+2)
 	for _, limitation := range input.Request.Context.Limitations {
 		limitations = append(limitations, redactor.Redact(limitation))
 	}
+	if strings.TrimSpace(markdown) == "" {
+		return review.ExecutionResult{
+			Status:      review.StatusFailed,
+			Reason:      "claude returned no review output",
+			Limitations: limitations,
+		}, review.WrapError(review.ClassIncomplete, op, errors.New("claude returned no review output"))
+	}
+	verdict, verdictOK := ParseVerdict(markdown)
 	if !verdictOK {
 		verdict = review.VerdictComment
 		limitations = append(limitations, "review verdict missing or ambiguous; treated as comment")
-	}
-	if strings.TrimSpace(markdown) == "" {
-		verdict = review.VerdictComment
-		limitations = append(limitations, "review output was empty")
 	}
 	if verdict == review.VerdictPass && len(limitations) > 0 {
 		verdict = review.VerdictComment
