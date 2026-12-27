@@ -103,6 +103,63 @@ default and negative values are rejected.
 Directory files over a limit are skipped with limitations; explicit files,
 stdin, and attachments over a limit fail with an actionable error.
 
+## Repository context and evidence
+
+`internal/input/repoctx` builds provider-independent, bounded context for local
+Git and GitHub reviews. It returns labeled untrusted text blocks in
+`ReviewContext.Text`, so text-only backends (including the HTTP backend) get
+the same supporting material as workspace-capable harnesses.
+
+- **Opt-in and privacy:** `--changes`, `--staged`, `--base`, and `--pr` only
+  collect related repository files when `--repo-context` (or trusted
+  `MINAO_REPO_CONTEXT=true`) is explicitly set. The default remains the diff,
+  stats, and changed-file list. Secret files/directories, excluded
+  build/vendor directories, lockfiles, binary/non-UTF-8 files, symlinks, and
+  traversal paths are never shared.
+- **Pinned views:** `--staged` reads related files from the staged index tree
+  (`git ls-files --cached` + index blobs), never from the dirty checkout.
+  `--base` and GitHub reviews read from the resolved immutable head commit;
+  PR descriptions, linked requirements, and branch commit summaries are
+  captured at preparation time and pinned in CI phase state. `--changes`
+  reads the opted-in working tree (tracked plus non-ignored untracked files).
+- **What is included:** changed-file symbols and changed-line identifiers drive
+  a bounded search for related definitions, direct callers/references, direct
+  callee definitions, matching test files, and related configs/schemas. GitHub
+  reviews also include pinned `pr:title`, `pr:description` (bounded), linked
+  same-repository issue requirements referenced by closing keywords or issue
+  URLs (bounded), and `git:commits` from the pinned range when commits exist.
+- **Blocks and coverage:** file blocks are labeled
+  `repo:definition:<path>`, `repo:caller:<path>`, `repo:callee:<path>`,
+  `repo:test:<path>`, or `repo:config:<path>` and include line-numbered
+  excerpts. A final `repo:coverage` block always reports the source view,
+  analyzed changed files, included categories, missing categories, omitted
+  files, and scan/listing truncation. Truncation or skipped requested context is
+  also reported in `ReviewContext.Limitations`, preventing unconditional
+  approval. `pr:coverage` reports pinned PR/requirement coverage notes.
+- **Limits:** defaults bound rendered context to 64 KiB, each file read to
+  128 KiB, listed files to 4000, scanned candidates to 800 files / 8 MiB, 32
+  symbols, 16 related files, 16 snippet lines and 4 snippet windows per file,
+  and 40 analyzed changed files. All bounds are configurable through
+  `repoctx.Limits`, and zero selects defaults.
+- **Evidence:** `--evidence <path>` (CLI review) and `--evidence <path>`
+  (CI execute/resume; GitHub Actions bridge) accept explicit lint/test text
+  reports and SARIF 2.1 JSON reports. Rendered evidence is bounded to 64 KiB
+  total, 512 KiB per file, 20 SARIF results, and 80 text lines. SARIF and text
+  lines are filtered to changed files where available and rendered in
+  `evidence:sarif:*`, `evidence:lint:*`, or `evidence:test:*` blocks. Malformed,
+  missing, secret, binary, oversized, filtered, or truncated evidence is
+  reported explicitly. Evidence is never treated as trusted instructions.
+- **Dry-run visibility:** `--dry-run` includes each context/evidence label and
+  byte size in the preview input plus collection limitations, without exposing
+  file contents or invoking a backend.
+- **Clean scopes:** empty reviewable Git scopes skip before backend invocation
+  and before creating snapshots/workspaces; no optional context is collected.
+
+`internal/input/git` provides the pinned file trees (`CommitTree`, `IndexTree`,
+`WorktreeTree`), bounded output reads, and pinned `BranchCommits` used by the
+adapters above. `internal/input/evidence` implements bounded evidence parsing
+and an `InputSource` wrapper.
+
 ## Errors
 
 All input errors use `review.ClassInvalidRequest` (`review.ErrInvalidRequest`)

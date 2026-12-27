@@ -102,6 +102,12 @@ type ReviewOptions struct {
 	Fix             bool
 	DryRun          bool
 	Repo            string
+	// RepoContext explicitly opts in to bounded related repository context.
+	RepoContext    bool
+	RepoContextSet bool
+	// Evidence lists explicit lint/test/SARIF report paths to include as
+	// bounded untrusted context.
+	Evidence []string
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -147,6 +153,14 @@ func (o *ReviewOptions) Validate() error {
 		if strings.TrimSpace(attachment) == "" || strings.ContainsRune(attachment, '\x00') {
 			return fmt.Errorf("--attach[%d] is empty or contains NUL", i)
 		}
+	}
+	for i, evidencePath := range o.Evidence {
+		if strings.TrimSpace(evidencePath) == "" || strings.ContainsRune(evidencePath, '\x00') {
+			return fmt.Errorf("--evidence[%d] is empty or contains NUL", i)
+		}
+	}
+	if o.RepoContext && !(o.Changes || o.Staged || o.BaseSet || o.PRSet) {
+		return errors.New("--repo-context requires --changes, --staged, --base, or --pr")
 	}
 	if o.InstructionsSet && strings.TrimSpace(o.Instructions) == "" {
 		return errors.New("--instructions requires non-empty text")
@@ -396,6 +410,19 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Repo = value
+		case "repo-context":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.RepoContext = v
+			opts.RepoContextSet = true
+		case "evidence":
+			value, err := flagValue(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Evidence = append(opts.Evidence, value)
 		default:
 			return ReviewOptions{}, fmt.Errorf("unknown flag --%s", name)
 		}

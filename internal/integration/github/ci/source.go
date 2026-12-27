@@ -70,7 +70,7 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 	if string(scope.Mode) != state.Scope.Mode || scope.BaseSHA != state.Scope.BaseSHA || scope.HeadSHA != state.Scope.HeadSHA || scope.Skip != state.Scope.Skip {
 		return nil, nil, review.WrapError(review.ClassUnavailable, "ci.scope", errors.New("review scope no longer matches prepared phase state"))
 	}
-	source := &ciScopeSource{scope: scope, title: state.Title, workspace: snapshot.Dir()}
+	source := &ciScopeSource{scope: scope, workspace: snapshot.Dir()}
 	if scope.Mode == gitinput.ScopeIncremental {
 		body, truncated, fetchErr := intake.PriorAIReviewBody(ctx, client, state.Repository, state.PRNumber, scope.LastReviewedSHA)
 		switch {
@@ -94,7 +94,6 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 type ciScopeSource struct {
 	previousReview           string
 	previousReviewLimitation string
-	title                    string
 	scope                    gitinput.ScopeResult
 	workspace                string
 }
@@ -130,10 +129,6 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 		if s.previousReviewLimitation != "" {
 			collected.Limitations = append(collected.Limitations, s.previousReviewLimitation)
 		}
-	}
-	// Keep the title in context for backends that receive only text blocks.
-	if strings.TrimSpace(s.title) != "" {
-		collected.Text = append(collected.Text, review.LabeledText{Label: "pr:title", Text: s.title})
 	}
 	if err := collected.Validate(); err != nil {
 		return review.ReviewContext{}, err

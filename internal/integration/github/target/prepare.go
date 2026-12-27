@@ -16,6 +16,7 @@ import (
 	"github.com/aresowj/minao/internal/app"
 	"github.com/aresowj/minao/internal/brand"
 	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/policy"
@@ -137,6 +138,13 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		return nil, review.WrapError(review.ClassUnsupported, "github.pr",
 			errors.New("refusing to review a fork or untrusted PR head"))
 	}
+	intent, err := intake.FetchPRIntent(ctx, p.opts.Client, repository, pr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, review.WrapError(review.ErrorClassOf(ctx.Err()), "github.prepare.intent", ctx.Err())
+		}
+		return nil, review.WrapError(review.ClassUnavailable, "github.prepare.intent", err)
+	}
 
 	originURL, _ := p.gitRemoteOrigin(ctx, p.repoDir())
 	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
@@ -187,6 +195,22 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		workspace:   snapshot.Dir(),
 		limitations: extraLimitations,
 	})
+	if opts.RepositoryContext && !scope.Changes.Empty() {
+		source = repoctx.Wrap(source, func(context.Context) (repoctx.ChangeSet, error) {
+			return repoctx.ChangeSet{Files: append([]string(nil), scope.Changes.Files...), Diff: scope.Changes.Diff}, nil
+		}, func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+			return gitinput.NewCommitTree(ctx, snapshot.Dir(), scope.HeadSHA)
+		})
+	}
+	source = repoctx.WrapPinned(source, repoctx.PinnedOptions{
+		Title:   pr.Title,
+		Intent:  &intent,
+		BaseSHA: scope.BaseSHA,
+		HeadSHA: scope.HeadSHA,
+		Commits: func(ctx context.Context) ([]repoctx.Commit, bool, error) {
+			return gitinput.BranchCommits(ctx, snapshot.Dir(), scope.BaseSHA, scope.HeadSHA, 20)
+		},
+	})
 	subject := fmt.Sprintf("pull request #%d", pr.Number)
 	request, err := app.BuildReviewRequest(opts, repository, pr.Title, subject, map[string]string{
 		"input_mode": "pr",
@@ -214,11 +238,12 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 	}
 	ok = true
 	return &app.PreparedTarget{
-		Request:   request,
-		Source:    source,
-		Publisher: publisher,
-		Snapshot:  snapshot,
-		FixGrant:  grant,
+		Request:      request,
+		Source:       source,
+		Publisher:    publisher,
+		Snapshot:     snapshot,
+		FixGrant:     grant,
+		ChangedFiles: append([]string(nil), scope.Changes.Files...),
 	}, nil
 }
 

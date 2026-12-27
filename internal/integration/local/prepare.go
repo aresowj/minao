@@ -13,6 +13,7 @@ import (
 	"github.com/aresowj/minao/internal/app"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/material"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/workspace"
 )
@@ -135,12 +136,28 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	if err != nil {
 		return nil, err
 	}
-	wrapped := wrapAttachments(source, target.Attachments, p.materialLimits())
 	if changes.Empty() && len(target.Attachments) == 0 {
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
-		return &app.PreparedTarget{Request: request, Source: wrapped, Skip: &skip}, nil
+		return &app.PreparedTarget{Request: request, Source: source, Skip: &skip}, nil
 	}
-	return &app.PreparedTarget{Request: request, Source: wrapped}, nil
+	var input review.InputSource = source
+	if opts.RepositoryContext && !changes.Empty() {
+		treeFunc := func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+			if target.Mode == app.GitModeStaged {
+				return gitinput.NewIndexTree(ctx, p.repoDir())
+			}
+			return gitinput.NewWorktreeTree(ctx, p.repoDir())
+		}
+		input = repoctx.Wrap(input, func(ctx context.Context) (repoctx.ChangeSet, error) {
+			current, err := source.Changes(ctx)
+			if err != nil {
+				return repoctx.ChangeSet{}, err
+			}
+			return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+		}, treeFunc)
+	}
+	wrapped := wrapAttachments(input, target.Attachments, p.materialLimits())
+	return &app.PreparedTarget{Request: request, Source: wrapped, ChangedFiles: append([]string(nil), changes.Files...)}, nil
 }
 
 func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts app.PrepareOptions) (*app.PreparedTarget, error) {
@@ -199,7 +216,30 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 			_ = snapshot.Close()
 		}
 	}()
-	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
+	commitsBase := baseOID
+	if mergeBase, mergeErr := gitinput.MergeBase(ctx, repoDir, baseOID, headOID); mergeErr == nil && mergeBase != "" {
+		commitsBase = mergeBase
+	}
+	var input review.InputSource = source
+	if opts.RepositoryContext && !changes.Empty() {
+		input = repoctx.Wrap(input, func(ctx context.Context) (repoctx.ChangeSet, error) {
+			current, err := source.Changes(ctx)
+			if err != nil {
+				return repoctx.ChangeSet{}, err
+			}
+			return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+		}, func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+			return gitinput.NewCommitTree(ctx, repoDir, headOID)
+		})
+	}
+	input = repoctx.WrapPinned(input, repoctx.PinnedOptions{
+		BaseSHA: commitsBase,
+		HeadSHA: headOID,
+		Commits: func(ctx context.Context) ([]repoctx.Commit, bool, error) {
+			return gitinput.BranchCommits(ctx, repoDir, commitsBase, headOID, 20)
+		},
+	})
+	var wrapped review.InputSource = workspaceSource{base: input, workspace: snapshot.Dir()}
 	wrapped = wrapAttachments(wrapped, target.Attachments, p.materialLimits())
 	request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 		"input_mode": "base",
@@ -210,9 +250,10 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 	}
 	ok = true
 	return &app.PreparedTarget{
-		Request:  request,
-		Source:   wrapped,
-		Snapshot: snapshot,
+		Request:      request,
+		Source:       wrapped,
+		Snapshot:     snapshot,
+		ChangedFiles: append([]string(nil), changes.Files...),
 	}, nil
 }
 

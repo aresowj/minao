@@ -160,16 +160,17 @@ type DebounceResult intake.DebounceDecision
 
 // PrepareRequest configures the prepare phase.
 type PrepareRequest struct {
-	StateDir    string
-	TrustedRoot string
-	PolicyRoot  string
-	Workspace   string
-	EventName   string
-	EventPath   string
-	EventData   []byte
-	Repository  string
-	PRNumber    int
-	RunID       string
+	StateDir          string
+	TrustedRoot       string
+	PolicyRoot        string
+	Workspace         string
+	EventName         string
+	EventPath         string
+	EventData         []byte
+	Repository        string
+	PRNumber          int
+	RunID             string
+	RepositoryContext bool
 }
 
 // PrepareResult is the safe output of the prepare phase.
@@ -202,6 +203,7 @@ type RunRequest struct {
 	ExecutionFile   string
 	ActionOutcome   string
 	ActionExitCode  int
+	Evidence        []string
 }
 
 // RunResult is the safe summary returned by execute/resume.

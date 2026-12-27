@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/input/evidence"
+	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/provider"
@@ -151,6 +154,34 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		return RunResult{Phase: phase}, err
 	}
 	defer func() { _ = snapshot.Close() }()
+	engineSource := review.InputSource(source)
+	if state.RepositoryContext && !source.scope.Changes.Empty() {
+		engineSource = repoctx.Wrap(engineSource,
+			func(context.Context) (repoctx.ChangeSet, error) {
+				return repoctx.ChangeSet{
+					Files: append([]string(nil), source.scope.Changes.Files...),
+					Diff:  source.scope.Changes.Diff,
+				}, nil
+			},
+			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+				return gitinput.NewCommitTree(ctx, snapshot.Dir(), source.scope.HeadSHA)
+			})
+	}
+	engineSource = repoctx.WrapPinned(engineSource, repoctx.PinnedOptions{
+		Title:   state.Title,
+		Intent:  state.PRIntent,
+		BaseSHA: source.scope.BaseSHA,
+		HeadSHA: source.scope.HeadSHA,
+		Commits: func(ctx context.Context) ([]repoctx.Commit, bool, error) {
+			return gitinput.BranchCommits(ctx, snapshot.Dir(), source.scope.BaseSHA, source.scope.HeadSHA, 20)
+		},
+	})
+	if len(req.Evidence) > 0 {
+		engineSource = evidence.Wrap(engineSource, evidence.Options{
+			Paths:        append([]string(nil), req.Evidence...),
+			ChangedFiles: append([]string(nil), source.scope.Changes.Files...),
+		})
+	}
 
 	// Validate any action-mode fix checkout target before running.
 	if actionMode && state.AutoFix {
@@ -241,7 +272,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	engineOpts := engine.Options{
 		Registry:    reg,
 		Discovery:   r.discovery(),
-		Source:      source,
+		Source:      engineSource,
 		BackendFor:  r.backendResolver(cfg, reg, &state, &fixAuth),
 		Publisher:   wrappedPub,
 		Diagnostics: r.opts.Stderr,

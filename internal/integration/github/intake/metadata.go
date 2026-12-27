@@ -48,6 +48,7 @@ type PullRequest struct {
 	Repository     string `json:"repository"`
 	Number         int    `json:"number"`
 	Title          string `json:"title,omitempty"`
+	Body           string `json:"body,omitempty"`
 	Author         string `json:"author,omitempty"`
 	URL            string `json:"url,omitempty"`
 	HeadRef        string `json:"head_ref,omitempty"`
@@ -103,6 +104,7 @@ func FetchPullRequest(ctx context.Context, client *Client, repository string, nu
 	var raw struct {
 		Number int    `json:"number"`
 		Title  string `json:"title"`
+		Body   string `json:"body"`
 		User   *struct {
 			Login string `json:"login"`
 		} `json:"user"`
@@ -153,6 +155,7 @@ func FetchPullRequest(ctx context.Context, client *Client, repository string, nu
 		Repository:     repository,
 		Number:         number,
 		Title:          raw.Title,
+		Body:           raw.Body,
 		URL:            raw.HTMLURL,
 		HeadRef:        raw.Head.Ref,
 		HeadSHA:        headSHA,

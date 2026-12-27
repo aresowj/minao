@@ -14,8 +14,10 @@ import (
 	"github.com/aresowj/minao/internal/app"
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/input/evidence"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/material"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	githubtarget "github.com/aresowj/minao/internal/integration/github/target"
 	"github.com/aresowj/minao/internal/output"
@@ -32,12 +34,13 @@ type runFix struct {
 }
 
 type preparedReview struct {
-	source    review.InputSource
-	request   review.ReviewRequest
-	publisher review.Publisher
-	fix       runFix
-	skip      *review.ReviewResult
-	closeFn   func()
+	source       review.InputSource
+	request      review.ReviewRequest
+	publisher    review.Publisher
+	fix          runFix
+	skip         *review.ReviewResult
+	changedFiles []string
+	closeFn      func()
 }
 
 func (p *preparedReview) close() {
@@ -55,6 +58,15 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	if err != nil {
 		app.fail(err)
 		return ExitInvalid
+	}
+	if !opts.RepoContextSet {
+		if enabled, set, err := app.envBoolOptional("MINAO_REPO_CONTEXT"); err != nil {
+			app.fail(err)
+			return ExitInvalid
+		} else if set {
+			opts.RepoContext = enabled
+			opts.RepoContextSet = true
+		}
 	}
 	if err := opts.Validate(); err != nil {
 		app.fail(err)
@@ -188,18 +200,32 @@ func runReview(ctx context.Context, app *App, args []string) int {
 }
 
 func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {
+	var (
+		prepared *preparedReview
+		err      error
+	)
 	switch {
 	case opts.PRSet:
-		return a.preparePullRequest(ctx, cfg, reg, opts, bs)
+		prepared, err = a.preparePullRequest(ctx, cfg, reg, opts, bs)
 	case opts.BaseSet:
-		return a.prepareBaseReview(ctx, opts)
+		prepared, err = a.prepareBaseReview(ctx, opts)
 	case opts.Changes:
-		return a.prepareLocalSource(ctx, opts, gitinput.LocalChanges, "local working tree changes")
+		prepared, err = a.prepareLocalSource(ctx, opts, gitinput.LocalChanges, "local working tree changes")
 	case opts.Staged:
-		return a.prepareLocalSource(ctx, opts, gitinput.LocalStaged, "staged Git changes")
+		prepared, err = a.prepareLocalSource(ctx, opts, gitinput.LocalStaged, "staged Git changes")
 	default:
-		return a.prepareMaterialReview(ctx, opts)
+		prepared, err = a.prepareMaterialReview(ctx, opts)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if prepared != nil && len(opts.Evidence) > 0 {
+		prepared.source = evidence.Wrap(prepared.source, evidence.Options{
+			Paths:        append([]string(nil), opts.Evidence...),
+			ChangedFiles: append([]string(nil), prepared.changedFiles...),
+		})
+	}
+	return prepared, nil
 }
 
 func (a *App) prepareMaterialReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
@@ -228,16 +254,44 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 	if err != nil {
 		return nil, err
 	}
-	var wrapped review.InputSource = source
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
+	changes, err := source.Changes(ctx)
+	if err != nil {
+		return nil, err
+	}
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
 		"input_mode": string(mode),
 	})
 	if err != nil {
 		return nil, err
 	}
-	_ = ctx
-	return &preparedReview{source: wrapped, request: request, closeFn: func() {}}, nil
+	if changes.Empty() && len(opts.Attachments) == 0 {
+		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
+		return &preparedReview{source: source, request: request, skip: &skip, closeFn: func() {}}, nil
+	}
+	var input review.InputSource = source
+	if opts.RepoContext && !changes.Empty() {
+		input = repoctx.Wrap(input,
+			func(ctx context.Context) (repoctx.ChangeSet, error) {
+				current, err := source.Changes(ctx)
+				if err != nil {
+					return repoctx.ChangeSet{}, err
+				}
+				return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+			},
+			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+				if mode == gitinput.LocalStaged {
+					return gitinput.NewIndexTree(ctx, a.WorkDir())
+				}
+				return gitinput.NewWorktreeTree(ctx, a.WorkDir())
+			})
+	}
+	input = wrapAttachments(input, opts.Attachments)
+	return &preparedReview{
+		source:       input,
+		request:      request,
+		changedFiles: append([]string(nil), changes.Files...),
+		closeFn:      func() {},
+	}, nil
 }
 
 func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
@@ -249,6 +303,31 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	baseOID, err := gitinput.ResolveCommit(ctx, repoDir, opts.Base)
 	if err != nil {
 		return nil, err
+	}
+	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
+		RepoDir: repoDir,
+		Mode:    gitinput.LocalBranch,
+		Base:    baseOID,
+		Head:    headOID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	changes, err := source.Changes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	subject := fmt.Sprintf("local Git changes from %s", opts.Base)
+	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
+		"input_mode": "base",
+		"base":       opts.Base,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changes.Empty() && len(opts.Attachments) == 0 {
+		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
+		return &preparedReview{source: source, request: request, skip: &skip, closeFn: func() {}}, nil
 	}
 	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
 		SourceDir:           repoDir,
@@ -266,30 +345,39 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 			_ = snapshot.Close()
 		}
 	}()
-	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
-		RepoDir: repoDir,
-		Mode:    gitinput.LocalBranch,
-		Base:    baseOID,
-		Head:    headOID,
-	})
-	if err != nil {
-		return nil, err
+	commitsBase := baseOID
+	if mergeBase, mergeErr := gitinput.MergeBase(ctx, repoDir, baseOID, headOID); mergeErr == nil && mergeBase != "" {
+		commitsBase = mergeBase
 	}
-	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
+	var input review.InputSource = source
+	if opts.RepoContext && !changes.Empty() {
+		input = repoctx.Wrap(input,
+			func(ctx context.Context) (repoctx.ChangeSet, error) {
+				current, err := source.Changes(ctx)
+				if err != nil {
+					return repoctx.ChangeSet{}, err
+				}
+				return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+			},
+			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+				return gitinput.NewCommitTree(ctx, repoDir, headOID)
+			})
+	}
+	input = repoctx.WrapPinned(input, repoctx.PinnedOptions{
+		BaseSHA: commitsBase,
+		HeadSHA: headOID,
+		Commits: func(ctx context.Context) ([]repoctx.Commit, bool, error) {
+			return gitinput.BranchCommits(ctx, repoDir, commitsBase, headOID, 20)
+		},
+	})
+	var wrapped review.InputSource = workspaceSource{base: input, workspace: snapshot.Dir()}
 	wrapped = wrapAttachments(wrapped, opts.Attachments)
-	subject := fmt.Sprintf("local Git changes from %s", opts.Base)
-	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
-		"input_mode": "base",
-		"base":       opts.Base,
-	})
-	if err != nil {
-		return nil, err
-	}
 	ok = true
 	return &preparedReview{
-		source:  wrapped,
-		request: request,
-		closeFn: func() { _ = snapshot.Close() },
+		source:       wrapped,
+		request:      request,
+		changedFiles: append([]string(nil), changes.Files...),
+		closeFn:      func() { _ = snapshot.Close() },
 	}, nil
 }
 
@@ -317,10 +405,11 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		return nil, err
 	}
 	prepareOptions := app.PrepareOptions{
-		RequestID: preparer.NewRequestID(),
-		Publish:   opts.Publish,
-		Fix:       opts.Fix,
-		Reviewers: append([]string(nil), opts.Reviewers...),
+		RequestID:         preparer.NewRequestID(),
+		Publish:           opts.Publish,
+		Fix:               opts.Fix,
+		Reviewers:         append([]string(nil), opts.Reviewers...),
+		RepositoryContext: opts.RepoContext,
 	}
 	if opts.InstructionsSet {
 		prepareOptions.Instructions = strings.TrimSpace(opts.Instructions)
@@ -342,12 +431,13 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		fix.state = fixState{enabled: true, grant: prepared.FixGrant}
 	}
 	return &preparedReview{
-		source:    prepared.Source,
-		request:   prepared.Request,
-		publisher: prepared.Publisher,
-		fix:       fix,
-		skip:      prepared.Skip,
-		closeFn:   func() { _ = prepared.Close() },
+		source:       prepared.Source,
+		request:      prepared.Request,
+		publisher:    prepared.Publisher,
+		fix:          fix,
+		skip:         prepared.Skip,
+		changedFiles: append([]string(nil), prepared.ChangedFiles...),
+		closeFn:      func() { _ = prepared.Close() },
 	}, nil
 }
 

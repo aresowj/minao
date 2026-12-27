@@ -32,6 +32,9 @@ type fakeCIHub struct {
 	previousBody         string
 	previousReviewCommit string
 	reviewsErrorCount    int
+	prBody               string
+	issueTitle           string
+	issueBody            string
 	mu                   sync.Mutex
 	server               *httptest.Server
 	headSHA              string
@@ -60,14 +63,28 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	h.requests = append(h.requests, ciRequestRecord{Method: r.Method, Path: r.URL.Path, Body: string(body)})
 	headSHA, baseSHA, headRepo, isCross := h.headSHA, h.baseSHA, h.headRepo, h.isCross
+	prBody, issueTitle, issueBody := h.prBody, h.issueTitle, h.issueBody
 	h.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	path := r.URL.Path
 	switch {
+	case r.Method == http.MethodGet && path == "/repos/example/minao/issues/7":
+		if issueBody == "" && issueTitle == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"number":   7,
+			"title":    issueTitle,
+			"body":     issueBody,
+			"html_url": "https://github.com/example/minao/issues/7",
+		})
 	case r.Method == http.MethodGet && path == "/repos/example/minao/pulls/42":
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"number":   42,
 			"title":    "Synthetic PR",
+			"body":     prBody,
 			"user":     map[string]any{"login": "octocat"},
 			"draft":    false,
 			"html_url": "https://github.com/example/minao/pull/42",
@@ -134,6 +151,14 @@ func (h *fakeCIHub) setHead(sha string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.headSHA = sha
+}
+
+func (h *fakeCIHub) setPRIntent(body, issueTitle, issueBody string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.prBody = body
+	h.issueTitle = issueTitle
+	h.issueBody = issueBody
 }
 
 func (h *fakeCIHub) setFork(headRepo string, cross bool) {

@@ -180,6 +180,15 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.workspace",
 			errors.New("workspace checkout does not match the resolved same-repository PR head"))
 	}
+	intent, err := intake.FetchPRIntent(ctx, client, repo, pr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return PrepareResult{}, wrapContext("ci.prepare.intent", ctx.Err())
+		}
+		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.intent", err)
+	}
+	state.PRIntent = &intent
+	state.RepositoryContext = req.RepositoryContext
 
 	snapshot, err := r.newSnapshot(ctx, stateDir, workspaceDir, state.HeadSHA, state.BaseSHA)
 	if err != nil {

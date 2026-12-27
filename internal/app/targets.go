@@ -228,6 +228,10 @@ type PrepareOptions struct {
 	// Reviewers optionally requests human reviewers on a publisher-backed
 	// change target.
 	Reviewers []string `json:"reviewers,omitempty"`
+	// RepositoryContext explicitly opts in to sharing bounded related
+	// repository context (definitions, callers, tests, configs/schemas) beyond
+	// the review diff. It defaults to false for privacy.
+	RepositoryContext bool `json:"repository_context,omitempty"`
 }
 
 // Validate checks the trusted preparation metadata.
@@ -305,6 +309,9 @@ type PreparedTarget struct {
 	// FixGrant is an optional validated guarded-fix authorization. The zero
 	// value means no fix authorization is present.
 	FixGrant policy.FixGrant
+	// ChangedFiles is the reviewable changed-file list resolved during
+	// preparation, used by callers to focus optional evidence filtering.
+	ChangedFiles []string
 
 	closeOnce sync.Once
 	closeErr  error
