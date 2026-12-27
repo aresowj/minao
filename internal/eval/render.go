@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // RenderMarkdown renders a scored evaluation result as human-readable
@@ -34,6 +35,7 @@ func RenderMarkdown(result *Result) string {
 	fmt.Fprintf(&b, "| False positives | %d |\n", summary.FalsePositives)
 	fmt.Fprintf(&b, "| Duplicate findings | %d |\n", summary.DuplicateFindings)
 	fmt.Fprintf(&b, "| False approvals | %d |\n", summary.FalseApprovals)
+	fmt.Fprintf(&b, "| Incomplete runs (failed/skipped) | %d |\n", summary.IncompleteRuns)
 	fmt.Fprintf(&b, "| Precision | %s |\n", formatRatio(summary.Precision))
 	fmt.Fprintf(&b, "| Recall | %s |\n", formatRatio(summary.Recall))
 	fmt.Fprintf(&b, "| Critical recall | %s |\n", formatRatio(summary.CriticalRecall))
@@ -122,8 +124,8 @@ func RenderMarkdown(result *Result) string {
 	}
 
 	b.WriteString("## Cases\n\n")
-	b.WriteString("| Case | Mode | Provider / Model | Prompt | Context | Verdict | Found | FP | Dup | False approval | Location | Latency | Fix | Missing |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Case | Mode | Status | Provider / Model | Prompt | Context | Verdict | Found | FP | Dup | False approval | Location | Latency | Fix | Missing |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, item := range result.Cases {
 		model := item.Dimensions.Model
 		if item.Dimensions.Provider != unknownDimension && item.Dimensions.Model != unknownDimension &&
@@ -144,8 +146,8 @@ func RenderMarkdown(result *Result) string {
 		if len(item.MissingData) > 0 {
 			missing = strings.Join(item.MissingData, ", ")
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %d/%d | %d | %d | %t | %s | %s | %s | %s |\n",
-			markdownCell(item.CaseID), markdownCell(item.Mode),
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %d/%d | %d | %d | %t | %s | %s | %s | %s |\n",
+			markdownCell(item.CaseID), markdownCell(item.Mode), markdownCell(item.Status),
 			markdownCell(model), markdownCell(item.Dimensions.PromptVersion), markdownCell(item.Dimensions.ContextStrategy),
 			markdownCell(item.Verdict), item.Metrics.MatchedFindings, item.Metrics.ExpectedFindings,
 			item.Metrics.FalsePositives, item.Metrics.DuplicateFindings, item.FalseApproval,
@@ -287,13 +289,24 @@ func findingRefLabel(ref FindingRef) string {
 		}
 	}
 	if strings.TrimSpace(ref.Description) != "" {
-		description := ref.Description
-		if len(description) > 80 {
-			description = description[:77] + "..."
-		}
-		return location + " — " + markdownCell(description)
+		return location + " — " + markdownCell(truncateUTF8(ref.Description, 80))
 	}
 	return location
+}
+
+// truncateUTF8 bounds a description by bytes without splitting a UTF-8 rune.
+func truncateUTF8(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	if maxBytes <= 3 {
+		return "..."
+	}
+	cutoff := maxBytes - 3
+	for cutoff > 0 && !utf8.RuneStart(value[cutoff]) {
+		cutoff--
+	}
+	return value[:cutoff] + "..."
 }
 
 func markdownCell(value string) string {

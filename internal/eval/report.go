@@ -103,6 +103,9 @@ func loadReportFile(file string, corpus *Corpus) (Report, error) {
 		if err := decodeStrictJSON(data, &envelope, "saved report "+filepath.Base(file)); err != nil {
 			return Report{}, err
 		}
+		if envelope.SchemaVersion != SchemaVersion {
+			return Report{}, fmt.Errorf("eval: report %q: unsupported schema_version %d (want %d)", file, envelope.SchemaVersion, SchemaVersion)
+		}
 		caseID := strings.TrimSpace(envelope.CaseID)
 		if _, ok := CaseByID(corpus, caseID); !ok {
 			return Report{}, fmt.Errorf("eval: report %q references unknown case %q", file, caseID)

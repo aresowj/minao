@@ -171,6 +171,7 @@ type Metrics struct {
 	CriticalRecall    *float64       `json:"critical_recall"`
 	LocationAccuracy  *float64       `json:"location_accuracy"`
 	FalseApprovals    int            `json:"false_approvals"`
+	IncompleteRuns    int            `json:"incomplete_runs"`
 	FixAttempts       int            `json:"fix_attempts"`
 	FixSuccesses      int            `json:"fix_successes"`
 	FixSuccessRate    *float64       `json:"fix_success_rate"`
@@ -251,6 +252,7 @@ type CaseResult struct {
 	Source            string       `json:"source"`
 	ReportPath        string       `json:"report_path,omitempty"`
 	ExpectedVerdict   string       `json:"expected_verdict"`
+	Status            string       `json:"status"`
 	Verdict           string       `json:"verdict"`
 	Dimensions        Dimensions   `json:"dimensions"`
 	Run               RunSummary   `json:"run"`

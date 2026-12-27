@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -231,7 +232,7 @@ func TestScoreEmbeddedBaselineReportsAndThresholds(t *testing.T) {
 	if len(metrics.MissingData) != 0 {
 		t.Fatalf("baseline should not have missing data: %v", metrics.MissingData)
 	}
-	if result.Thresholds == nil || !result.Thresholds.Passed || len(result.Thresholds.Checks) != 10 {
+	if result.Thresholds == nil || !result.Thresholds.Passed || len(result.Thresholds.Checks) != 11 {
 		t.Fatalf("baseline thresholds failed: %+v", result.Thresholds)
 	}
 	// Comparisons cover all requested axes and modes.
@@ -313,7 +314,7 @@ func TestScoreRegressionReportsAndHonestMissingData(t *testing.T) {
 	if failed["min_fix_success_rate"].Passed || !strings.Contains(failed["min_fix_success_rate"].Reason, "unavailable") {
 		t.Fatalf("fix threshold failure should explain missing attempts: %+v", failed["min_fix_success_rate"])
 	}
-	for _, name := range []string{"min_critical_recall", "max_p95_latency_ms", "max_tokens_per_valid_finding", "max_cost_per_valid_finding"} {
+	for _, name := range []string{"incomplete_runs", "min_critical_recall", "max_p95_latency_ms", "max_tokens_per_valid_finding", "max_cost_per_valid_finding"} {
 		if check := failed[name]; !check.Passed {
 			t.Fatalf("threshold %s unexpectedly failed: %+v", name, check)
 		}
@@ -341,6 +342,168 @@ func TestScoreRegressionReportsAndHonestMissingData(t *testing.T) {
 	for _, want := range []string{"Status: **FAIL**", "FALSE APPROVAL", "n/a", "missing=[latency_ms, tokens, cost_usd, fix_outcome]", "false-positives=1", "duplicates=1"} {
 		if !strings.Contains(markdown, want) {
 			t.Fatalf("regression markdown missing %q:\n%s", want, markdown)
+		}
+	}
+}
+
+func TestNonCompletedReportsFailClosedOnCleanAndKnownBadCases(t *testing.T) {
+	corpus, _, err := LoadEmbeddedCorpus()
+	if err != nil {
+		t.Fatalf("LoadEmbeddedCorpus: %v", err)
+	}
+	dir := t.TempDir()
+	writeRawReport(t, dir, "synthetic-local-clean__skipped.json", review.ReviewResult{
+		Status: review.StatusSkipped,
+		Attempts: []review.Attempt{{
+			Backend: "opencode", Model: review.Model{Provider: "opencode", ID: "opencode/deepseek-v4.1-flash"},
+			Status: review.StatusSkipped, Reason: "nothing to review",
+		}},
+	})
+	writeRawReport(t, dir, "synthetic-local-clean__failed.json", review.ReviewResult{
+		Status: review.StatusFailed,
+		Attempts: []review.Attempt{{
+			Backend: "opencode", Model: review.Model{Provider: "opencode", ID: "opencode/deepseek-v4.1-flash"},
+			Status: review.StatusFailed, Reason: "provider timeout",
+		}},
+	})
+	matchingFindings := []review.Finding{
+		{Severity: review.SeverityCritical, Location: review.Location{Path: "internal/ci/runner.go", StartLine: 2}, Description: "Command injection: ref is interpolated into sh -c."},
+		{Severity: review.SeverityMedium, Location: review.Location{Path: "internal/ci/runner.go", StartLine: 11}, Description: "cleanup discards the os.RemoveAll error."},
+	}
+	for _, status := range []review.Status{review.StatusFailed, review.StatusSkipped} {
+		writeRawReport(t, dir, "synthetic-pr-command-injection__"+string(status)+".json", review.ReviewResult{
+			Status:   status,
+			Findings: matchingFindings,
+			Attempts: []review.Attempt{{
+				Backend: "opencode", Model: review.Model{Provider: "opencode", ID: "opencode/deepseek-v4.1-flash"},
+				Status: status, Reason: "provider timeout",
+			}},
+		})
+	}
+	reports, err := LoadReports(dir, corpus)
+	if err != nil {
+		t.Fatalf("LoadReports non-completed: %v", err)
+	}
+	thresholds := &Thresholds{
+		SchemaVersion:     SchemaVersion,
+		MinPrecision:      float64Ptr(0.5),
+		MinRecall:         float64Ptr(0.5),
+		MaxFalseApprovals: intPtr(0),
+	}
+	result, err := Score(corpus, reports, ScoreOptions{Thresholds: thresholds})
+	if err != nil {
+		t.Fatalf("Score non-completed: %v", err)
+	}
+	metrics := result.Summary
+	if metrics.Cases != 4 || metrics.IncompleteRuns != 4 || metrics.FalseApprovals != 4 {
+		t.Fatalf("non-completed runs not classified: %+v", metrics)
+	}
+	if metrics.MatchedFindings != 0 || metrics.CriticalMatched != 0 || metrics.ExpectedFindings != 4 || metrics.ReportedFindings != 4 || metrics.FalsePositives != 4 {
+		t.Fatalf("non-completed reports earned matching credit: %+v", metrics)
+	}
+	if metrics.Precision == nil || *metrics.Precision != 0 || metrics.Recall == nil || *metrics.Recall != 0 {
+		t.Fatalf("non-completed precision/recall must be zero: precision=%v recall=%v", metrics.Precision, metrics.Recall)
+	}
+	if metrics.CriticalRecall == nil || *metrics.CriticalRecall != 0 || metrics.LocationAccuracy != nil {
+		t.Fatalf("non-completed critical recall/location wrong: %+v", metrics)
+	}
+	if result.Thresholds == nil || result.Thresholds.Passed {
+		t.Fatalf("non-completed reports must fail regression gates: %+v", result.Thresholds)
+	}
+	failedIncomplete := false
+	for _, check := range result.Thresholds.Checks {
+		if check.Name == "incomplete_runs" {
+			failedIncomplete = !check.Passed && check.Actual != nil && *check.Actual == 4 && strings.Contains(check.Reason, "did not complete")
+		}
+	}
+	if !failedIncomplete {
+		t.Fatalf("incomplete_runs threshold check missing or wrong: %+v", result.Thresholds.Checks)
+	}
+
+	for _, item := range result.Cases {
+		if item.Status != string(review.StatusSkipped) && item.Status != string(review.StatusFailed) {
+			t.Fatalf("unexpected non-completed status: %+v", item)
+		}
+		if !item.FalseApproval || item.Metrics.IncompleteRuns != 1 {
+			t.Fatalf("non-completed case not fail-closed: %+v", item)
+		}
+		if item.Metrics.Precision == nil || *item.Metrics.Precision != 0 || item.Metrics.Recall == nil || *item.Metrics.Recall != 0 || item.Metrics.LocationAccuracy != nil {
+			t.Fatalf("non-completed case scored non-zero/has location accuracy: %+v", item.Metrics)
+		}
+		if item.Metrics.MatchedFindings != 0 || item.Metrics.CriticalMatched != 0 || len(item.Matches) != 0 {
+			t.Fatalf("non-completed case earned matches: %+v", item)
+		}
+		if item.CaseID == "synthetic-pr-command-injection" {
+			if len(item.UnmatchedExpected) != 2 || len(item.FalsePositives) != 2 || len(item.Duplicates) != 0 {
+				t.Fatalf("non-completed known-bad findings not classified as unmatched false positives: %+v", item)
+			}
+			if item.Metrics.CriticalRecall == nil || *item.Metrics.CriticalRecall != 0 {
+				t.Fatalf("non-completed known-bad critical recall not zero: %+v", item.Metrics)
+			}
+		} else if len(item.UnmatchedExpected) != 0 || len(item.FalsePositives) != 0 {
+			t.Fatalf("non-completed clean case had findings: %+v", item)
+		}
+	}
+	markdown := RenderMarkdown(result)
+	for _, want := range []string{
+		"Incomplete runs (failed/skipped)",
+		"| synthetic-local-clean | local | skipped |",
+		"| synthetic-local-clean | local | failed |",
+		"| synthetic-pr-command-injection | pr | failed |",
+		"| synthetic-pr-command-injection | pr | skipped |",
+		"FALSE APPROVAL",
+	} {
+		if !strings.Contains(markdown, want) {
+			t.Fatalf("non-completed markdown missing %q:\n%s", want, markdown)
+		}
+	}
+}
+
+func writeRawReport(t *testing.T, dir, name string, result review.ReviewResult) {
+	t.Helper()
+	data, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal raw report %s: %v", name, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		t.Fatalf("write raw report %s: %v", name, err)
+	}
+}
+
+func TestMarkdownDescriptionTruncationIsUTF8Safe(t *testing.T) {
+	descriptions := []string{
+		strings.Repeat("é", 60) + " tail",
+		strings.Repeat("😀", 30) + " tail",
+	}
+	for _, description := range descriptions {
+		truncated := truncateUTF8(description, 80)
+		if !utf8.ValidString(truncated) || len(truncated) > 80 || !strings.HasSuffix(truncated, "...") {
+			t.Fatalf("truncateUTF8 produced invalid or oversized output: %q (%d bytes)", truncated, len(truncated))
+		}
+		ref := FindingRef{Index: 0, Path: "src/utf8.go", StartLine: 1, EndLine: 1, Description: description}
+		if label := findingRefLabel(ref); !utf8.ValidString(label) || !strings.HasSuffix(label, "...") {
+			t.Fatalf("findingRefLabel invalid UTF-8: %q", label)
+		}
+		precision := 0.0
+		recall := 1.0
+		result := &Result{
+			SchemaVersion: SchemaVersion,
+			Corpus:        CorpusInfo{Name: "utf8", Cases: 1},
+			Summary:       Metrics{Cases: 1, ReportedFindings: 1, FalsePositives: 1, Precision: &precision, Recall: &recall},
+			Comparisons:   map[string]map[string]Metrics{},
+			Cases: []CaseResult{{
+				CaseID: "utf8-case", Mode: ModeLocal, Source: SourceSynthetic, Status: "completed", Verdict: "changes_requested",
+				Dimensions:     Dimensions{Provider: "p", Model: "m", PromptVersion: "v", ContextStrategy: "c", Mode: ModeLocal},
+				Metrics:        Metrics{Cases: 1, ReportedFindings: 1, FalsePositives: 1, Precision: &precision, Recall: &recall},
+				FalsePositives: []FindingRef{ref},
+			}},
+		}
+		markdown := RenderMarkdown(result)
+		if !utf8.ValidString(markdown) {
+			t.Fatalf("RenderMarkdown emitted invalid UTF-8:\n%s", markdown)
+		}
+		if !strings.Contains(markdown, "...") {
+			t.Fatalf("RenderMarkdown did not truncate long description:\n%s", markdown)
 		}
 	}
 }
@@ -403,8 +566,17 @@ func TestLoadRawReportAndSidecarMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Score raw thresholds: %v", err)
 	}
-	if thresholdResult.Thresholds == nil || thresholdResult.Thresholds.Passed || !strings.Contains(thresholdResult.Thresholds.Checks[0].Reason, "unavailable") {
+	if thresholdResult.Thresholds == nil || thresholdResult.Thresholds.Passed {
 		t.Fatalf("missing token threshold should fail closed: %+v", thresholdResult.Thresholds)
+	}
+	tokenCheckFound := false
+	for _, check := range thresholdResult.Thresholds.Checks {
+		if check.Name == "max_tokens_per_valid_finding" {
+			tokenCheckFound = check.Actual == nil && !check.Passed && strings.Contains(check.Reason, "unavailable")
+		}
+	}
+	if !tokenCheckFound {
+		t.Fatalf("missing token threshold check wrong: %+v", thresholdResult.Thresholds.Checks)
 	}
 
 	// Sidecar metadata overrides raw report metadata and supplies case_id.
@@ -509,6 +681,18 @@ func TestLoadReportsErrors(t *testing.T) {
 	}
 	if _, err := LoadReports(badEnvelope, corpus); err == nil {
 		t.Fatal("unknown case envelope should fail")
+	}
+	for _, version := range []string{"0", "2"} {
+		badVersion := filepath.Join(dir, "bad-version-"+version+".json")
+		payload := `{"schema_version":` + version + `,"case_id":"synthetic-pr-clean","metadata":{},"result":{"status":"completed","verdict":"pass"}}`
+		if err := os.WriteFile(badVersion, []byte(payload), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadReports(badVersion, corpus); err == nil {
+			t.Fatalf("envelope schema_version %s should fail", version)
+		} else if !strings.Contains(err.Error(), "schema_version") {
+			t.Fatalf("schema_version error lacks context: %v", err)
+		}
 	}
 	if err := os.WriteFile(unmatched, []byte(`{not json`), 0o600); err != nil {
 		t.Fatal(err)
@@ -669,15 +853,29 @@ func TestThresholdsValidationAndEvaluation(t *testing.T) {
 		t.Fatal("all thresholds should fail on empty metrics")
 	}
 	for _, check := range unavailable.Checks {
-		if check.Name == "max_false_approvals" || check.Name == "max_duplicates" {
+		if check.Name == "incomplete_runs" || check.Name == "max_false_approvals" || check.Name == "max_duplicates" {
 			if check.Actual == nil || *check.Actual != 0 || !check.Passed {
-				t.Fatalf("count threshold with zero actual should pass: %+v", check)
+				t.Fatalf("zero-count threshold should pass: %+v", check)
 			}
 			continue
 		}
 		if check.Passed || check.Actual != nil || !strings.Contains(check.Reason, "unavailable") {
 			t.Fatalf("missing metric threshold should fail honestly: %+v", check)
 		}
+	}
+	incompleteReport := &Thresholds{SchemaVersion: SchemaVersion, MaxP95LatencyMS: float64Ptr(10000)}
+	incompleteEval := EvaluateThresholds(Metrics{IncompleteRuns: 1, LatencyP95MS: float64Ptr(10)}, incompleteReport)
+	if incompleteEval.Passed {
+		t.Fatal("incomplete runs must fail every regression gate")
+	}
+	var incompleteCheck *ThresholdCheck
+	for i := range incompleteEval.Checks {
+		if incompleteEval.Checks[i].Name == "incomplete_runs" {
+			incompleteCheck = &incompleteEval.Checks[i]
+		}
+	}
+	if incompleteCheck == nil || incompleteCheck.Passed || incompleteCheck.Actual == nil || *incompleteCheck.Actual != 1 || !strings.Contains(incompleteCheck.Reason, "did not complete") {
+		t.Fatalf("incomplete runs check missing or wrong: %+v", incompleteCheck)
 	}
 	passing := &Thresholds{
 		SchemaVersion:     SchemaVersion,
@@ -694,6 +892,12 @@ func TestThresholdsValidationAndEvaluation(t *testing.T) {
 		t.Fatal("failing thresholds passed")
 	}
 	for _, check := range failing.Checks {
+		if check.Name == "incomplete_runs" {
+			if !check.Passed {
+				t.Fatalf("incomplete_runs check unexpectedly failed with zero incomplete runs: %+v", check)
+			}
+			continue
+		}
 		if check.Passed {
 			t.Fatalf("check unexpectedly passed: %+v", check)
 		}

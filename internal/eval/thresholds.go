@@ -135,11 +135,26 @@ func validateFiniteInRange(name string, value, min, max float64) error {
 }
 
 // EvaluateThresholds evaluates every configured threshold against metrics.
+// Regression gates always require zero incomplete (failed/skipped) runs and
+// fail closed when any report did not complete.
 func EvaluateThresholds(metrics Metrics, thresholds *Thresholds) ThresholdReport {
 	report := ThresholdReport{Passed: true}
 	if thresholds == nil {
 		return report
 	}
+	incompleteActual := float64(metrics.IncompleteRuns)
+	incompleteCheck := ThresholdCheck{
+		Name:       "incomplete_runs",
+		Comparison: "max",
+		Limit:      0,
+		Actual:     &incompleteActual,
+		Passed:     metrics.IncompleteRuns == 0,
+	}
+	if !incompleteCheck.Passed {
+		incompleteCheck.Reason = fmt.Sprintf("%d saved report(s) did not complete (failed or skipped); regression gate fails closed", metrics.IncompleteRuns)
+		report.Passed = false
+	}
+	report.Checks = append(report.Checks, incompleteCheck)
 	add := func(name, comparison string, limit float64, actual *float64, unavailableReason string) {
 		check := ThresholdCheck{Name: name, Comparison: comparison, Limit: limit, Actual: actual}
 		switch {

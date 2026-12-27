@@ -79,8 +79,9 @@ Use this form to store metadata that Minao's raw review JSON does not contain:
 }
 ```
 
-`result` is the normal Minao `ReviewResult` JSON contract. Unknown fields in
-the envelope and metadata are rejected.
+`result` is the normal Minao `ReviewResult` JSON contract. The envelope
+`schema_version` must be `1`; unsupported versions are rejected. Unknown fields
+in the envelope and metadata are rejected.
 
 ### Raw saved Minao reports
 
@@ -126,19 +127,27 @@ Matching is deterministic and order-independent:
 4. **Duplicates** are unmatched findings that repeat an exact normalized
    path/line/description signature or match a label that already has a match.
 5. **False positives** are all other unmatched findings.
-6. **False approval** is a `pass` verdict on a known-bad/non-pass case, on a
-   failed/skipped result, or alongside findings or limitations.
+6. **Non-completed reports:** a `failed` or `skipped` result is never matched.
+   Its findings cannot earn matching credit; every expected finding stays
+   unmatched and reported findings are counted as false positives (or duplicates
+   for exact repeated signatures). Each non-completed report increments
+   `incomplete_runs` and `false_approvals`, so clean and known-bad non-completed
+   reports both score `0` precision and `0` recall instead of passing perfectly.
+7. **False approval** is any non-completed (`failed`/`skipped`) report, a `pass`
+   verdict on a known-bad/non-pass case, or a `pass` verdict alongside findings
+   or limitations.
 
 ## Metrics
 
 | Metric | Definition |
 | --- | --- |
-| Precision | `matched / reported`; duplicates and false positives both lower precision. With zero reported findings precision is `1`. |
-| Recall | `matched / expected`; clean cases with zero expected findings have recall `1`. |
+| Precision | `matched / (reported + incomplete_runs)`; duplicates, false positives, and incomplete runs all lower precision. With zero denominator precision is `1`. |
+| Recall | `matched / (expected + incomplete_runs)`; completed clean cases with zero expected findings have recall `1`; non-completed clean cases have recall `0`. |
 | Critical recall | `matched critical / expected critical`; `null` when the scored corpus has no critical labels. |
 | Location accuracy | `accurate matches / all matches`; `null` when nothing matched. |
 | Duplicate findings | Findings classified as duplicates. |
-| False approvals | Runs that approved a non-clean or inconsistent case. |
+| False approvals | Non-completed runs plus runs that approved a non-clean or inconsistent case. |
+| Incomplete runs | Reports whose status is `failed` or `skipped`; they cannot match findings or earn a passing gate. |
 | Fix success | `successful fix attempts / attempts with known outcome`; `null` when no known attempt exists. |
 | P95 latency | Nearest-rank 95th percentile of per-run `latency_ms` (or inferred attempt duration sum). `null` with zero samples. |
 | Token usage per valid finding | Sum of normalized tokens divided by matched findings, over runs that supplied tokens. `null` when tokens are absent or those runs had no valid findings. |
@@ -179,10 +188,13 @@ Pass `--thresholds <file>` to gate a report set:
 ```
 
 All fields except `schema_version` are optional. Rates must be in `[0, 1]`;
-counts and maxima must be non-negative finite numbers. A configured threshold
-fails closed when its metric is unavailable, with an explicit reason in the
-report. `internal/eval/testdata/thresholds.json` is the reference gate used by
-the offline tests.
+counts and maxima must be non-negative finite numbers. Every regression gate
+also includes an implicit `incomplete_runs` check requiring zero failed/skipped
+reports, so any non-completed report fails closed even if no other threshold
+would catch it. A configured threshold fails closed when its metric is
+unavailable, with an explicit reason in the report.
+`internal/eval/testdata/thresholds.json` is the reference gate used by the
+offline tests.
 
 ## Commands
 

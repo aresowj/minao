@@ -101,6 +101,7 @@ func scoreCase(c Case, report Report, lineTolerance int) CaseResult {
 		}
 	}
 
+	incomplete := result.Status != review.StatusCompleted
 	assigned := make([]bool, len(findings))
 	matchForExpected := make([]int, len(c.ExpectedFindings))
 	for i := range matchForExpected {
@@ -108,39 +109,47 @@ func scoreCase(c Case, report Report, lineTolerance int) CaseResult {
 	}
 	matches := make([]Match, 0, len(c.ExpectedFindings))
 	unmatchedExpected := make([]string, 0, len(c.ExpectedFindings))
-	for expectedIndex, expected := range c.ExpectedFindings {
-		bestIndex := -1
-		bestAccurate := false
-		bestDistance := 0
-		bestRank := 0
-		for findingIndex, finding := range findings {
-			if assigned[findingIndex] || !findingMatchesExpected(finding, expected) {
+	if incomplete {
+		// A failed or skipped report is not a completed review: its findings
+		// cannot earn matching credit, and every expected finding stays missed.
+		for _, expected := range c.ExpectedFindings {
+			unmatchedExpected = append(unmatchedExpected, expected.ID)
+		}
+	} else {
+		for expectedIndex, expected := range c.ExpectedFindings {
+			bestIndex := -1
+			bestAccurate := false
+			bestDistance := 0
+			bestRank := 0
+			for findingIndex, finding := range findings {
+				if assigned[findingIndex] || !findingMatchesExpected(finding, expected) {
+					continue
+				}
+				accurate, distance := locationMatch(finding, expected, lineTolerance)
+				rank := distance
+				if distance < 0 {
+					rank = math.MaxInt / 2
+				}
+				if bestIndex == -1 || rank < bestRank || (rank == bestRank && findingIndex < bestIndex) {
+					bestIndex = findingIndex
+					bestAccurate = accurate
+					bestDistance = distance
+					bestRank = rank
+				}
+			}
+			if bestIndex == -1 {
+				unmatchedExpected = append(unmatchedExpected, expected.ID)
 				continue
 			}
-			accurate, distance := locationMatch(finding, expected, lineTolerance)
-			rank := distance
-			if distance < 0 {
-				rank = math.MaxInt / 2
-			}
-			if bestIndex == -1 || rank < bestRank || (rank == bestRank && findingIndex < bestIndex) {
-				bestIndex = findingIndex
-				bestAccurate = accurate
-				bestDistance = distance
-				bestRank = rank
-			}
+			assigned[bestIndex] = true
+			matchForExpected[expectedIndex] = bestIndex
+			matches = append(matches, Match{
+				ExpectedID:       expected.ID,
+				Finding:          refs[bestIndex],
+				LocationAccurate: bestAccurate,
+				LineDistance:     bestDistance,
+			})
 		}
-		if bestIndex == -1 {
-			unmatchedExpected = append(unmatchedExpected, expected.ID)
-			continue
-		}
-		assigned[bestIndex] = true
-		matchForExpected[expectedIndex] = bestIndex
-		matches = append(matches, Match{
-			ExpectedID:       expected.ID,
-			Finding:          refs[bestIndex],
-			LocationAccurate: bestAccurate,
-			LineDistance:     bestDistance,
-		})
 	}
 
 	seenSignatures := make(map[string]bool, len(findings))
@@ -175,8 +184,11 @@ func scoreCase(c Case, report Report, lineTolerance int) CaseResult {
 			metrics.CriticalMatched++
 		}
 	}
-	metrics.Precision = ratioOrOne(metrics.MatchedFindings, metrics.ReportedFindings)
-	metrics.Recall = ratioOrOne(metrics.MatchedFindings, metrics.ExpectedFindings)
+	if incomplete {
+		metrics.IncompleteRuns = 1
+	}
+	metrics.Precision = ratioOrOne(metrics.MatchedFindings, metrics.ReportedFindings+metrics.IncompleteRuns)
+	metrics.Recall = ratioOrOne(metrics.MatchedFindings, metrics.ExpectedFindings+metrics.IncompleteRuns)
 	if metrics.CriticalFindings > 0 {
 		metrics.CriticalRecall = ratio(metrics.CriticalMatched, metrics.CriticalFindings)
 	}
@@ -241,6 +253,7 @@ func scoreCase(c Case, report Report, lineTolerance int) CaseResult {
 		Source:            c.Source,
 		ReportPath:        report.SourcePath,
 		ExpectedVerdict:   string(c.ExpectedVerdict),
+		Status:            string(result.Status),
 		Verdict:           string(result.Verdict),
 		Dimensions:        dimensions,
 		Run:               runSummary,
@@ -255,13 +268,13 @@ func scoreCase(c Case, report Report, lineTolerance int) CaseResult {
 }
 
 func detectFalseApproval(c Case, result review.ReviewResult) bool {
+	if result.Status != review.StatusCompleted {
+		return true
+	}
 	if result.Verdict != review.VerdictPass {
 		return false
 	}
 	if !c.Clean || len(c.ExpectedFindings) > 0 || c.ExpectedVerdict != review.VerdictPass {
-		return true
-	}
-	if result.Status != review.StatusCompleted {
 		return true
 	}
 	if len(result.Findings) > 0 || len(result.Limitations) > 0 {
@@ -420,6 +433,7 @@ func aggregateCases(cases []CaseResult) Metrics {
 		metrics.DuplicateFindings += item.Metrics.DuplicateFindings
 		metrics.CriticalMatched += item.Metrics.CriticalMatched
 		metrics.FalseApprovals += item.Metrics.FalseApprovals
+		metrics.IncompleteRuns += item.Metrics.IncompleteRuns
 		metrics.FixAttempts += item.Metrics.FixAttempts
 		metrics.FixSuccesses += item.Metrics.FixSuccesses
 		for _, match := range item.Matches {
@@ -443,8 +457,8 @@ func aggregateCases(cases []CaseResult) Metrics {
 			metrics.MissingData[field] += count
 		}
 	}
-	metrics.Precision = ratioOrOne(metrics.MatchedFindings, metrics.ReportedFindings)
-	metrics.Recall = ratioOrOne(metrics.MatchedFindings, metrics.ExpectedFindings)
+	metrics.Precision = ratioOrOne(metrics.MatchedFindings, metrics.ReportedFindings+metrics.IncompleteRuns)
+	metrics.Recall = ratioOrOne(metrics.MatchedFindings, metrics.ExpectedFindings+metrics.IncompleteRuns)
 	if metrics.CriticalFindings > 0 {
 		metrics.CriticalRecall = ratio(metrics.CriticalMatched, metrics.CriticalFindings)
 	}
