@@ -94,17 +94,33 @@ func relativePolicyCandidates(arg, canonical string) []string {
 }
 
 func (s *collectState) checkExplicitDirectory(arg, canonical string) privacy.PathDecision {
-	candidates := relativePolicyCandidates(arg, canonical)
-	for _, candidate := range candidates {
+	abs, absErr := filepath.Abs(arg)
+	if absErr != nil {
+		abs = arg
+	}
+	// Secret directory/file names are checked across every component of the
+	// absolute argument and resolved symlink target, even when those ancestors
+	// are above cwd. Generated/vendor directory names are excluded from these
+	// host-path checks and applied only to the selected root basename below.
+	secretChecks := []string{
+		filepath.ToSlash(abs),
+		cleanPolicyPath(canonical),
+		cleanPolicyPath(arg),
+	}
+	for _, candidate := range secretChecks {
+		if candidate == "" {
+			continue
+		}
 		if decision := privacy.ClassifySensitivePath(candidate, true); decision.Excluded {
 			return decision
 		}
 	}
-	// Generated/vendor directory names apply to the selected root's own
-	// basename, never to host ancestors above it.
 	var roots []string
 	if cleanedArg := cleanPolicyPath(arg); cleanedArg != "" && !filepath.IsAbs(arg) && cleanedArg != "." {
 		roots = appendUniqueValues(roots, path.Base(cleanedArg))
+	}
+	if cleanedAbs := cleanPolicyPath(abs); cleanedAbs != "" {
+		roots = appendUniqueValues(roots, path.Base(cleanedAbs))
 	}
 	if cleanedCanonical := cleanPolicyPath(canonical); cleanedCanonical != "" {
 		roots = appendUniqueValues(roots, path.Base(cleanedCanonical))
@@ -114,7 +130,7 @@ func (s *collectState) checkExplicitDirectory(arg, canonical string) privacy.Pat
 			return decision
 		}
 	}
-	for _, candidate := range candidates {
+	for _, candidate := range relativePolicyCandidates(arg, canonical) {
 		if s.policy.Excluded(candidate, true) {
 			return privacy.PathDecision{Excluded: true, Reason: "excluded path"}
 		}
@@ -123,46 +139,63 @@ func (s *collectState) checkExplicitDirectory(arg, canonical string) privacy.Pat
 }
 
 func (s *collectState) checkExplicitFile(arg, resolved string) privacy.PathDecision {
-	var relativeCandidates []string
 	cleanedArg := cleanPolicyPath(arg)
+	abs, absErr := filepath.Abs(arg)
+	if absErr != nil {
+		abs = arg
+	}
+	// Generated/vendor directory names apply only to the argument-visible
+	// relative path for relative inputs or the basename for absolute inputs.
+	// Never classify cwd-relative ancestors for an absolute argument.
+	var builtinCandidates []string
 	if cleanedArg != "" {
 		if filepath.IsAbs(arg) {
-			if wd, err := os.Getwd(); err == nil {
-				if rel, relErr := filepath.Rel(wd, resolved); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-					relativeCandidates = appendUniqueValues(relativeCandidates, filepath.ToSlash(rel))
-				}
-			}
+			builtinCandidates = appendUniqueValues(builtinCandidates, path.Base(cleanedArg))
 		} else {
-			relativeCandidates = appendUniqueValues(relativeCandidates, cleanedArg)
-		}
-	}
-	if wd, err := os.Getwd(); err == nil && resolved != "" {
-		if rel, relErr := filepath.Rel(wd, resolved); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			relativeCandidates = appendUniqueValues(relativeCandidates, filepath.ToSlash(rel))
+			builtinCandidates = appendUniqueValues(builtinCandidates, cleanedArg)
 		}
 	}
 	if resolved != "" {
-		relativeCandidates = appendUniqueValues(relativeCandidates, path.Base(filepath.ToSlash(filepath.Clean(resolved))))
+		builtinCandidates = appendUniqueValues(builtinCandidates, path.Base(filepath.ToSlash(filepath.Clean(resolved))))
 	}
-	// Excluded generated directories only apply within the visible relative
-	// path; host ancestors above an explicit absolute path are ignored.
-	for _, candidate := range relativeCandidates {
+	for _, candidate := range builtinCandidates {
 		if decision := privacy.ClassifyPath(candidate, false); decision.Excluded {
 			return decision
 		}
 	}
-	// Secret directory/file names are checked consistently across every
-	// component, including absolute path components and resolved symlink targets.
-	absoluteChecks := []string{cleanedArg, cleanPolicyPath(resolved)}
-	if abs, err := filepath.Abs(arg); err == nil {
-		absoluteChecks = append(absoluteChecks, filepath.ToSlash(abs))
-	}
-	for _, candidate := range absoluteChecks {
+	// Secret directory/file names apply consistently to every component,
+	// including absolute paths and resolved symlink targets outside cwd.
+	for _, candidate := range []string{cleanedArg, cleanPolicyPath(resolved), filepath.ToSlash(abs)} {
+		if candidate == "" {
+			continue
+		}
 		if decision := privacy.ClassifySensitivePath(candidate, false); decision.Excluded {
 			return decision
 		}
 	}
-	for _, candidate := range relativeCandidates {
+	// Trusted exclusions may use argument-visible or cwd-relative paths.
+	var trustedCandidates []string
+	if cleanedArg != "" {
+		if filepath.IsAbs(arg) {
+			trustedCandidates = appendUniqueValues(trustedCandidates, path.Base(cleanedArg))
+		} else {
+			trustedCandidates = appendUniqueValues(trustedCandidates, cleanedArg)
+		}
+	}
+	if resolved != "" {
+		trustedCandidates = appendUniqueValues(trustedCandidates, path.Base(filepath.ToSlash(filepath.Clean(resolved))))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		for _, target := range []string{resolved, abs} {
+			if target == "" {
+				continue
+			}
+			if rel, relErr := filepath.Rel(wd, target); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				trustedCandidates = appendUniqueValues(trustedCandidates, filepath.ToSlash(rel))
+			}
+		}
+	}
+	for _, candidate := range trustedCandidates {
 		if s.policy.Excluded(candidate, false) {
 			return privacy.PathDecision{Excluded: true, Reason: "excluded path"}
 		}

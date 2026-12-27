@@ -722,3 +722,68 @@ func TestCollectMaterialIgnoresHostAncestorExcludedDirectoryNames(t *testing.T) 
 		t.Fatalf("explicit absolute under ancestors = %+v", got)
 	}
 }
+
+func TestCollectPrivacyFiltersAbsoluteSecretDirectoriesAndOutsideCwdSymlinks(t *testing.T) {
+	const secret = "synthetic-absolute-secret-864"
+	base := t.TempDir()
+	cwd := t.TempDir()
+	writeMaterialFile(t, cwd, "safe.txt", []byte("safe\n"))
+	t.Chdir(cwd)
+	secretApps := []string{
+		filepath.Join(base, "secrets", "app"),
+		filepath.Join(base, "credentials", "app"),
+	}
+	for i, secretApp := range secretApps {
+		writeMaterialFile(t, secretApp, "notes.txt", []byte("API_KEY="+secret+"\n"))
+		for _, input := range []string{secretApp, filepath.Join(cwd, "linked-secret-"+string(rune('a'+i)))} {
+			if input != secretApp {
+				if err := os.Symlink(secretApp, input); err != nil {
+					t.Fatalf("symlink: %v", err)
+				}
+			}
+			ctx, err := collectMaterial(t, Options{Inputs: []string{input, "safe.txt"}})
+			if err != nil {
+				t.Fatalf("Collect(%q): %v", input, err)
+			}
+			got := labelSet(ctx)
+			if len(got) != 1 || got["safe.txt"] != "safe\n" {
+				t.Fatalf("Collect(%q) collected secret directory content: %+v", input, got)
+			}
+			joined := strings.Join(ctx.Limitations, "\n")
+			if strings.Contains(joined, secret) || !strings.Contains(joined, "skipped secret directory") {
+				t.Fatalf("Collect(%q) limitations = %q", input, joined)
+			}
+		}
+	}
+}
+
+func TestCollectExplicitAbsolutePathAboveGeneratedAncestorsAndTrustedExclusions(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "build", "target", "app")
+	writeMaterialFile(t, root, "notes.txt", []byte("safe notes\n"))
+	t.Chdir(base)
+	absFile := filepath.Join(root, "notes.txt")
+
+	ctx, err := collectMaterial(t, Options{Inputs: []string{absFile}})
+	if err != nil {
+		t.Fatalf("Collect absolute file from parent above build/target: %v", err)
+	}
+	wantLabel := filepath.ToSlash(absFile)
+	if got := labelSet(ctx); got[wantLabel] != "safe notes\n" {
+		t.Fatalf("absolute file labels = %+v, want %q", got, wantLabel)
+	}
+
+	ctx, err = collectMaterial(t, Options{Inputs: []string{root}})
+	if err != nil {
+		t.Fatalf("Collect absolute directory from parent above build/target: %v", err)
+	}
+	if len(ctx.Text) != 1 || !strings.Contains(ctx.Text[0].Text, "safe notes") {
+		t.Fatalf("absolute directory collection = %+v", ctx.Text)
+	}
+
+	_, err = collectMaterial(t, Options{
+		Inputs:     []string{absFile},
+		Exclusions: []string{"build/target/app/notes.txt"},
+	})
+	assertInvalidError(t, err, "no review material collected")
+}

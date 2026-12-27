@@ -81,13 +81,18 @@ type PathDecision struct {
 	Reason string
 }
 
-// IsSecretFile reports whether a basename is a built-in sensitive file.
+// IsSecretFile reports whether a final file basename is a built-in sensitive
+// file. Template-ish .env names are allowed only as final files.
 func IsSecretFile(name string) bool {
+	return isSecretComponent(name, true)
+}
+
+func isSecretComponent(name string, allowEnvTemplates bool) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if secretFileNames[lower] {
 		return true
 	}
-	if strings.HasPrefix(lower, ".env") && !allowedEnvTemplates[lower] {
+	if strings.HasPrefix(lower, ".env") && !(allowEnvTemplates && allowedEnvTemplates[lower]) {
 		return true
 	}
 	if strings.HasPrefix(lower, "secret.") || strings.HasPrefix(lower, "secrets.") {
@@ -137,10 +142,13 @@ func classifyPath(rel string, isDir, includeExcludedDirs bool) PathDecision {
 		if secretDirectoryNames[lower] {
 			return PathDecision{Excluded: true, Reason: "secret directory"}
 		}
-		if IsSecretFile(part) {
-			if i == len(parts)-1 && !isDir {
+		if i == len(parts)-1 && !isDir {
+			if IsSecretFile(part) {
 				return PathDecision{Excluded: true, Reason: "secret file"}
 			}
+			continue
+		}
+		if isSecretComponent(part, false) {
 			return PathDecision{Excluded: true, Reason: "secret directory"}
 		}
 	}
