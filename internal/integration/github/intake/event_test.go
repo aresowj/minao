@@ -273,7 +273,7 @@ func TestParseCommentLegacyCases(t *testing.T) {
 		ignored  bool
 		autoFix  bool
 	}{
-		{"/review", "commandcode", false, false, false},
+		{"/review", "opencode", false, false, false},
 		{"/review provider=anthropic", "anthropic", true, false, false},
 		{"/review --provider deepseek", "deepseek", true, false, false},
 		{"/review --provider=openrouter", "openrouter", true, false, false},
@@ -284,7 +284,7 @@ func TestParseCommentLegacyCases(t *testing.T) {
 		{"/review --fix provider=anthropic", "anthropic", true, false, true},
 		{"/review provider=deepseek model=gpt-fake effort=high", "deepseek", true, true, false},
 		{"/review --model fake deepseek --effort high", "deepseek", true, true, false},
-		{"/review --effort high --fix", "commandcode", false, true, true},
+		{"/review --effort high --fix", "opencode", false, true, true},
 		{"/review provider=OPENCODE-GO", "opencode-go", true, false, false},
 		{"Please take a look\n\n  /review provider=opencode  \r\nThanks", "opencode", true, false, false},
 		{"prefix /review deepseek trailing words", "deepseek", true, false, false},

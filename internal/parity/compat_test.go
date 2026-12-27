@@ -122,13 +122,13 @@ func TestRoutingCompatibility(t *testing.T) {
 		t.Fatalf("DefaultRegistry: %v", err)
 	}
 	wantFallback := []provider.FallbackEntry{
+		{Provider: "opencode", Model: "opencode/deepseek-v4.1-flash"},
 		{Provider: "commandcode", Model: "commandcode/deepseek/deepseek-v4.1-flash"},
 		{Provider: "opencode-go", Model: "opencode-go/deepseek-v4.1-flash"},
-		{Provider: "opencode", Model: "opencode/muse-ember-1.1-free"},
 		{Provider: "openrouter", Model: "openrouter/deepseek/deepseek-v4.1-flash"},
 		{Provider: "deepseek", Model: "deepseek/deepseek-flash"},
 	}
-	if reg.DefaultProvider != "commandcode" || reg.AllowCommentModelOverride {
+	if reg.DefaultProvider != "opencode" || reg.AllowCommentModelOverride {
 		t.Fatalf("unexpected registry defaults: default=%q override=%v", reg.DefaultProvider, reg.AllowCommentModelOverride)
 	}
 	if len(reg.FallbackList) != len(wantFallback) {
@@ -158,8 +158,8 @@ func TestRoutingCompatibility(t *testing.T) {
 		ignored        bool
 		autoFix        bool
 	}{
-		{"/review", "commandcode", false, false, false},
-		{"/review --fix", "commandcode", false, false, true},
+		{"/review", "opencode", false, false, false},
+		{"/review --fix", "opencode", false, false, true},
 		{"/review provider=anthropic", "anthropic", true, false, false},
 		{"/review --provider deepseek", "deepseek", true, false, false},
 		{"/review --provider=openrouter", "openrouter", true, false, false},
@@ -167,7 +167,7 @@ func TestRoutingCompatibility(t *testing.T) {
 		{"/review opencode-go", "opencode-go", true, false, false},
 		{"/review provider=deepseek model=fake effort=high", "deepseek", true, true, false},
 		{"/review --model fake deepseek --effort high", "deepseek", true, true, false},
-		{"/review --effort high --fix", "commandcode", false, true, true},
+		{"/review --effort high --fix", "opencode", false, true, true},
 	}
 	for _, tc := range commentCases {
 		got, err := intake.ParseComment(tc.body)

@@ -334,6 +334,8 @@ func TestLoadTrustedProjectOverlayRules(t *testing.T) {
 		{"extra provider remote http", `{"version":1,"providers":{"x":{"harness":"http","model":"x/y","baseURL":"http://example.com/v1"}}}`, "loopback", ""},
 		{"extra http missing baseURL", `{"version":1,"providers":{"x":{"harness":"http","model":"x/y"}}}`, "requires baseURL", ""},
 		{"extra codex with baseURL", `{"version":1,"providers":{"x":{"harness":"codex","model":"x/y","baseURL":"https://example.test/v1"}}}`, "may not declare baseURL", ""},
+		{"Claude OAuth as HTTP key", `{"version":1,"providers":{"x":{"harness":"http","model":"x/y","baseURL":"https://example.test/v1","authEnvVars":["CLAUDE_CODE_OAUTH_TOKEN"]}}}`, "reserved for Claude Code", ""},
+		{"Claude OAuth as Codex credential", `{"version":1,"providers":{"x":{"harness":"codex","model":"x/y","authEnvVars":["CLAUDE_CODE_OAUTH_TOKEN"]}}}`, "reserved for Claude Code", ""},
 		{"provider secret as env value", `{"version":1,"providers":{"x":{"harness":"http","model":"x/y","baseURL":"https://example.test/v1","authEnvVars":["sk-live-secret-12345"]}}}`, "environment variable names", "sk-live-secret-12345"},
 		{"unknown provider selection", `{"version":1,"provider":"nope"}`, "Unsupported provider", ""},
 		{"malformed model options", `{"version":1,"modelOptions":"not-an-object"}`, "model options", ""},

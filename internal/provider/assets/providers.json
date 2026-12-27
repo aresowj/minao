@@ -1,9 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "version": 2,
-  "defaultProvider": "commandcode",
+  "defaultProvider": "opencode",
   "allowCommentModelOverride": false,
   "fallbackList": [
+    {
+      "provider": "opencode",
+      "model": "opencode/deepseek-v4.1-flash"
+    },
     {
       "provider": "commandcode",
       "model": "commandcode/deepseek/deepseek-v4.1-flash"
@@ -11,10 +15,6 @@
     {
       "provider": "opencode-go",
       "model": "opencode-go/deepseek-v4.1-flash"
-    },
-    {
-      "provider": "opencode",
-      "model": "opencode/muse-ember-1.1-free"
     },
     {
       "provider": "openrouter",
@@ -150,8 +150,8 @@
       "displayName": "OpenCode",
       "harness": "opencode",
       "openWeight": true,
-      "model": "opencode/muse-ember-1.1-free",
-      "modelNote": "Muse Ember 1.1 Free via OpenCode",
+      "model": "opencode/deepseek-v4.1-flash",
+      "modelNote": "DeepSeek v4.1 Flash via OpenCode",
       "effort": "default",
       "authEnvVars": [
         "OPENCODE_API_KEY"

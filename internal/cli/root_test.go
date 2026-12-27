@@ -239,7 +239,7 @@ func TestProvidersListsRegistryOffline(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &parsed); err != nil {
 		t.Fatalf("providers stdout is not JSON: %v\n%s", err, stdout)
 	}
-	if parsed.DefaultProvider != "commandcode" || len(parsed.Providers) != 6 {
+	if parsed.DefaultProvider != "opencode" || len(parsed.Providers) != 6 {
 		t.Fatalf("providers output = %+v", parsed)
 	}
 	for _, p := range parsed.Providers {

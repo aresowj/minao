@@ -89,7 +89,7 @@ func TestEmbeddedRegistryDefaults(t *testing.T) {
 	if reg.Version != RegistryVersion || RegistryVersion != 2 {
 		t.Fatalf("version = %d, want 2", reg.Version)
 	}
-	if reg.DefaultProvider != "commandcode" {
+	if reg.DefaultProvider != "opencode" {
 		t.Fatalf("defaultProvider = %q", reg.DefaultProvider)
 	}
 	if reg.AllowCommentModelOverride {
@@ -111,9 +111,9 @@ func TestEmbeddedRegistryDefaults(t *testing.T) {
 		t.Fatalf("providers = %v, want %v", gotProviders, wantProviders)
 	}
 	wantFallback := []FallbackEntry{
+		{Provider: "opencode", Model: "opencode/deepseek-v4.1-flash"},
 		{Provider: "commandcode", Model: "commandcode/deepseek/deepseek-v4.1-flash"},
 		{Provider: "opencode-go", Model: "opencode-go/deepseek-v4.1-flash"},
-		{Provider: "opencode", Model: "opencode/muse-ember-1.1-free"},
 		{Provider: "openrouter", Model: "openrouter/deepseek/deepseek-v4.1-flash"},
 		{Provider: "deepseek", Model: "deepseek/deepseek-flash"},
 	}
@@ -136,7 +136,7 @@ func TestEmbeddedRegistryDefaults(t *testing.T) {
 	expectedModels := map[string]string{
 		"commandcode": "commandcode/deepseek/deepseek-v4.1-flash",
 		"deepseek":    "deepseek/deepseek-flash",
-		"opencode":    "opencode/muse-ember-1.1-free",
+		"opencode":    "opencode/deepseek-v4.1-flash",
 		"opencode-go": "opencode-go/deepseek-v4.1-flash",
 		"openrouter":  "openrouter/deepseek/deepseek-v4.1-flash",
 	}
@@ -289,6 +289,17 @@ func TestProviderValidationAndAliases(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Claude OAuth cannot be an HTTP probe credential", func(t *testing.T) {
+		candidate := mustDefaultRegistry(t)
+		p := candidate.Providers["anthropic"]
+		p.ProbeEnvVar = "CLAUDE_CODE_OAUTH_TOKEN"
+		p.AuthProbe.EnvVar = p.ProbeEnvVar
+		candidate.Providers["anthropic"] = p
+		if err := candidate.Validate(); err == nil || !strings.Contains(err.Error(), "reserved for Claude Code") {
+			t.Fatalf("Validate error = %v", err)
+		}
+	})
 
 	t.Run("open weight invariant", func(t *testing.T) {
 		candidate := mustDefaultRegistry(t)
@@ -459,14 +470,14 @@ func TestInferProviderForModel(t *testing.T) {
 	cases := map[string]string{
 		"opus":                                     "anthropic",
 		"deepseek/deepseek-flash":                  "deepseek",
-		"opencode/muse-ember-1.1-free":             "opencode",
+		"opencode/deepseek-v4.1-flash":             "opencode",
 		"opencode-go/deepseek-v4.1-flash":          "opencode-go",
 		"openrouter/deepseek/deepseek-v4.1-flash":  "openrouter",
 		"commandcode/deepseek/deepseek-v4.1-flash": "commandcode",
 		"openrouter/custom/model#high":             "openrouter",
 		"anthropic/opus":                           "anthropic",
 		"fast/custom-model":                        "openrouter",
-		"unknown-namespace/unknown-model":          "commandcode",
+		"unknown-namespace/unknown-model":          "opencode",
 	}
 	for model, want := range cases {
 		if got := reg.InferProviderForModel(model); got != want {
@@ -518,7 +529,7 @@ func TestResolveProviderExplicitAndRepo(t *testing.T) {
 
 	selection, err = ResolveProvider(context.Background(), reg, ResolveInput{
 		RepoProvider: "opencode",
-		RepoModel:    "opencode/muse-ember-1.1-free",
+		RepoModel:    "opencode/deepseek-v4.1-flash",
 	}, discovery)
 	if err != nil || selection.Provider != "opencode" || selection.Source != "repo_var" || selection.FallbackUsed {
 		t.Fatalf("repo selection: %+v, %v", selection, err)
@@ -557,12 +568,12 @@ func TestResolveProviderFallbackAndAttempts(t *testing.T) {
 
 	t.Run("first candidate", func(t *testing.T) {
 		discovery := newFakeDiscovery()
-		discovery.env["COMMANDCODE_API_KEY"] = true
+		discovery.env["OPENCODE_API_KEY"] = true
 		selection, err := ResolveProvider(context.Background(), reg, ResolveInput{}, discovery)
 		if err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if selection.Provider != "commandcode" || selection.Model != "commandcode/deepseek/deepseek-v4.1-flash" ||
+		if selection.Provider != "opencode" || selection.Model != "opencode/deepseek-v4.1-flash" ||
 			selection.Harness != "opencode" || selection.Source != "fallback" || !selection.FallbackUsed {
 			t.Fatalf("selection = %+v", selection)
 		}
@@ -574,11 +585,11 @@ func TestResolveProviderFallbackAndAttempts(t *testing.T) {
 		}
 	})
 
-	t.Run("OPENCODE_API_KEY resolves commandcode first", func(t *testing.T) {
+	t.Run("commandcode follows unavailable opencode", func(t *testing.T) {
 		discovery := newFakeDiscovery()
-		discovery.env["OPENCODE_API_KEY"] = true
+		discovery.env["COMMANDCODE_API_KEY"] = true
 		selection, err := ResolveProvider(context.Background(), reg, ResolveInput{}, discovery)
-		if err != nil || selection.Provider != "commandcode" {
+		if err != nil || selection.Provider != "commandcode" || len(selection.Attempts) != 2 {
 			t.Fatalf("selection = %+v, %v", selection, err)
 		}
 	})
@@ -773,7 +784,8 @@ func TestCheckCandidateUsabilityDiscoveryRules(t *testing.T) {
 		discovery.env["ANTHROPIC_API_KEY"] = true
 		discovery.defaultProbe = ProbeResult{OK: true, Reason: "credential valid"}
 		ok, _ := CheckCandidateUsability(ctx, reg, "anthropic", "opus", discovery, CheckOptions{})
-		if !ok || len(discovery.probeCalls) != 1 || discovery.probeCalls[0].Probe.Header != "x-api-key" {
+		if !ok || len(discovery.probeCalls) != 1 || discovery.probeCalls[0].Probe.Header != "x-api-key" ||
+			discovery.probeCalls[0].Probe.EnvVar != "ANTHROPIC_API_KEY" {
 			t.Fatalf("anthropic api probe: ok=%v calls=%+v", ok, discovery.probeCalls)
 		}
 		// A failed API-key probe fails even if a Claude profile path exists.
@@ -833,7 +845,7 @@ func TestNextProvider(t *testing.T) {
 	selection, err = NextProvider(ctx, reg, []string{
 		"commandcode:commandcode/deepseek/deepseek-v4.1-flash",
 		"opencode-go:opencode-go/deepseek-v4.1-flash",
-		"opencode:opencode/muse-ember-1.1-free",
+		"opencode:opencode/deepseek-v4.1-flash",
 	}, discovery, CheckOptions{})
 	if err != nil || selection.Provider != "openrouter" {
 		t.Fatalf("excluded selection = %+v, %v", selection, err)

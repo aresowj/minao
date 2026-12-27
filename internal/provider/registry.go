@@ -517,6 +517,9 @@ func validateProviderEntry(r *Registry, name string, p Provider) error {
 		if err := validateEnvName(env); err != nil {
 			return fmt.Errorf("provider %q authEnvVars must contain environment variable names, not values", name)
 		}
+		if env == "CLAUDE_CODE_OAUTH_TOKEN" && (p.Harness != "claude" || p.ProbeEnvVar == env) {
+			return fmt.Errorf("provider %q: CLAUDE_CODE_OAUTH_TOKEN is reserved for Claude Code and cannot be used for API probes", name)
+		}
 		if authEnvSet[env] {
 			return fmt.Errorf("provider %q authEnvVars contains duplicate %s", name, env)
 		}

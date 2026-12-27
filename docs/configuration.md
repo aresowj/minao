@@ -81,10 +81,10 @@ The following are always denied:
 ```json
 {
   "version": 2,
-  "defaultProvider": "commandcode",
+  "defaultProvider": "opencode",
   "allowCommentModelOverride": false,
   "fallbackList": [
-    { "provider": "commandcode", "model": "commandcode/deepseek/deepseek-v4.1-flash" }
+    { "provider": "opencode", "model": "opencode/deepseek-v4.1-flash" }
   ],
   "allowedCommentAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
   "reviewLabels": { "ai-review:anthropic": "anthropic" },
@@ -164,13 +164,13 @@ Invariants validated by `Registry.Validate()` and `ValidateProvider`:
 
 ### Built-in providers
 
-The six original providers are preserved with the original fallback order:
+Automatic selection tries the available providers in fallback order.
 
 | Provider | Harness | Model | Notes |
 |---|---|---|---|
-| `commandcode` *(default)* | `opencode` | `commandcode/deepseek/deepseek-v4.1-flash` | fallback 1 |
-| `opencode-go` | `opencode` | `opencode-go/deepseek-v4.1-flash` | fallback 2 |
-| `opencode` | `opencode` | `opencode/muse-ember-1.1-free` | fallback 3 |
+| `opencode` *(default)* | `opencode` | `opencode/deepseek-v4.1-flash` | fallback 1 |
+| `commandcode` | `opencode` | `commandcode/deepseek/deepseek-v4.1-flash` | fallback 2 |
+| `opencode-go` | `opencode` | `opencode-go/deepseek-v4.1-flash` | fallback 3 |
 | `openrouter` | `opencode` | `openrouter/deepseek/deepseek-v4.1-flash` | fallback 4 |
 | `deepseek` | `opencode` | `deepseek/deepseek-flash` | fallback 5, zero-token balance check |
 | `anthropic` | `claude` | `opus` | `manualOnly: true`; never automatic |
@@ -212,6 +212,10 @@ consume them.
 - `codex` (**opt-in**): Codex CLI profile, binary `codex`, media list declared
 - `http` (**opt-in**): OpenAI-compatible HTTP profile, no binary, requires a
   provider `baseURL`
+
+`CLAUDE_CODE_OAUTH_TOKEN` is reserved for Claude Code. Custom HTTP and
+Codex providers cannot declare it in `authEnvVars`. The built-in Anthropic
+provider uses only `ANTHROPIC_API_KEY` for its direct `/v1/models` probe.
 
 Extra compatible HTTP provider (personal `providers.json` or trusted project
 config):
@@ -339,7 +343,7 @@ Profiles are opt-in: defining `profiles` in a version 2 document is validated
 whenever the document is loaded (an invalid unselected profile fails
 configuration loading), but a profile has no effect on a run until a layer
 selects one with top-level `profile` or the CLI uses `--profile <name>`.
-Without a selected profile, the legacy embedded defaults, top-level
+Without a selected profile, the current embedded defaults, top-level
 provider/model selection, and fallback behavior apply unchanged. Selecting an
 unknown profile fails validation before backend execution. Profile `focus`,
 `criteria`, and limits are applied only from the selected resolved profile;

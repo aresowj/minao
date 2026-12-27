@@ -8,6 +8,10 @@ This repository carries a frozen behavioral catalog of the legacy on-demand PR r
 
 `internal/parity/baseline.go` embeds and validates these documents; `internal/parity/baseline_test.go` executes the safe parser and scope cases and the expected calls with isolated environments and stubbed executables (the helper test process). All fixtures are offline and use the synthetic repository `example/minao`, synthetic PR `#42`, and synthetic 40-hex commit IDs. No private application source, credentials, transcripts, or third-party skill contents are copied.
 
+The provider names, models, and fallback order in these fixtures and assertions
+describe the historical baseline. Minao now defaults to
+`opencode/deepseek-v4.1-flash`. See [current provider defaults](configuration.md#built-in-providers).
+
 ## Upstream snapshot
 
 - Legacy source revision: `088cc520ed766b6b79384441dba668c5d20eb298`.
@@ -107,7 +111,7 @@ CI requires the synthetic parity suite explicitly in both the test matrix and Li
 - **Status markup metadata** — Minao preserves the legacy lifecycle headings, verdict line, submitted-event fallback line, stale-review dismissal line, truncation notice, and post-truncation `<!-- ai-review-sha: ... -->` stamp, while adding provider/harness/model/effort metadata and the `Failed or Timed Out` heading. Status markup remains distinct from machine status and review Markdown.
 - **Central empty-result handling** — the legacy verdict parser mapped missing or empty output to a warning and COMMENT. Minao keeps that parser warning for non-empty verdict inputs, but central normalization at the engine boundary treats a completed result with empty raw Markdown or no meaningful structured content as `incomplete` and failed; empty execution is never reported as a successful review. Covered by `TestEmptyRawResponseIsIncomplete` and `TestReviewEventCompatibilityFixtures`.
 - **Authoritative structured results** — when a backend returns `review.ResponseFormatStructured`, its verdict, summary, findings, and limitations are authoritative; Markdown is presentation-only and is never reparsed over those fields. Invalid finding locations and empty structured results fail as incomplete, and findings or limitations downgrade `pass` to `comment`. Covered by `TestStructuredResultBypassesRawParserAndKeepsVerdict`.
-- **Profile opt-in behavior** — legacy defaults, provider/model selection, and fallback routing remain unchanged when no profile is selected. Version 2 profiles apply only when selected from trusted configuration or `--profile`; explicit CLI or repository provider/model overrides keep precedence and legacy no-fallback behavior, unknown profiles fail before execution, and untrusted project configuration (including profiles) is ignored. Covered by `TestReviewProfileFlagFileStdinAndConfigShowShareSelectionAndLimits`, `TestReviewUnknownProfileFailsBeforeBackendExecution`, `TestInjectedConfigProfileAppliesSelectionAndExplicitPrecedence`, `TestEngineOptionsProfileIsImmutableValidatedAndRouted`, and `TestEngineAppliesProfileRoutingFallbackAndLimits`.
+- **Profile opt-in behavior** — without a selected profile, Minao uses its current embedded defaults and the usual provider/model selection and fallback rules. Version 2 profiles apply only when selected from trusted configuration or `--profile`; explicit CLI or repository provider/model overrides keep precedence and legacy no-fallback behavior, unknown profiles fail before execution, and untrusted project configuration (including profiles) is ignored. Covered by `TestReviewProfileFlagFileStdinAndConfigShowShareSelectionAndLimits`, `TestReviewUnknownProfileFailsBeforeBackendExecution`, `TestInjectedConfigProfileAppliesSelectionAndExplicitPrecedence`, `TestEngineOptionsProfileIsImmutableValidatedAndRouted`, and `TestEngineAppliesProfileRoutingFallbackAndLimits`.
 - **Metadata injection** — trusted target preparers inject copied request metadata (`input_mode`, PR/change identifiers) through `app.BuildReviewRequest`, and prompt composition delimits request metadata as untrusted evidence rather than trusted instructions. Guarded-fix metadata is supplied through injected verified `policy.ChangeMetadata` via `FetchMetadata`, never by shell or `gh` discovery in the shared workspace. Covered by `TestPrepareOptionsAndReviewRequestRequireTrustedIdentity`, `TestPrepareReadOnlyPinsSnapshotAndCleansWorkspace`, `TestComposeLayersTrustedUntrustedAndContract`, `TestResolveAutofixMetadataScenarios`, and `TestSyntheticGHProcessFixtures`.
 
 ## Agents orchestrator interoperability
@@ -621,6 +625,6 @@ Unskipped legacy tests still record their runtime prerequisites in `prerequisite
 
 ### SCOPE-022 — the registry keeps Claude Opus out of automatic routing and caps each harness
 - Suite: `go:internal/provider` · Platform: `any` · Prerequisites: none
-- `SCOPE-022.a` [`guardrail`] default provider is commandcode and fallback contains no anthropic/claude
+- `SCOPE-022.a` [`guardrail`] legacy default provider was commandcode and fallback excluded anthropic/claude
 - `SCOPE-022.b` [`action_wiring`] reviewLabels exclude generic ai-review and keep manual anthropic escalation label
 - `SCOPE-022.c` [`behavior`] OpenCode maxSteps=20, all harness timeouts positive, opencode timeout 1200s, claude reviewArgs declares max-turns
