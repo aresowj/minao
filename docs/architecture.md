@@ -1,9 +1,11 @@
 # Minao architecture
 
-Minao is a standalone review CLI plus a GitHub Actions host. Its design keeps
-four dimensions independent: **trigger origin**, **review target**, **model
-execution**, and **result publication**. A change to one does not require
-changing the others.
+Minao is a standalone review CLI and review engine plus a GitHub Actions host.
+Its design keeps **trigger origin**, **review target**, **model backend/provider**,
+**review policy**, and **result publication** independent: a change to one does
+not require changing the others. Trusted review profiles carry provider/model
+selection, fallback policy, focus/criteria, and limits separately from
+untrusted target or event content.
 
 ## Package layers and dependency direction
 
@@ -20,7 +22,7 @@ API. Production dependencies point inward toward shared contracts:
 | Trusted policy and data | `internal/provider` | Embedded provider/harness/skill defaults, JSON configuration merging, versioned review profiles, routing validation. Target content cannot select binaries, endpoints, credentials, or code. |
 | Adaptable contracts and catalogs | `internal/app`, `internal/backend` | Explicit instance-owned `BackendCatalog` and `TargetCatalog` contracts, `TargetPreparer`/`PreparedTarget` contracts, and factories translating trusted resolved providers into concrete adapters. |
 | Concrete model adapters | `internal/backend/claude`, `codex`, `opencode`, `openai` | Protocol/harness implementations of `review.Backend`. They own argv/env/transcript or HTTP details and stay read-only unless separately reviewed for guarded fix support. |
-| Host integrations | `internal/integration/github/...` | GitHub event intake, trigger policy, target preparation, publisher, status/comment phases, reviewer requests, and Claude Action hosting. |
+| Host integrations | `internal/integration/github/...` | GitHub event intake and trigger normalization into independent target specs, target preparation, publisher, status/comment phases, reviewer requests, and Claude Action hosting. |
 | Entry points | `internal/cli`, `cmd/minao` | Flag parsing, explicit compiled-in backend catalog wiring, direct target-preparer construction, engine construction, CI bridge commands, exit codes. No global registration or service locator. |
 
 The architecture test in `internal/architecture/dependencies_test.go` enforces
@@ -54,10 +56,13 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   currently constructs a `TargetPreparer` directly (the GitHub preparer in
   `internal/cli/review.go`), while the CI bridge still prepares PR targets
   inline in `internal/integration/github/ci` and does not yet use
-  `app.TargetPreparer` or `app.TargetCatalog`. An explicit instance-owned
-  `TargetCatalog` contract is available for multi-preparer dispatch. There is
-  no global `init` registration, workflow DSL, database,
-  daemon, or background service. Multiple instances stay independent.
+  `app.TargetPreparer` or `app.TargetCatalog`. Explicit instance-owned
+  `BackendCatalog` and `TargetCatalog` contracts support multi-adapter dispatch
+  and are composed together offline in `internal/app/acceptance_test.go` with
+  an additional backend, a non-GitHub target, a trusted profile, explicit
+  publication opt-in, and a no-repository material review. There is no global
+  `init` registration, workflow DSL, database, daemon, or background service.
+  Multiple instances stay independent.
 
 ## Supported extension surface
 
@@ -73,6 +78,42 @@ with the binary.
   provider data for an existing harness is configuration, not code.
 - Integrations, targets, triggers, and publishers: see
   [extending integrations](extending-integrations.md).
+
+## Compatibility policy
+
+- **CLI and JSON:** documented commands, flags, exit codes, stdout/stderr
+  separation, and JSON report/result fields are the public machine interface.
+  Additive JSON fields may appear; breaking changes require explicit
+  versioning and documentation.
+- **Configuration:** `config.json` and `providers.json` are strictly parsed
+  versioned documents (schema versions 1 and 2; version 1 keeps its original
+  fields and semantics, version 2 adds trusted profiles). Unknown fields and
+  unsupported versions are rejected; `schemas/config.schema.json` documents the
+  supported shapes.
+- **Go packages:** implementation packages remain under `internal/` and are
+  not an importable public API. Extension work is compiled in and tested in
+  this repository rather than loaded dynamically at runtime.
+
+## Trigger adapters and target independence
+
+Trigger origin is normalized separately from review target preparation. A
+trigger adapter parses host events or manual invocations, verifies authenticity
+and trusted policy, and emits trusted intent plus an explicit `app.TargetSpec`
+and `app.PrepareOptions`; it never lets event content select code, credentials,
+or policy. A target preparer independently resolves material, local Git, or a
+forge change into a `review.ReviewRequest`, input source, optional publisher,
+and optional guarded-fix resources. Adding or changing a trigger must not
+require changing target preparation, and vice versa.
+
+Non-repository automation (manual text, scheduled jobs, chat/comment material,
+file or stdin triggers) maps to the `material` target. It requires no
+repository, Git or GitHub binary, revision, credential, or publisher; model
+execution still needs its configured provider credentials, and publication
+happens only when an explicitly wired publisher and caller authorization are
+both present. GitLab fits the same split: a separate trigger normalizer handles
+MR webhooks/notes or manual invocation while an adapter-owned target preparer
+owns host/auth, opaque project/MR resolution, pinned revisions, changed files,
+fork/stale-head restrictions, and optional summary publication.
 
 ## GitHub Actions as a host integration
 
