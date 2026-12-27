@@ -18,8 +18,8 @@ import (
 // AutofixOptions configures resolution of a guarded auto-fix grant.
 type AutofixOptions struct {
 	RepoDir string
-	// ChangeID is an opaque, platform-neutral change identity used only for
-	// diagnostics. It is never interpreted as a number or passed to git/forge
+	// ChangeID is an opaque, platform-neutral change identity. It is only
+	// validated and is never interpreted as a number or passed to git/forge
 	// tools.
 	ChangeID string
 	// PRNumber is a deprecated compatibility input for ChangeID.
