@@ -154,14 +154,48 @@ func (f *findingsContext) apply(result review.ReviewResult) (review.ReviewResult
 }
 
 func (f *findingsContext) publicationCopy(result review.ReviewResult) review.ReviewResult {
-	if f == nil || !f.embedCheckpoint || f.lastOutcome == nil || len(f.lastOutcome.State.Records) == 0 {
+	if f == nil || !f.embedCheckpoint {
 		return result
+	}
+	if f.lastOutcome == nil || len(f.lastOutcome.State.Records) == 0 {
+		return reconcile.SanitizePublication(result)
 	}
 	embedded, err := reconcile.EmbedCheckpoint(f.scope, f.lastOutcome.State, result)
 	if err != nil {
-		return result
+		return reconcile.SanitizePublication(result)
 	}
 	return embedded
+}
+
+func (f *findingsContext) skipResult(summary string) review.ReviewResult {
+	skip := review.ReviewResult{Status: review.StatusSkipped, Summary: summary}
+	if f == nil {
+		return skip
+	}
+	active := reconcile.ActiveFindings(f.prior)
+	if len(active) == 0 {
+		return skip
+	}
+	skip.Findings = active
+	blockers := 0
+	for _, record := range f.prior.Records {
+		if record.Blocking() {
+			blockers++
+		}
+	}
+	if blockers > 0 {
+		skip.Summary = fmt.Sprintf("%s (%d active finding(s) preserved, %d blocking)", summary, len(active), blockers)
+	} else {
+		skip.Summary = fmt.Sprintf("%s (%d active finding(s) preserved)", summary, len(active))
+	}
+	return skip
+}
+
+func (f *findingsContext) hasBlockers() bool {
+	if f == nil {
+		return false
+	}
+	return reconcile.HasActiveBlocker(f.prior)
 }
 
 func appendUniqueLimited(values []string, value string, max int) []string {
@@ -275,7 +309,8 @@ func (a *App) transferLocalFindingsToPR(ctx context.Context, dstScope reconcile.
 		if src.Kind != reconcile.ScopeKindLocal {
 			continue
 		}
-		merged, report, err := reconcile.MergeTransfer(dst, src, dstScope, now, includeResolved)
+		remaining := reconcile.MaxTransferRecords - total.Imported
+		merged, report, err := reconcile.MergeTransferWithBudget(dst, src, dstScope, now, includeResolved, remaining)
 		if err != nil {
 			return total, err
 		}
@@ -853,7 +888,8 @@ func runFindingsTransfer(ctx context.Context, app *App, common findingsCommonOpt
 			continue
 		}
 		matchedSources = append(matchedSources, key)
-		merged, report, err := reconcile.MergeTransfer(dst, src, *scope, now, common.IncludeVerified)
+		remaining := reconcile.MaxTransferRecords - total.Imported
+		merged, report, err := reconcile.MergeTransferWithBudget(dst, src, *scope, now, common.IncludeVerified, remaining)
 		if err != nil {
 			app.fail(err)
 			return ExitExecution

@@ -509,3 +509,145 @@ type staticSource struct {
 func (s staticSource) Collect(context.Context, review.ReviewRequest) (review.ReviewContext, error) {
 	return s.context, s.err
 }
+
+func TestAdjustVerdictDerivesBlockingFromReconciledState(t *testing.T) {
+	scope := testScope()
+	finding := testFinding("src/a.go", 10, review.SeverityHigh, "Missing timeout in outbound call.")
+	first := reconcile(t, State{}, scope, fixedNow(0), Observation{Result: completed(finding), Target: "tree-1"})
+	id := first.State.Records[0].ID
+
+	// A high finding must produce a blocking verdict even if the backend says comment.
+	commentResult := completed(finding)
+	commentResult.Verdict = review.VerdictComment
+	commented := reconcile(t, State{}, scope, fixedNow(1), Observation{Result: commentResult, Target: "tree-1"})
+	if commented.Result.Verdict != review.VerdictChangesRequested {
+		t.Fatalf("comment backend with high finding verdict = %q", commented.Result.Verdict)
+	}
+
+	// Accept risk turns the verdict non-blocking, leaving LastVerdict=comment.
+	fed, err := SetFeedback(scope, first.State, id, FeedbackAcceptedRisk, "", false, fixedNow(2)())
+	if err != nil {
+		t.Fatal(err)
+	}
+	suppressed := reconcile(t, fed, scope, fixedNow(3), Observation{Result: completed(finding), Target: "tree-1"})
+	if suppressed.Result.Verdict != review.VerdictComment || suppressed.State.LastVerdict != string(review.VerdictComment) {
+		t.Fatalf("suppressed verdict/state = %q/%q", suppressed.Result.Verdict, suppressed.State.LastVerdict)
+	}
+
+	// Clear feedback; an incremental review that cannot re-verify still blocks
+	// from state even though prior LastVerdict was comment.
+	cleared, err := SetFeedback(scope, suppressed.State, id, "", "", true, fixedNow(4)())
+	if err != nil {
+		t.Fatal(err)
+	}
+	incrementalAbsent := completed()
+	incrementalAbsent.Verdict = review.VerdictComment
+	restored := reconcile(t, cleared, scope, fixedNow(5), Observation{Result: incrementalAbsent, Target: "tree-2", Incremental: true})
+	if restored.Result.Verdict != review.VerdictChangesRequested {
+		t.Fatalf("restored blocker verdict = %q", restored.Result.Verdict)
+	}
+	if len(restored.Result.Findings) != 1 || restored.Result.Findings[0].ID != id {
+		t.Fatalf("preserved blocker missing: %+v", restored.Result.Findings)
+	}
+	if restored.Report.Counts.Blockers != 1 {
+		t.Fatalf("blocker count = %+v", restored.Report.Counts)
+	}
+
+	// A medium finding on a fresh PR ledger with no LastVerdict also blocks.
+	prScope := Scope{Repository: "owner/name", Kind: ScopeKindPR, Name: "42"}
+	medium := testFinding("src/b.go", 3, review.SeverityMedium, "Unbounded queue growth in worker.")
+	reportResult := completed(medium)
+	reportResult.Verdict = review.VerdictComment
+	prOutcome := reconcile(t, State{}, prScope, fixedNow(6), Observation{Result: reportResult, Target: "head-1"})
+	if prOutcome.Result.Verdict != review.VerdictChangesRequested {
+		t.Fatalf("medium PR finding verdict = %q", prOutcome.Result.Verdict)
+	}
+}
+
+func TestTransferredFindingsTransitionOnFirstPRAuthoritativeReview(t *testing.T) {
+	localScope := Scope{Repository: "/repo", Kind: ScopeKindLocal, Name: "changes"}
+	prScope := Scope{Repository: "owner/name", Kind: ScopeKindPR, Name: "42"}
+	finding := testFinding("src/a.go", 10, review.SeverityHigh, "Missing validation before write.")
+	local := reconcile(t, State{}, localScope, fixedNow(0), Observation{Result: completed(finding), Target: "local-target"})
+	id := local.State.Records[0].ID
+	dst := NewState(prScope)
+	if err := dst.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	transferred, _, err := MergeTransfer(dst, local.State, prScope, fixedNow(1)(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := transferred.Records[0]; got.LastTarget != "" || got.Origin != "local_transfer" {
+		t.Fatalf("transferred record = %+v", got)
+	}
+
+	// Full first PR review omitting the transferred finding moves it to addressed.
+	omitted := completed()
+	omitted.Verdict = review.VerdictComment
+	first := reconcile(t, transferred, prScope, fixedNow(2), Observation{Result: omitted, Target: "head-1"})
+	if got := first.State.Records[0]; got.Status != StatusAddressed {
+		t.Fatalf("first PR omission state = %s, want addressed", got.Status)
+	}
+	if len(first.Result.Findings) != 0 {
+		t.Fatalf("addressed transferred finding leaked: %+v", first.Result.Findings)
+	}
+
+	// Explicit verification on the first PR review is accepted.
+	verifiedResult := completed()
+	verifiedResult.Verdict = review.VerdictComment
+	verifiedResult.FindingUpdates = []review.FindingUpdate{{ID: id, Status: string(StatusVerified), Evidence: "checked current head"}}
+	explicit := reconcile(t, transferred, prScope, fixedNow(3), Observation{Result: verifiedResult, Target: "head-1"})
+	if got := explicit.State.Records[0]; got.Status != StatusVerified {
+		t.Fatalf("explicit first PR verification state = %s, want verified", got.Status)
+	}
+
+	// Incremental first PR review cannot close it by omission and still blocks
+	// from empty destination LastVerdict.
+	incResult := completed()
+	incResult.Verdict = review.VerdictComment
+	incremental := reconcile(t, transferred, prScope, fixedNow(4), Observation{Result: incResult, Target: "head-1", Incremental: true})
+	if got := incremental.State.Records[0]; got.Status != StatusNew {
+		t.Fatalf("incremental first PR omission state = %s, want preserved new", got.Status)
+	}
+	if incremental.Result.Verdict != review.VerdictChangesRequested || len(incremental.Result.Findings) != 1 {
+		t.Fatalf("incremental transferred blocker result = %+v", incremental.Result)
+	}
+}
+
+func TestMergeTransferCumulativeBudgetAcrossSources(t *testing.T) {
+	prScope := Scope{Repository: "owner/name", Kind: ScopeKindPR, Name: "7"}
+	localA := Scope{Repository: "/repo", Kind: ScopeKindLocal, Name: "changes"}
+	localB := Scope{Repository: "/repo", Kind: ScopeKindLocal, Name: "staged"}
+	srcA := reconcile(t, State{}, localA, fixedNow(0), Observation{Result: completed(
+		testFinding("src/a.go", 1, review.SeverityHigh, "Missing auth check on admin route."),
+		testFinding("src/b.go", 2, review.SeverityHigh, "Path traversal in archive extraction."),
+		testFinding("src/c.go", 3, review.SeverityHigh, "Secret token written to logs."),
+	), Target: "a"})
+	srcB := reconcile(t, State{}, localB, fixedNow(0), Observation{Result: completed(
+		testFinding("src/d.go", 1, review.SeverityHigh, "Unbounded memory allocation in decoder."),
+		testFinding("src/e.go", 2, review.SeverityHigh, "Race condition updating shared counter."),
+		testFinding("src/f.go", 3, review.SeverityHigh, "Redirect follows untrusted host."),
+	), Target: "b"})
+	dst := NewState(prScope)
+	if err := dst.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	merged, report1, err := MergeTransferWithBudget(dst, srcA.State, prScope, fixedNow(1)(), false, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report1.Imported != 2 || report1.Skipped != 1 {
+		t.Fatalf("first transfer report = %+v", report1)
+	}
+	merged, report2, err := MergeTransferWithBudget(merged, srcB.State, prScope, fixedNow(2)(), false, 2-report1.Imported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report2.Imported != 0 || report2.Skipped != 3 || len(merged.Records) != 2 {
+		t.Fatalf("second transfer report = %+v records=%d", report2, len(merged.Records))
+	}
+	if total := report1.Imported + report2.Imported; total > 2 {
+		t.Fatalf("cumulative imports = %d, budget 2", total)
+	}
+}

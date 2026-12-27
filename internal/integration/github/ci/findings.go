@@ -154,12 +154,15 @@ func (f *ciFindings) apply(result review.ReviewResult) (review.ReviewResult, err
 }
 
 func (f *ciFindings) publicationCopy(result review.ReviewResult) review.ReviewResult {
-	if f == nil || f.lastOutcome == nil || len(f.lastOutcome.State.Records) == 0 {
+	if f == nil {
 		return result
+	}
+	if f.lastOutcome == nil || len(f.lastOutcome.State.Records) == 0 {
+		return reconcile.SanitizePublication(result)
 	}
 	embedded, err := reconcile.EmbedCheckpoint(f.scope, f.lastOutcome.State, result)
 	if err != nil {
-		return result
+		return reconcile.SanitizePublication(result)
 	}
 	return embedded
 }

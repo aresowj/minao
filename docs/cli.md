@@ -132,8 +132,10 @@ local scope, and `--watch-interval`/`--watch-max-runs` to bound behavior.
 `minao hook pre-commit` runs `review --staged --incremental` with the supplied
 review flags. It exits 0 when there are no active blockers (including findings
 with explicit accepted-risk/false-positive feedback) and 1 for a blocking
-verdict, making it suitable for a Git hook or pre-commit framework entry. An
-example script is at `examples/hooks/pre-commit`.
+verdict. An unchanged staged diff still emits preserved active findings and
+returns the blocking exit code when an unsuppressed medium-or-higher blocker
+exists, so repeated commits cannot bypass the gate. An example script is at
+`examples/hooks/pre-commit`.
 
 ### doctor
 

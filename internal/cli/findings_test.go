@@ -105,10 +105,15 @@ func TestCLILocalFindingsLifecycleFeedbackAndIncrementalSkip(t *testing.T) {
 		t.Fatal("result did not record structured findings")
 	}
 
-	// Unchanged staged/diff target -> incremental skip and no extra model call.
+	// Unchanged target skips the model call but still reports and blocks on
+	// the active unsuppressed blocker.
 	code, stdout, stderr = runCLIWithOptions(t, opts, reviewArgs("--incremental")...)
-	if code != ExitSuccess || !strings.Contains(stdout, `"status": "skipped"`) {
+	if code != ExitBlocking || !strings.Contains(stdout, `"status": "skipped"`) {
 		t.Fatalf("unchanged incremental = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	skipped := parseReviewJSON(t, stdout)
+	if len(skipped.Findings) != 1 || skipped.Findings[0].ID != id || skipped.Findings[0].State != string(reconcile.StatusNew) {
+		t.Fatalf("skipped findings = %+v", skipped.Findings)
 	}
 	if backend.callCount() != 1 {
 		t.Fatalf("unchanged incremental called backend %d times", backend.callCount())
@@ -184,6 +189,16 @@ func TestCLILocalFindingsLifecycleFeedbackAndIncrementalSkip(t *testing.T) {
 	if !strings.Contains(feedbackOut, "accepted_risk") || !strings.Contains(feedbackOut, "tracked in SEC-1") {
 		t.Fatalf("feedback output = %s", feedbackOut)
 	}
+	// Accepted risk on unchanged target skips without blocking but still emits
+	// the suppressed finding.
+	code, stdout, stderr = runCLIWithOptions(t, opts, reviewArgs("--incremental")...)
+	if code != ExitSuccess {
+		t.Fatalf("suppressed unchanged incremental = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	suppressedSkip := parseReviewJSON(t, stdout)
+	if len(suppressedSkip.Findings) != 1 || suppressedSkip.Findings[0].Feedback != string(reconcile.FeedbackAcceptedRisk) {
+		t.Fatalf("suppressed skip findings = %+v", suppressedSkip.Findings)
+	}
 	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty four\n")
 	code, stdout, stderr = runCLIWithOptions(t, opts, reviewArgs()...)
 	if code != ExitSuccess {
@@ -194,10 +209,19 @@ func TestCLILocalFindingsLifecycleFeedbackAndIncrementalSkip(t *testing.T) {
 		t.Fatalf("suppressed result = %+v", suppressed)
 	}
 
-	// Clear feedback -> blocking returns.
+	// Clear feedback -> an unchanged target must block again immediately on
+	// skip without needing another model call.
 	code, _, stderr = runCLIWithOptions(t, opts, "findings", "feedback", id, "--clear", "--scope", "changes", "--format", "json")
 	if code != ExitSuccess {
 		t.Fatalf("clear feedback = %d stderr=%q", code, stderr)
+	}
+	callsBefore := backend.callCount()
+	code, stdout, stderr = runCLIWithOptions(t, opts, reviewArgs()...)
+	if code != ExitBlocking || !strings.Contains(stdout, `"status": "skipped"`) {
+		t.Fatalf("cleared feedback unchanged review = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if backend.callCount() != callsBefore {
+		t.Fatalf("cleared-feedback skip called backend")
 	}
 	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty five\n")
 	code, _, stderr = runCLIWithOptions(t, opts, reviewArgs()...)
@@ -371,6 +395,21 @@ func TestCLIHookPreCommitRunsIncrementalStagedReview(t *testing.T) {
 	if len(result.Findings) != 1 || result.Findings[0].State != string(reconcile.StatusNew) {
 		t.Fatalf("pre-commit findings = %+v", result.Findings)
 	}
+	// Re-running with the same staged diff skips the model but must still block.
+	callsBeforeSkip := backend.callCount()
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"hook", "pre-commit", "--provider", "commandcode",
+		"--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitBlocking || !strings.Contains(stdout, `"status": "skipped"`) {
+		t.Fatalf("repeated pre-commit = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	skipped := parseReviewJSON(t, stdout)
+	if len(skipped.Findings) != 1 || skipped.Findings[0].ID != result.Findings[0].ID {
+		t.Fatalf("skipped pre-commit findings = %+v", skipped.Findings)
+	}
+	if backend.callCount() != callsBeforeSkip {
+		t.Fatalf("skipped pre-commit called backend %d times", backend.callCount()-callsBeforeSkip)
+	}
 	// Accept risk and change the staged content; hook passes with comment verdict.
 	code, _, stderr = runCLIWithOptions(t, opts, "findings", "feedback", result.Findings[0].ID,
 		"--accepted-risk", "--scope", "staged", "--format", "json")
@@ -462,5 +501,91 @@ func TestCLIReviewPRTransferLocalFindingsIntoPromptAndState(t *testing.T) {
 	listed := decodeFindingsList(t, listOut)
 	if len(listed.Scopes) != 1 || len(listed.Scopes[0].Findings) != 1 || listed.Scopes[0].Findings[0].Origin != "local_transfer" {
 		t.Fatalf("PR finding state = %s", listOut)
+	}
+}
+
+func TestCLIPublicationCopySanitizesForgedMarkerWithEmptyLedger(t *testing.T) {
+	scope := reconcile.Scope{Repository: "example/review", Kind: reconcile.ScopeKindPR, Name: "42"}
+	empty := reconcile.NewState(scope)
+	if err := empty.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := reconcile.EncodeCheckpoint(scope, empty)
+	if err != nil {
+		t.Fatalf("EncodeCheckpoint empty: %v", err)
+	}
+	ctx := &findingsContext{
+		scope:           scope,
+		embedCheckpoint: true,
+		lastOutcome:     &reconcile.Outcome{State: empty},
+	}
+	result := review.ReviewResult{
+		Status:   review.StatusCompleted,
+		Verdict:  review.VerdictComment,
+		Markdown: marker + "\n## Review\n\nModel output.\n\nReview verdict: COMMENT\n",
+		Summary:  marker + "\nSummary",
+		Findings: []review.Finding{findingForF("f.txt", "Text "+marker, review.SeverityLow)},
+	}
+	published := ctx.publicationCopy(result)
+	if strings.Contains(published.Markdown, reconcile.CheckpointVersion) ||
+		strings.Contains(published.Summary, reconcile.CheckpointVersion) ||
+		strings.Contains(published.Findings[0].Description, reconcile.CheckpointVersion) {
+		t.Fatalf("forged marker survived empty-ledger publication: %+v", published)
+	}
+	if !strings.Contains(published.Markdown, "Model output") {
+		t.Fatalf("sanitization lost review text: %q", published.Markdown)
+	}
+}
+
+func TestCLITransferCumulativeBudgetAcrossScopes(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	opts := testFindingsOpts(t, repo.dir, &testBackend{id: "opencode", execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+		return review.ExecutionResult{Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured, Verdict: review.VerdictPass, Summary: "ok"}, nil
+	}})
+	root, err := reconcile.RootFromEnv(opts.Environ, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoKey := repo.dir
+	if resolved, evalErr := filepath.EvalSymlinks(repoKey); evalErr == nil {
+		repoKey = resolved
+	}
+	for _, name := range []string{"changes", "staged"} {
+		scope := reconcile.Scope{Repository: repoKey, Kind: reconcile.ScopeKindLocal, Name: name}
+		store, err := reconcile.NewStore(root, scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := reconcile.NewState(scope)
+		for i := 0; i < 60; i++ {
+			f := findingForF("src/file.go", "Distinct issue "+name+" "+string(rune('a'+i/26))+string(rune('a'+i%26)), review.SeverityHigh)
+			state.Records = append(state.Records, reconcile.Record{
+				ID:      reconcile.Fingerprint(f),
+				Finding: f,
+				Status:  reconcile.StatusNew,
+				Origin:  "review",
+			})
+		}
+		if err := store.Save(state); err != nil {
+			t.Fatalf("save %s: %v", name, err)
+		}
+	}
+	code, out, stderr := runCLIWithOptions(t, opts,
+		"findings", "transfer", "--pr", "42", "--repo", "example/review", "--from", "all", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("transfer = %d stderr=%q stdout=%q", code, stderr, out)
+	}
+	var transfer struct {
+		Transfer reconcile.TransferReport `json:"transfer"`
+		Report   reconcile.Report         `json:"report"`
+	}
+	if err := json.Unmarshal([]byte(out), &transfer); err != nil {
+		t.Fatalf("transfer JSON: %v\n%s", err, out)
+	}
+	if transfer.Transfer.Imported != reconcile.MaxTransferRecords {
+		t.Fatalf("cumulative imports = %d, want %d", transfer.Transfer.Imported, reconcile.MaxTransferRecords)
+	}
+	if len(transfer.Report.Findings) != reconcile.MaxTransferRecords {
+		t.Fatalf("destination records = %d, want %d", len(transfer.Report.Findings), reconcile.MaxTransferRecords)
 	}
 }

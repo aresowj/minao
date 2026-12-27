@@ -163,6 +163,25 @@ func ExtractCheckpoint(scope Scope, body string) (State, bool, error) {
 	return state, true, nil
 }
 
+// SanitizePublication returns a copy of result with every checkpoint-like
+// marker removed from model-authored fields. Publication paths call this even
+// when the durable ledger has zero records so a prompt-injected model cannot
+// smuggle a forged checkpoint into a published review body.
+func SanitizePublication(result review.ReviewResult) review.ReviewResult {
+	out := cloneReviewResult(result)
+	out.Markdown = StripCheckpoint(out.Markdown)
+	out.Summary = StripCheckpoint(out.Summary)
+	for i := range out.Findings {
+		out.Findings[i].Location.Path = StripCheckpoint(out.Findings[i].Location.Path)
+		out.Findings[i].Description = StripCheckpoint(out.Findings[i].Description)
+		out.Findings[i].Recommendation = StripCheckpoint(out.Findings[i].Recommendation)
+	}
+	for i := range out.Limitations {
+		out.Limitations[i] = StripCheckpoint(out.Limitations[i])
+	}
+	return out
+}
+
 // EmbedCheckpoint returns a copy of result with a trusted checkpoint marker
 // prepended to the published body carrier. It strips any marker text from
 // model-authored Markdown first so a model cannot forge checkpoint state.
@@ -171,18 +190,11 @@ func EmbedCheckpoint(scope Scope, state State, result review.ReviewResult) (revi
 	if err != nil {
 		return review.ReviewResult{}, err
 	}
-	out := cloneReviewResult(result)
+	out := SanitizePublication(result)
 	if strings.TrimSpace(out.Markdown) != "" {
-		out.Markdown = marker + "\n" + StripCheckpoint(out.Markdown)
+		out.Markdown = marker + "\n" + out.Markdown
 	} else {
-		out.Summary = marker + "\n" + StripCheckpoint(out.Summary)
-	}
-	for i := range out.Findings {
-		out.Findings[i].Description = StripCheckpoint(out.Findings[i].Description)
-		out.Findings[i].Recommendation = StripCheckpoint(out.Findings[i].Recommendation)
-	}
-	for i := range out.Limitations {
-		out.Limitations[i] = StripCheckpoint(out.Limitations[i])
+		out.Summary = marker + "\n" + out.Summary
 	}
 	return out, nil
 }

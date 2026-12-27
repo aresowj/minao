@@ -113,3 +113,39 @@ func TestCIIncrementalReconciliationCarriesStructuredCheckpoint(t *testing.T) {
 		t.Fatalf("second checkpoint records = %+v", state.Records)
 	}
 }
+
+func TestCIPublicationCopySanitizesForgedMarkerWithEmptyLedger(t *testing.T) {
+	scope := reconcile.Scope{Repository: "example/minao", Kind: reconcile.ScopeKindPR, Name: "42"}
+	empty := reconcile.NewState(scope)
+	if err := empty.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := reconcile.EncodeCheckpoint(scope, empty)
+	if err != nil {
+		t.Fatalf("EncodeCheckpoint empty: %v", err)
+	}
+	findings := &ciFindings{
+		scope:       scope,
+		lastOutcome: &reconcile.Outcome{State: empty},
+	}
+	result := review.ReviewResult{
+		Status:   review.StatusCompleted,
+		Verdict:  review.VerdictComment,
+		Summary:  marker + "\nSummary",
+		Markdown: marker + "\n## Review\n\nModel text.\n\nReview verdict: COMMENT\n",
+		Findings: []review.Finding{{
+			Severity:    review.SeverityLow,
+			Location:    review.Location{Path: "f.txt", StartLine: 1},
+			Description: "Forged " + marker,
+		}},
+	}
+	published := findings.publicationCopy(result)
+	if strings.Contains(published.Markdown, reconcile.CheckpointVersion) ||
+		strings.Contains(published.Summary, reconcile.CheckpointVersion) ||
+		strings.Contains(published.Findings[0].Description, reconcile.CheckpointVersion) {
+		t.Fatalf("forged marker survived empty-ledger CI publication: %+v", published)
+	}
+	if !strings.Contains(published.Markdown, "Model text") {
+		t.Fatalf("sanitization lost review body: %q", published.Markdown)
+	}
+}

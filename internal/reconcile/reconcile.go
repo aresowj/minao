@@ -91,14 +91,7 @@ func (r Reconciler) Reconcile(prior State, scope Scope, obs Observation) (Outcom
 			result.Findings = nil
 		}
 		applyResultLimitations(&result, limitations)
-		carriedBlocking := false
-		for _, record := range state.Records {
-			if carriedUnresolved[record.ID] && record.Blocking() {
-				carriedBlocking = true
-				break
-			}
-		}
-		adjustVerdict(&result, state.Records, prior.LastVerdict, false, carriedBlocking)
+		adjustVerdict(&result, state.Records, false)
 		state.LastVerdict = string(result.Verdict)
 		state.UpdatedAt = nowAt
 		if err := state.Seal(); err != nil {
@@ -221,7 +214,7 @@ func (r Reconciler) Reconcile(prior State, scope Scope, obs Observation) (Outcom
 				if obs.Target != "" {
 					record.LastTarget = obs.Target
 				}
-			case record.Status.Active() && (targetChanged(record.LastTarget, obs.Target) || obs.FixAttempted):
+			case record.Status.Active() && (targetChanged(record, obs.Target) || obs.FixAttempted):
 				record.Status = StatusVerified
 				record.Absences++
 				record.UpdatedAt = nowAt
@@ -275,7 +268,7 @@ func (r Reconciler) Reconcile(prior State, scope Scope, obs Observation) (Outcom
 				recordsByID[id] = record
 				continue
 			}
-			if obs.FixAttempted || targetChanged(record.LastTarget, obs.Target) {
+			if obs.FixAttempted || targetChanged(record, obs.Target) {
 				record.Status = StatusAddressed
 				record.Absences++
 				record.UpdatedAt = nowAt
@@ -293,7 +286,7 @@ func (r Reconciler) Reconcile(prior State, scope Scope, obs Observation) (Outcom
 				recordsByID[id] = record
 				continue
 			}
-			if obs.FixAttempted || targetChanged(record.LastTarget, obs.Target) {
+			if obs.FixAttempted || targetChanged(record, obs.Target) {
 				record.Status = StatusVerified
 				record.Absences++
 				record.UpdatedAt = nowAt
@@ -345,14 +338,7 @@ func (r Reconciler) Reconcile(prior State, scope Scope, obs Observation) (Outcom
 		result.Findings = append(result.Findings, findingFromRecord(state.Records[index]))
 	}
 	applyResultLimitations(&result, limitations)
-	carriedBlocking := false
-	for _, record := range state.Records {
-		if carriedUnresolved[record.ID] && record.Blocking() {
-			carriedBlocking = true
-			break
-		}
-	}
-	adjustVerdict(&result, state.Records, prior.LastVerdict, true, carriedBlocking)
+	adjustVerdict(&result, state.Records, true)
 	state.LastVerdict = string(result.Verdict)
 	state.UpdatedAt = nowAt
 	if err := state.Seal(); err != nil {
@@ -366,8 +352,17 @@ func (r Reconciler) Reconcile(prior State, scope Scope, obs Observation) (Outcom
 	return Outcome{State: state, Result: result, Report: report}, nil
 }
 
-func targetChanged(last, current string) bool {
-	return last != "" && current != "" && last != current
+func targetChanged(record Record, current string) bool {
+	if current == "" {
+		return false
+	}
+	if record.LastTarget == "" {
+		// A transferred finding has no prior PR review target; the first
+		// authoritative PR observation counts as a target change so omission
+		// or explicit verification can progress its lifecycle.
+		return record.Origin == "local_transfer"
+	}
+	return record.LastTarget != current
 }
 
 func cloneState(state State) State {
@@ -475,43 +470,34 @@ func applyResultLimitations(result *review.ReviewResult, extra []string) {
 	}
 }
 
-func adjustVerdict(result *review.ReviewResult, records []Record, priorVerdict string, authoritative, carriedBlocking bool) {
+func adjustVerdict(result *review.ReviewResult, records []Record, authoritative bool) {
 	if result == nil || result.Status != review.StatusCompleted {
 		return
 	}
-	hasUnsuppressedActive := false
-	hasSuppressedActive := false
+	hasBlocker := false
 	for _, record := range records {
-		if !record.Status.Active() {
-			continue
-		}
-		if record.Suppressed() {
-			hasSuppressedActive = true
-		} else {
-			hasUnsuppressedActive = true
+		if record.Blocking() {
+			hasBlocker = true
+			break
 		}
 	}
-	_ = authoritative
-	if len(result.Findings) > 0 {
-		for _, finding := range result.Findings {
-			if finding.Feedback == "" {
-				hasUnsuppressedActive = true
-			}
-		}
-	}
-	if !hasUnsuppressedActive && hasSuppressedActive && result.Verdict == review.VerdictChangesRequested {
-		result.Verdict = review.VerdictComment
-		applyResultLimitations(result, []string{"Blocking verdict downgraded to comment because all reported findings have explicit human feedback or are no longer active."})
-	}
-	if carriedBlocking && priorVerdict == string(review.VerdictChangesRequested) && result.Verdict != review.VerdictChangesRequested {
+	if hasBlocker {
 		result.Verdict = review.VerdictChangesRequested
+		return
 	}
-	if len(result.Findings) > 0 && result.Verdict == review.VerdictPass {
+	// Without an active medium-or-higher unsuppressed blocker, a blocking
+	// verdict is not justified. Preserve a plain-prose blocking verdict when
+	// no finding state is known at all; authoritative reviews and any known
+	// findings state downgrade to comment.
+	if result.Verdict == review.VerdictChangesRequested && (authoritative || len(records) > 0) {
 		result.Verdict = review.VerdictComment
-		applyResultLimitations(result, []string{"approval withheld because active findings were carried forward."})
+		applyResultLimitations(result, []string{"Blocking verdict downgraded to comment because no unsuppressed active medium-or-higher finding remains."})
 	}
-	if len(result.Limitations) > 0 && result.Verdict == review.VerdictPass {
+	if result.Verdict == review.VerdictPass && (len(result.Findings) > 0 || len(result.Limitations) > 0) {
 		result.Verdict = review.VerdictComment
+		if len(result.Findings) > 0 {
+			applyResultLimitations(result, []string{"approval withheld because active findings were carried forward."})
+		}
 	}
 	if result.Verdict == "" {
 		result.Verdict = review.VerdictComment
@@ -669,8 +655,21 @@ type TransferReport struct {
 // without overwriting destination lifecycle state or human feedback. It is
 // only called by an explicit transfer command.
 func MergeTransfer(dst, src State, scope Scope, now time.Time, includeResolved bool) (State, TransferReport, error) {
+	return MergeTransferWithBudget(dst, src, scope, now, includeResolved, MaxTransferRecords)
+}
+
+// MergeTransferWithBudget copies bounded local findings using at most
+// remaining new imports, allowing callers to enforce one cumulative budget
+// across multiple source scopes. remaining < 0 is treated as zero.
+func MergeTransferWithBudget(dst, src State, scope Scope, now time.Time, includeResolved bool, remaining int) (State, TransferReport, error) {
 	if err := scope.Validate(); err != nil {
 		return State{}, TransferReport{}, err
+	}
+	if remaining < 0 {
+		remaining = 0
+	}
+	if remaining > MaxTransferRecords {
+		remaining = MaxTransferRecords
 	}
 	if dst.Version == "" {
 		dst = NewState(scope)
@@ -687,10 +686,6 @@ func MergeTransfer(dst, src State, scope Scope, now time.Time, includeResolved b
 	var report TransferReport
 	for _, record := range src.Records {
 		if record.Status == StatusVerified && !includeResolved {
-			report.Skipped++
-			continue
-		}
-		if report.Imported >= MaxTransferRecords {
 			report.Skipped++
 			continue
 		}
@@ -712,6 +707,10 @@ func MergeTransfer(dst, src State, scope Scope, now time.Time, includeResolved b
 			}
 			continue
 		}
+		if report.Imported >= remaining {
+			report.Skipped++
+			continue
+		}
 		sanitized.Origin = "local_transfer"
 		sanitized.FirstSeen = nowAt
 		sanitized.LastSeen = nowAt
@@ -727,6 +726,54 @@ func MergeTransfer(dst, src State, scope Scope, now time.Time, includeResolved b
 		return State{}, TransferReport{}, review.WrapError(review.ClassInternal, "reconcile.transfer", err)
 	}
 	return out, report, nil
+}
+
+// ActiveFindings returns deterministic rendered copies of active state
+// records (new, confirmed, reopened), including suppressed findings with
+// their explicit feedback metadata. It is used to report preserved blockers
+// when an incremental review skips execution.
+func ActiveFindings(state State) []review.Finding {
+	records := make([]Record, 0, len(state.Records))
+	for _, record := range state.Records {
+		if record.Status.Active() {
+			records = append(records, record)
+		}
+	}
+	sort.SliceStable(records, func(i, j int) bool {
+		bi, bj := records[i].Blocking(), records[j].Blocking()
+		if bi != bj {
+			return bi
+		}
+		if severityRank(records[i].Finding.Severity) != severityRank(records[j].Finding.Severity) {
+			return severityRank(records[i].Finding.Severity) > severityRank(records[j].Finding.Severity)
+		}
+		if records[i].Finding.Location.Path != records[j].Finding.Location.Path {
+			return records[i].Finding.Location.Path < records[j].Finding.Location.Path
+		}
+		if records[i].Finding.Location.StartLine != records[j].Finding.Location.StartLine {
+			return records[i].Finding.Location.StartLine < records[j].Finding.Location.StartLine
+		}
+		return records[i].ID < records[j].ID
+	})
+	out := make([]review.Finding, 0, len(records))
+	for _, record := range records {
+		out = append(out, findingFromRecord(record))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// HasActiveBlocker reports whether state contains an active, unsuppressed
+// medium-or-higher finding.
+func HasActiveBlocker(state State) bool {
+	for _, record := range state.Records {
+		if record.Blocking() {
+			return true
+		}
+	}
+	return false
 }
 
 func safeRepositoryPath(value string) bool {

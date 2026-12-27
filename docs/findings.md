@@ -66,7 +66,11 @@ the target to verify it:
   as suspicious and preserves it as unresolved rather than closing it.
 - A full review of a changed target can move an omitted active finding to
   `addressed`; another review on a newer target (or an explicit structured
-  verification) promotes it to `verified`.
+  verification) promotes it to `verified`. A transferred `local_transfer`
+  record has no prior PR target; the first authoritative full PR observation
+  counts as a target change for omission (`addressed`) and explicit
+  `verified` updates, while incremental PR omission still preserves it as an
+  unresolved blocker until verified.
 - Human feedback suppresses blocking and survives reconciliation, but does not
   erase the finding or overwrite destination feedback during a transfer.
 
@@ -131,7 +135,12 @@ minao review --base main --incremental --format json
 
 - Prior active findings are supplied as bounded `findings:prior` context and
   the model is asked to recheck them.
-- Unchanged local scopes skip the model call and preserve previous state.
+- Unchanged local scopes skip the model call and preserve previous state. A
+  skipped result still emits preserved active findings and returns the blocking
+  exit code when an active unsuppressed medium-or-higher blocker exists, so a
+  pre-commit run cannot bypass a blocker by running the same staged diff twice.
+  Accepted-risk/false-positive findings are emitted with their feedback and do
+  not block; clearing feedback makes an unchanged skip block again.
 - `--base <rev> --incremental` narrows the reviewed range to the commits since
   the previous reviewed `HEAD` when that commit is an ancestor of the current
   `HEAD`; otherwise it falls back to the normal merge-base range.
@@ -139,6 +148,13 @@ minao review --base main --incremental --format json
   reviewing the PR target; normal PR reviews also use prior PR state when it
   exists. `--pr --transfer-local` explicitly copies local finding state into
   the PR scope before review.
+
+The aggregate verdict is derived from the reconciled finding state: any active,
+unsuppressed medium-or-higher finding forces `changes_requested` regardless of
+the model's original verdict or the previous stored verdict. When no such
+blocker remains, a blocking verdict from an authoritative/known finding state
+is downgraded to `comment`; plain-prose-only reviews with no known finding state
+retain their own blocking verdict.
 
 State root resolution is trusted operator environment only:
 `MINAO_FINDINGS_DIR` (directory for the `v1` state tree), then
@@ -157,9 +173,12 @@ start of Minao's published PR review body:
 - The marker contains only a versioned, checksummed, scope-bound subset of
   state. Feedback notes are omitted, descriptions are bounded, and
   credential-shaped text is redacted.
-- Before embedding a marker, Minao strips any marker text from model-authored
-  Markdown, summary, findings, and limitations, then prepends its own trusted
-  marker. A model cannot forge checkpoint state.
+- Every PR publication path strips any checkpoint marker text from
+  model-authored Markdown, summary, findings, paths, and limitations. When the
+  ledger has records, Minao then prepends its own trusted marker; even when the
+  ledger has zero records (no trusted marker is embedded), model markers are
+  still stripped so they can never be accepted on the next run. A model cannot
+  forge checkpoint state.
 - On synchronize reviews, the checkpoint is extracted only from the start of
   the trusted bot review body for the stamped commit, validated against the
   repository/PR scope and integrity checksum, and stripped from the prose block
@@ -238,9 +257,11 @@ minao findings apply --scope changes --input result.json --format json
 Transfer only copies bounded findings with safe repository-relative paths,
 skips verified findings unless `--include-verified` is passed, deduplicates by
 stable ID, never overwrites destination lifecycle state or existing feedback,
-and caps the number of transferred records. Transferred records carry
-`origin: "local_transfer"` and remain unverified until a PR review observes or
-explicitly verifies them.
+and caps the cumulative number of newly imported records across all source
+scopes in one transfer command at 100. Transferred records carry
+`origin: "local_transfer"` and remain unverified until a PR review observes,
+omits on a first authoritative full review (`addressed`), or explicitly
+verifies them.
 
 ## Machine-readable output for agents
 

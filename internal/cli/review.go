@@ -111,11 +111,19 @@ func runReviewOnce(ctx context.Context, app *App, opts ReviewOptions) int {
 	}
 	defer prepared.close()
 	if prepared.skip != nil {
-		if err := renderReviewResult(app.Stdout(), *prepared.skip, opts.Format); err != nil {
+		skip := *prepared.skip
+		if prepared.findings != nil && len(skip.Findings) == 0 {
+			skip.Findings = reconcile.ActiveFindings(prepared.findings.prior)
+		}
+		exitCode := ExitSuccess
+		if prepared.findings != nil && prepared.findings.hasBlockers() {
+			exitCode = ExitBlocking
+		}
+		if err := renderReviewResult(app.Stdout(), skip, opts.Format); err != nil {
 			app.fail(err)
 			return ExitExecution
 		}
-		return ExitSuccess
+		return exitCode
 	}
 	observer := &progressObserver{w: app.Stderr(), redactor: rt.NewRedactor()}
 	selection := backendSelection{
@@ -273,10 +281,7 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 	prepared := &preparedReview{source: wrapped, request: request, findings: findings, closeFn: func() {}}
 	if opts.Incremental && len(opts.Attachments) == 0 && findings != nil && findings.priorExists && findings.prior.Target != "" &&
 		findings.prior.Target == target {
-		prepared.skip = &review.ReviewResult{
-			Status:  review.StatusSkipped,
-			Summary: "no local changes since the last incremental review; previous finding state was preserved",
-		}
+		prepared.skip = ptrReviewResult(findings.skipResult("no local changes since the last incremental review; previous finding state was preserved"))
 	}
 	return prepared, nil
 }
@@ -365,10 +370,7 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	}
 	if narrowed && len(opts.Attachments) == 0 {
 		if changes, changesErr := source.Changes(ctx); changesErr == nil && changes.Empty() {
-			prepared.skip = &review.ReviewResult{
-				Status:  review.StatusSkipped,
-				Summary: "no new commits since the last incremental local review",
-			}
+			prepared.skip = ptrReviewResult(findings.skipResult("no new commits since the last incremental local review"))
 		}
 	}
 	ok = true
@@ -691,4 +693,8 @@ func exitForOutcome(outcome engine.RunOutcome, err error) int {
 	default:
 		return ExitExecution
 	}
+}
+
+func ptrReviewResult(result review.ReviewResult) *review.ReviewResult {
+	return &result
 }
