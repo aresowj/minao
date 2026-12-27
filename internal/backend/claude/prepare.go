@@ -34,20 +34,22 @@ type PromptArgs struct {
 // PrepareInput is the typed port of the environment consumed by the legacy
 // buildClaudePromptAndArgs function.
 type PrepareInput struct {
-	ProjectInstructions string
-	Focus               string
-	Criteria            string
-	PRNumber            string
-	AutoFix             bool
-	ReviewMode          string
-	LastReviewedSHA     string
-	ReviewHead          string
-	ReviewBase          string
-	Model               string
-	Effort              string
-	GitHubRepository    string
-	GitHubWorkspace     string
-	Home                string
+	ProjectInstructions  string
+	Focus                string
+	Criteria             string
+	PRNumber             string
+	AutoFix              bool
+	ReviewMode           string
+	LastReviewedSHA      string
+	ReviewHead           string
+	ReviewBase           string
+	Model                string
+	Effort               string
+	GitHubRepository     string
+	GitHubWorkspace      string
+	Home                 string
+	ShellMode            string
+	AllowedShellCommands []string
 }
 
 // PrepareEnvNames lists the environment variables read by the legacy prepare
@@ -142,6 +144,12 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if err := validatePathValue("GITHUB_WORKSPACE", in.GitHubWorkspace); err != nil {
 		return PromptArgs{}, err
 	}
+	shellMode, allowedShellCommands, err := normalizeClaudeShellOptions(in.ShellMode, in.AllowedShellCommands)
+	if err != nil {
+		return PromptArgs{}, err
+	}
+	in.ShellMode = shellMode
+	in.AllowedShellCommands = allowedShellCommands
 
 	prompt := "/code-review:code-review"
 	if in.AutoFix {
@@ -195,15 +203,33 @@ func validatePathValue(name, value string) error {
 
 func buildClaudeArgsString(in PrepareInput) string {
 	var parts []string
-	if in.AutoFix {
+	shellMode := strings.TrimSpace(in.ShellMode)
+	widenedReview := !in.AutoFix && (shellMode == "allowlist" || shellMode == "full")
+	switch {
+	case in.AutoFix:
 		parts = append(parts, "--allowedTools")
 		for _, rule := range claudeAllowedRules(true) {
 			parts = append(parts, quoteShell(rule))
 		}
-	}
-	parts = append(parts, "--disallowedTools")
-	for _, rule := range claudeDisallowedRules(in.AutoFix, in.Home, in.GitHubWorkspace) {
-		parts = append(parts, quoteShell(rule))
+		parts = append(parts, "--disallowedTools")
+		for _, rule := range claudeDisallowedRules(true, in.Home, in.GitHubWorkspace) {
+			parts = append(parts, quoteShell(rule))
+		}
+	case widenedReview:
+		allowed, disallowed := claudeNativeReviewRules(shellMode, in.AllowedShellCommands)
+		parts = append(parts, "--allowedTools")
+		for _, rule := range allowed {
+			parts = append(parts, quoteShell(rule))
+		}
+		parts = append(parts, "--disallowedTools")
+		for _, rule := range disallowed {
+			parts = append(parts, quoteShell(rule))
+		}
+	default:
+		parts = append(parts, "--disallowedTools")
+		for _, rule := range claudeDisallowedRules(false, in.Home, in.GitHubWorkspace) {
+			parts = append(parts, quoteShell(rule))
+		}
 	}
 	// Model and effort are validated to safe tokens and emitted unquoted, as
 	// in the frozen legacy contract. All rules and the settings JSON are
@@ -214,7 +240,7 @@ func buildClaudeArgsString(in PrepareInput) string {
 		"--max-turns", strconv.Itoa(DefaultMaxTurns),
 		"--settings", quoteShell(claudeSettingsJSON),
 	)
-	if in.AutoFix {
+	if in.AutoFix || widenedReview {
 		parts = append(parts, "--permission-mode", "dontAsk")
 	}
 	return strings.Join(parts, " ")

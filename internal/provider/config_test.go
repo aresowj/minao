@@ -1679,3 +1679,35 @@ func TestReviewPermissionsSchemaLocal(t *testing.T) {
 	reject("too many commands", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":[`+strings.Repeat(`"x",`, 64)+`"x"]}}`)
 	reject("too long command", `{"version":2,"permissions":{"shell":"allowlist","allowedCommands":["`+strings.Repeat("x", 257)+`"]}}`)
 }
+
+func TestReviewPermissionsExplicitEmptyNarrowsLowerLayerLocal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		project string
+	}{
+		{"empty shell", `{"version":2,"permissions":{"shell":""}}`},
+		{"empty object", `{"version":2,"permissions":{}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			temp := t.TempDir()
+			personalDir := filepath.Join(temp, "personal")
+			projectRoot := filepath.Join(temp, "project")
+			writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+			  "version": 2,
+			  "permissions": {"shell": "full"}
+			}`)
+			writeTestFile(t, projectConfigPath(projectRoot), tc.project)
+			loaded, err := Load(LoadOptions{
+				ConfigDir:          personalDir,
+				ProjectRoot:        projectRoot,
+				TrustProjectConfig: true,
+			})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if loaded.Settings.Permissions.Shell != "read-only" || len(loaded.Settings.Permissions.AllowedCommands) != 0 {
+				t.Fatalf("explicit empty higher layer did not narrow lower policy: %+v", loaded.Settings.Permissions)
+			}
+		})
+	}
+}

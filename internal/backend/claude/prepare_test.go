@@ -446,3 +446,77 @@ func TestBuildClaudePromptIncludesProfileFocusAndCriteria(t *testing.T) {
 		last = idx
 	}
 }
+
+func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
+	base := PrepareInput{
+		PRNumber:         "123",
+		GitHubRepository: "owner/repo",
+		Model:            "opus",
+		Effort:           "high",
+		Home:             "/home/runner",
+		GitHubWorkspace:  "/home/runner/work/repo/repo",
+	}
+
+	t.Run("allowlist emits Bash rules", func(t *testing.T) {
+		in := base
+		in.ShellMode = "allowlist"
+		in.AllowedShellCommands = []string{"go test *", "npm run lint"}
+		got, err := BuildClaudePromptAndArgs(in)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs: %v", err)
+		}
+		tokens, err := SplitShellWords(got.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords: %v", err)
+		}
+		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
+		for _, want := range []string{
+			"Read", "Grep", "Glob", "Bash(git blame:*)", "Bash(git status:*)",
+			"Bash(go test:*)", "Bash(npm run lint)",
+		} {
+			if !containsToken(allowed, want) {
+				t.Errorf("allowlist allowed missing %q: %v", want, allowed)
+			}
+		}
+		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
+		for _, want := range []string{
+			"ScheduleWakeup", "WebFetch", "WebSearch",
+			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+		} {
+			if !containsToken(denied, want) {
+				t.Errorf("allowlist denied missing %q: %v", want, denied)
+			}
+		}
+		if !strings.HasSuffix(got.ClaudeArgs, "--permission-mode dontAsk") {
+			t.Fatalf("allowlist args missing dontAsk: %q", got.ClaudeArgs)
+		}
+	})
+
+	t.Run("full allows Bash and lifts git denies", func(t *testing.T) {
+		in := base
+		in.ShellMode = "full"
+		got, err := BuildClaudePromptAndArgs(in)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs: %v", err)
+		}
+		tokens, err := SplitShellWords(got.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords: %v", err)
+		}
+		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
+		if !containsToken(allowed, "Bash") {
+			t.Fatalf("full allowed missing Bash: %v", allowed)
+		}
+		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if containsToken(denied, forbidden) {
+				t.Errorf("full denied must not include %q: %v", forbidden, denied)
+			}
+		}
+		for _, want := range []string{"ScheduleWakeup", "WebFetch", "WebSearch"} {
+			if !containsToken(denied, want) {
+				t.Errorf("full denied missing %q: %v", want, denied)
+			}
+		}
+	})
+}

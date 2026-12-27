@@ -904,6 +904,27 @@ func claudeShellRule(command string) string {
 	return "Bash(" + command + ")"
 }
 
+// claudeNativeReviewRules returns the explicit allow/deny tool lists for a
+// Claude native review. The default read-only mode keeps the bounded read
+// commands; allowlist adds trusted shell patterns, and full allows Bash while
+// lifting the git read denies.
+func claudeNativeReviewRules(shellMode string, allowedShellCommands []string) ([]string, []string) {
+	allowed := []string{"Read", "Grep", "Glob", "Bash(git blame:*)", "Bash(git status:*)"}
+	disallowed := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
+	switch strings.TrimSpace(shellMode) {
+	case "allowlist":
+		for _, command := range allowedShellCommands {
+			allowed = append(allowed, claudeShellRule(command))
+		}
+		disallowed = append(disallowed, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)")
+	case "full":
+		allowed = append(allowed, "Bash")
+	default:
+		disallowed = append(disallowed, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)")
+	}
+	return allowed, disallowed
+}
+
 func buildLocalInvocation(in invocationInput) ([]string, []byte, error) {
 	systemPrompt := buildTrustedSystemPrompt(in.Request, in.Mode, in.FixPolicy)
 	args := []string{
@@ -927,19 +948,7 @@ func buildLocalInvocation(in invocationInput) ([]string, []byte, error) {
 		args = append(args, claudeDisallowedRules(true, in.Home, in.Workspace)...)
 		args = append(args, "--permission-mode", "dontAsk")
 	case in.Mode == ModeNativeReview:
-		allowed := []string{"Read", "Grep", "Glob", "Bash(git blame:*)", "Bash(git status:*)"}
-		disallowed := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
-		switch strings.TrimSpace(in.ShellMode) {
-		case "allowlist":
-			for _, command := range in.AllowedShellCommands {
-				allowed = append(allowed, claudeShellRule(command))
-			}
-			disallowed = append(disallowed, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)")
-		case "full":
-			allowed = append(allowed, "Bash")
-		default:
-			disallowed = append(disallowed, "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)")
-		}
+		allowed, disallowed := claudeNativeReviewRules(in.ShellMode, in.AllowedShellCommands)
 		args = append(args, "--allowedTools")
 		args = append(args, allowed...)
 		args = append(args, "--disallowedTools")

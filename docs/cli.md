@@ -55,8 +55,9 @@ Review flags:
   (default `read-only`, which keeps the bounded read-only shell rules).
 - `--allow-shell <pattern>` (repeatable): allow one shell command pattern in
   `allowlist` mode; passing it without `--shell-mode` selects `allowlist`.
-  Entries follow the same validation as `permissions.allowedCommands` (use
-  `--shell-mode full` for unrestricted shell).
+  Entries follow the same validation as `permissions.allowedCommands`
+  (including no `(`, `)`, `:`, or wildcard-only patterns; use `--shell-mode
+  full` for unrestricted shell).
 - `--format json|markdown`: output format (default `markdown`).
 - `--dry-run`: render a content-free preview and stop before any model call,
   authentication requirement, target setup, or publication. Cannot be combined

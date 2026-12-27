@@ -186,6 +186,11 @@ type configDocument struct {
 	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
 	Providers    map[string]Provider      `json:"providers,omitempty"`
 	Aliases      map[string]string        `json:"aliases,omitempty"`
+
+	// permissionsSet records whether the document contained a permissions
+	// key, including {} or {"shell":""}, so an explicit record can narrow a
+	// lower-precedence policy to the read-only default.
+	permissionsSet bool
 }
 
 type providerOverlay struct {
@@ -362,6 +367,12 @@ func Load(opts LoadOptions) (Config, error) {
 		markProfileSelection(layer.doc.Profile)
 		markExplicitSelection(layer.doc.Provider, layer.doc.Model)
 		merged = mergeSettings(merged, docSettings)
+		if layer.doc.permissionsSet {
+			merged.Permissions = cloneReviewPermissions(layer.doc.Permissions)
+			if strings.TrimSpace(merged.Permissions.Shell) == "" && len(merged.Permissions.AllowedCommands) == 0 {
+				merged.Permissions.Shell = ReviewShellReadOnly
+			}
+		}
 	}
 	merged, err = applyProfileSelection(merged, opts.Explicit.Profile)
 	if err != nil {
@@ -529,6 +540,12 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 	}
 	if _, err := NormalizeReviewPermissions(doc.Permissions); err != nil {
 		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	doc.permissionsSet = hasPermissions
+	if hasPermissions && strings.TrimSpace(doc.Permissions.Shell) == "" && len(doc.Permissions.AllowedCommands) == 0 {
+		// An explicit empty record ({} or {"shell":""}) means read-only and
+		// must still replace a lower-precedence policy rather than be ignored.
+		doc.Permissions.Shell = ReviewShellReadOnly
 	}
 	return &doc, true, nil
 }
