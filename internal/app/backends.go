@@ -7,11 +7,8 @@ import (
 	"github.com/aresowj/minao/internal/provider"
 )
 
-// NewBackendCatalog returns the explicit catalog of built-in backend adapters.
-//
-// This is additive staged work: internal/cli still constructs backends through
-// its legacy switch in registry.go, and the follow-up migration (PR-3) switches
-// production callers to this catalog and removes that duplicate switch.
+// NewBackendCatalog returns the production catalog of built-in backend adapters
+// used by the CLI and CI wiring.
 func NewBackendCatalog() (*backend.Catalog, error) {
 	return backend.NewCatalog(
 		claudeDefinition(),

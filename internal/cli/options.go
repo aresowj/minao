@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aresowj/minao/internal/backend"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/output"
@@ -58,6 +59,9 @@ type Options struct {
 	Backends map[string]review.Backend
 	// BackendFor overrides backend construction entirely when non-nil.
 	BackendFor func(provider.ResolvedProvider) (review.Backend, error)
+	// BackendCatalog injects an explicit adapter catalog. Nil uses the
+	// compiled-in app.NewBackendCatalog().
+	BackendCatalog *backend.Catalog
 	// HTTPClient injects the HTTP transport for GitHub API and HTTP backend
 	// tests. Nil uses safe defaults.
 	HTTPClient *http.Client

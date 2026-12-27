@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 
-	"github.com/aresowj/minao/internal/backend/claude"
-	"github.com/aresowj/minao/internal/backend/codex"
-	"github.com/aresowj/minao/internal/backend/openai"
-	"github.com/aresowj/minao/internal/backend/opencode"
+	"github.com/aresowj/minao/internal/app"
+	"github.com/aresowj/minao/internal/backend"
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
@@ -234,160 +231,40 @@ func injectedBackend(backends map[string]review.Backend, rp provider.ResolvedPro
 	return nil
 }
 
+func (a *App) backendCatalog() (*backend.Catalog, error) {
+	if a.opts.BackendCatalog != nil {
+		return a.opts.BackendCatalog, nil
+	}
+	return app.NewBackendCatalog()
+}
+
+func (a *App) backendBuildOptions(cfg provider.Config, reg *provider.Registry, sel backendSelection, fix fixState, bs backendSettings) backend.BuildOptions {
+	return backend.BuildOptions{
+		Config:           cfg,
+		Registry:         reg,
+		ProviderOverride: sel.Provider,
+		ModelOverride:    sel.Model,
+		LookupEnv:        a.LookupEnv,
+		SourceEnv:        a.environ(),
+		Home:             a.home(),
+		PathEnv:          a.pathEnv(),
+		TempParent:       a.opts.TempParent,
+		HTTPClient:       a.opts.HTTPClient,
+		Binaries:         bs.binaries,
+		AllowProfileAuth: bs.allowProfileAuth,
+		FreshOpenCode:    bs.freshOpenCode,
+		InstallSkills:    bs.installSkills,
+		FixEnabled:       fix.enabled,
+		FixGrant:         fix.grant,
+	}
+}
+
 func (a *App) buildBackend(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider, sel backendSelection, fix fixState, bs backendSettings) (review.Backend, error) {
-	credEnv := providerDeclaredEnvNames(rp.Provider)
-	creds := make(map[string]string)
-	for _, name := range credEnv {
-		if value, ok := a.LookupEnv(name); ok && strings.TrimSpace(value) != "" {
-			creds[name] = value
-		}
+	catalog, err := a.backendCatalog()
+	if err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, "cli.backend", err)
 	}
-	home := a.home()
-	pathEnv := a.pathEnv()
-	source := a.environ()
-	harness := rp.HarnessName
-	binaryFor := func(fallback string) string {
-		if value := bs.binaries[harness]; value != "" {
-			return value
-		}
-		return fallback
-	}
-
-	switch {
-	case harness == "claude" || rp.Harness.InvokeMode == "claude-builtin-review":
-		opts := claude.Options{
-			Binary:            binaryFor(rp.Harness.Binary),
-			Home:              home,
-			TempParent:        a.opts.TempParent,
-			SourceEnv:         source,
-			PathEnv:           pathEnv,
-			Credentials:       creds,
-			AllowProfileAuth:  bs.allowProfileAuth,
-			MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
-			MaxTimeoutSeconds: rp.Harness.Capabilities.MaxTimeoutSeconds,
-		}
-		if fix.enabled {
-			opts.FixPolicy = claude.FixPolicy{
-				Allowed:  true,
-				Verified: true,
-				HeadRef:  fix.grant.HeadRef,
-				BaseRef:  fix.grant.BaseRef,
-				HeadOID:  fix.grant.HeadOID,
-			}
-		}
-		backend, err := claude.New(opts)
-		if err != nil {
-			return nil, err
-		}
-		return backend, nil
-
-	case harness == "opencode" || rp.Harness.InvokeMode == "opencode-run":
-		oc := opencode.Config{
-			ID:                rp.HarnessName,
-			Binary:            binaryFor(rp.Harness.Binary),
-			Home:              home,
-			PathEnv:           pathEnv,
-			Source:            source,
-			Credentials:       creds,
-			TempParent:        a.opts.TempParent,
-			Fresh:             bs.freshOpenCode,
-			InstallNpmPackage: rp.Harness.InstallNpmPackage,
-			InstallNpmVersion: rp.Harness.InstallNpmVersion,
-			MaxSteps:          rp.Harness.MaxSteps,
-			AutoFix:           fix.enabled,
-			TimeoutSeconds:    rp.Harness.TimeoutSeconds,
-			MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
-		}
-		if len(cfg.Settings.ModelOptions) > 0 {
-			oc.ModelOptions = cfg.Settings.ModelOptions
-		}
-		if bs.installSkills {
-			manifest, err := provider.DefaultSkills()
-			if err != nil {
-				return nil, review.WrapError(review.ClassInvalidRequest, "cli.backend", err)
-			}
-			oc.Skills = opencode.SkillManifest{Schema: manifest.Schema, Version: manifest.Version}
-			for _, skill := range manifest.Skills {
-				oc.Skills.Skills = append(oc.Skills.Skills, opencode.Skill{
-					Name: skill.Name, Repo: skill.Repo, Commit: skill.Commit,
-					Path: skill.Path, Entrypoint: skill.Entrypoint, Description: skill.Description,
-				})
-			}
-			oc.InstallSkills = true
-		}
-		backend, err := opencode.New(oc)
-		if err != nil {
-			return nil, err
-		}
-		return backend, nil
-
-	case harness == "codex" || rp.Harness.InvokeMode == "codex-exec":
-		authNames := append([]string(nil), credEnv...)
-		if len(authNames) == 0 {
-			authNames = append(authNames, codex.DefaultAuthEnvNames...)
-		}
-		opts := codex.Options{
-			ID:         rp.HarnessName,
-			Binary:     binaryFor(rp.Harness.Binary),
-			Home:       home,
-			PathEnv:    pathEnv,
-			Source:     source,
-			TempParent: a.opts.TempParent,
-			Auth: codex.AuthOptions{
-				EnvNames:        authNames,
-				UseProfile:      bs.allowProfileAuth,
-				SourceCodexHome: filepath.Join(home, ".codex"),
-			},
-			MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
-			MaxTimeoutSeconds: rp.Harness.Capabilities.MaxTimeoutSeconds,
-		}
-		backend, err := codex.New(opts)
-		if err != nil {
-			return nil, err
-		}
-		return backend, nil
-
-	case rp.Harness.Kind == "http" || rp.Harness.InvokeMode == "openai-http":
-		model := modelForProvider(reg, rp, sel.Provider, sel.Model)
-		apiKeyEnv := ""
-		for _, name := range []string{rp.Provider.ProbeEnvVar} {
-			if name != "" {
-				apiKeyEnv = name
-				break
-			}
-		}
-		if apiKeyEnv == "" {
-			for _, name := range rp.Provider.AuthEnvVars {
-				if name != "" {
-					apiKeyEnv = name
-					break
-				}
-			}
-		}
-		if apiKeyEnv == "" {
-			for _, name := range rp.Provider.CandidateEnvVars {
-				if name != "" {
-					apiKeyEnv = name
-					break
-				}
-			}
-		}
-		backend, err := openai.New(openai.Config{
-			ID:                rp.HarnessName,
-			BaseURL:           rp.Provider.BaseURL,
-			Model:             model,
-			APIKeyEnv:         apiKeyEnv,
-			MaxInputBytes:     int64(rp.Harness.Capabilities.MaxInputBytes),
-			MaxTimeoutSeconds: rp.Harness.Capabilities.MaxTimeoutSeconds,
-			HTTPClient:        a.opts.HTTPClient,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return backend, nil
-	}
-	return nil, review.WrapError(review.ClassUnsupported, "cli.backend",
-		fmt.Errorf("unsupported harness %q for provider %q", rp.HarnessName, rp.Name))
+	return catalog.Build(rp, a.backendBuildOptions(cfg, reg, sel, fix, bs))
 }
 
 func providerDeclaredEnvNames(p provider.Provider) []string {
@@ -409,22 +286,6 @@ func providerDeclaredEnvNames(p provider.Provider) []string {
 	}
 	add(p.ProbeEnvVar)
 	return out
-}
-
-func modelForProvider(reg *provider.Registry, rp provider.ResolvedProvider, providerOverride, modelOverride string) string {
-	if modelOverride == "" {
-		return rp.Provider.Model
-	}
-	if providerOverride != "" {
-		if canonical, err := reg.ResolveProviderName(providerOverride); err == nil && canonical == rp.Name {
-			return modelOverride
-		}
-		return rp.Provider.Model
-	}
-	if reg.InferProviderForModel(modelOverride) == rp.Name {
-		return modelOverride
-	}
-	return rp.Provider.Model
 }
 
 func sortedProviderNames(reg *provider.Registry) []string {
