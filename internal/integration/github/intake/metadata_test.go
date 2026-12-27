@@ -400,55 +400,75 @@ func TestLastReviewedSHATrustedBotStamp(t *testing.T) {
 }
 
 func TestPriorAIReviewBodyMatchesCommitAndTruncatesSafely(t *testing.T) {
-	huge := "HEADER-" + strings.Repeat("é", MaxPriorReviewBodyBytes)
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/example/minao/pulls/42/reviews" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Query().Get("page") {
-		case "", "1":
-			w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/pulls/42/reviews?per_page=100&page=2>; rel="next"`)
-			_, _ = w.Write([]byte(`[
-				{"id":1,"user":{"login":"github-actions[bot]"},"state":"COMMENTED","commit_id":"` + testSHA + `","body":"first body"},
-				{"id":2,"user":{"login":"human"},"state":"COMMENTED","commit_id":"` + testSHA + `","body":"human body must be ignored"}
-			]`))
-		case "2":
-			body, _ := json.Marshal([]map[string]any{
-				{"id": 3, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": testSHA, "body": ""},
-				{"id": 4, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": strings.Repeat("4", 40), "body": "other commit must be ignored"},
-				{"id": 5, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": testSHA, "body": huge},
-			})
-			_, _ = w.Write(body)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	client := newTestClient(t, server, 1)
-	body, truncated, err := PriorAIReviewBody(context.Background(), client, "example/minao", 42, testSHA)
-	if err != nil {
-		t.Fatal(err)
+	// Each case places the raw byte cut inside a multibyte rune so the
+	// rune-boundary adjustment is exercised.
+	cases := []struct {
+		name   string
+		prefix string
+		filler string
+	}{
+		{"2-byte rune", "HEADER", "é"},
+		{"3-byte rune", "H", "€"},
+		{"4-byte rune", "H", "😀"},
 	}
-	if !truncated {
-		t.Fatal("PriorAIReviewBody() truncated = false, want true")
-	}
-	if len(body) > MaxPriorReviewBodyBytes {
-		t.Fatalf("PriorAIReviewBody().len = %d, want <= %d", len(body), MaxPriorReviewBodyBytes)
-	}
-	if !strings.HasPrefix(body, "HEADER-") {
-		t.Fatalf("PriorAIReviewBody() lost the latest trusted review body")
-	}
-	if !strings.Contains(body, "truncated") {
-		t.Fatalf("PriorAIReviewBody() missing truncation notice: %q", body[len(body)-120:])
-	}
-	if strings.Contains(body, "other commit must be ignored") {
-		t.Fatal("PriorAIReviewBody() used a review for a different commit")
-	}
-	if !utf8.ValidString(body) {
-		t.Fatal("PriorAIReviewBody() split a UTF-8 character")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			huge := tc.prefix + strings.Repeat(tc.filler, MaxPriorReviewBodyBytes)
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/example/minao/pulls/42/reviews" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Query().Get("page") {
+				case "", "1":
+					w.Header().Set("Link", `<`+server.URL+`/repos/example/minao/pulls/42/reviews?per_page=100&page=2>; rel="next"`)
+					_, _ = w.Write([]byte(`[
+						{"id":1,"user":{"login":"github-actions[bot]"},"state":"COMMENTED","commit_id":"` + testSHA + `","body":"first body"},
+						{"id":2,"user":{"login":"human"},"state":"COMMENTED","commit_id":"` + testSHA + `","body":"human body must be ignored"}
+					]`))
+				case "2":
+					payload, _ := json.Marshal([]map[string]any{
+						{"id": 3, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": testSHA, "body": ""},
+						{"id": 4, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": strings.Repeat("4", 40), "body": "other commit must be ignored"},
+						{"id": 5, "user": map[string]string{"login": "github-actions[bot]"}, "state": "COMMENTED", "commit_id": testSHA, "body": huge},
+					})
+					_, _ = w.Write(payload)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			client := newTestClient(t, server, 1)
+			body, truncated, err := PriorAIReviewBody(context.Background(), client, "example/minao", 42, testSHA)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !truncated {
+				t.Fatal("PriorAIReviewBody() truncated = false, want true")
+			}
+			if len(body) > MaxPriorReviewBodyBytes {
+				t.Fatalf("PriorAIReviewBody().len = %d, want <= %d", len(body), MaxPriorReviewBodyBytes)
+			}
+			if !strings.HasPrefix(body, tc.prefix) {
+				t.Fatalf("PriorAIReviewBody() lost the latest trusted review body")
+			}
+			noticeStart := strings.Index(body, "\n\n[Previous review truncated")
+			if noticeStart <= 0 {
+				t.Fatalf("PriorAIReviewBody() missing truncation notice: %q", body[len(body)-120:])
+			}
+			originalCut := MaxPriorReviewBodyBytes - (len(body) - noticeStart)
+			if originalCut <= 0 || originalCut >= len(huge) || utf8.RuneStart(huge[originalCut]) {
+				t.Fatalf("test case does not place cut inside a rune at byte %d", originalCut)
+			}
+			if strings.Contains(body, "other commit must be ignored") {
+				t.Fatal("PriorAIReviewBody() used a review for a different commit")
+			}
+			if !utf8.ValidString(body) {
+				t.Fatal("PriorAIReviewBody() split a UTF-8 character")
+			}
+		})
 	}
 
 	mismatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
