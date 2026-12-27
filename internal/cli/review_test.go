@@ -790,3 +790,71 @@ func TestReviewAppliesProfileFallbackLimitsAndPrompt(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewProfileHTTPFallbackBuildsBackendWithRouteModel(t *testing.T) {
+	cases := []struct {
+		name       string
+		providers  string
+		profile    string
+		wantModels []string
+	}{
+		{
+			name:       "same provider fallback model",
+			providers:  `{"version":2,"providers":{"local-http":{"harness":"http","model":"local-http/default-model","baseURL":"__URL__/v1","authEnvVars":["LOCAL_HTTP_KEY"],"candidateEnvVars":["LOCAL_HTTP_KEY"]}}}`,
+			profile:    `{"version":2,"profile":"security","profiles":{"security":{"provider":"local-http","model":"local-http/primary-model","fallbackList":[{"provider":"local-http","model":"local-http/fallback-model"}]}}}`,
+			wantModels: []string{"local-http/primary-model", "local-http/fallback-model"},
+		},
+		{
+			name:       "different provider fallback model",
+			providers:  `{"version":2,"providers":{"local-a":{"harness":"http","model":"local-a/default-model","baseURL":"__URL__/v1","authEnvVars":["LOCAL_HTTP_KEY"],"candidateEnvVars":["LOCAL_HTTP_KEY"]},"local-b":{"harness":"http","model":"local-b/default-model","baseURL":"__URL__/v1","authEnvVars":["LOCAL_HTTP_KEY"],"candidateEnvVars":["LOCAL_HTTP_KEY"]}}}`,
+			profile:    `{"version":2,"profile":"security","profiles":{"security":{"provider":"local-a","model":"local-a/primary-model","fallbackList":[{"provider":"local-b","model":"local-b/fallback-model"}]}}}`,
+			wantModels: []string{"local-a/primary-model", "local-b/fallback-model"},
+		},
+	}
+	t.Setenv("LOCAL_HTTP_KEY", "test-key")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var models []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				var payload struct {
+					Model string `json:"model"`
+				}
+				_ = json.Unmarshal(body, &payload)
+				mu.Lock()
+				models = append(models, payload.Model)
+				mu.Unlock()
+				if strings.Contains(payload.Model, "primary-model") {
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"error":{"message":"quota exhausted","type":"insufficient_quota","code":"insufficient_quota"}}`)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n"},"finish_reason":"stop"}]}`)
+			}))
+			defer server.Close()
+
+			configDir := filepath.Join(t.TempDir(), "config")
+			writeCLIFile(t, filepath.Join(configDir, "providers.json"), strings.ReplaceAll(tc.providers, "__URL__", server.URL))
+			writeCLIFile(t, filepath.Join(configDir, "config.json"), tc.profile)
+			opts := isolatedOptions(t, "MINAO_CONFIG_DIR="+configDir, "LOCAL_HTTP_KEY=test-key")
+			opts.Discovery = newTestDiscovery(t, "LOCAL_HTTP_KEY")
+			inputPath := filepath.Join(opts.WorkDir, "sample.go")
+			writeCLIFile(t, inputPath, "package sample\n")
+
+			code, stdout, stderr := runCLIWithOptions(t, opts, "review", inputPath, "--format", "json")
+			if code != ExitSuccess {
+				t.Fatalf("review = %d stderr=%q stdout=%q", code, stderr, stdout)
+			}
+			if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+				t.Fatalf("result = %+v", result)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if strings.Join(models, ",") != strings.Join(tc.wantModels, ",") {
+				t.Fatalf("requested models = %v, want %v", models, tc.wantModels)
+			}
+		})
+	}
+}

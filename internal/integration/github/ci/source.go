@@ -13,14 +13,15 @@ import (
 	"github.com/aresowj/minao/internal/workspace"
 )
 
-func (r *Runner) backendResolver(cfg provider.Config, reg *provider.Registry, state *PhaseState, fix *FixAuthorization) func(provider.ResolvedProvider) (review.Backend, error) {
-	return func(rp provider.ResolvedProvider) (review.Backend, error) {
+func (r *Runner) backendResolver(cfg provider.Config, reg *provider.Registry, state *PhaseState, fix *FixAuthorization) func(provider.ResolvedProvider, string) (review.Backend, error) {
+	_ = state
+	return func(rp provider.ResolvedProvider, model string) (review.Backend, error) {
 		if r.opts.BackendFor == nil {
 			return nil, review.WrapError(review.ClassUnavailable, "ci.backend", errors.New("backend factory is not configured"))
 		}
-		model := rp.Provider.Model
-		if rp.Name == state.Provider {
-			model = state.Model
+		model = strings.TrimSpace(model)
+		if model == "" {
+			model = rp.Provider.Model
 		}
 		auth := FixAuthorization{}
 		if fix != nil {

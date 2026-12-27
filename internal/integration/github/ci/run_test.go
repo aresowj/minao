@@ -1405,3 +1405,54 @@ func TestCIProfileFallbackLimitsAndPromptWireThroughPrepareAndExecute(t *testing
 		}
 	}
 }
+
+func TestCIProfileFallbackRebuildsBackendForSelectedRouteModel(t *testing.T) {
+	h := newCIHarness(t, false, "OPENROUTER_API_KEY")
+	writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "config.json"), `{
+	  "version": 2,
+	  "profile": "security",
+	  "profiles": {
+	    "security": {
+	      "provider": "openrouter",
+	      "model": "openrouter/primary-model",
+	      "fallbackList": [
+	        { "provider": "openrouter", "model": "openrouter/fallback-model" }
+	      ]
+	    }
+	  }
+	}`)
+	const primary = "openrouter/primary-model"
+	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		if request.Model.ID == primary {
+			return review.ExecutionResult{}, review.WrapError(review.ClassUnavailable, "test.execute", errors.New("quota exhausted"))
+		}
+		return review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Verdict:  review.VerdictComment,
+			Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+		}, nil
+	}
+	var resolved []string
+	h.runner.opts.BackendFor = func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider, model string, fix FixAuthorization) (review.Backend, error) {
+		resolved = append(resolved, rp.Name+":"+model)
+		return h.backend, nil
+	}
+	eventPath := h.dispatchEvent(nil)
+	prepared, err := h.prepare("workflow_dispatch", eventPath)
+	if err != nil {
+		t.Fatalf("Prepare profile: %v", err)
+	}
+	if prepared.Provider != "openrouter" || prepared.Model != primary {
+		t.Fatalf("prepared = %+v", prepared)
+	}
+	if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+		t.Fatalf("Execute profile fallback: %v", err)
+	}
+	want := []string{"openrouter:" + primary, "openrouter:openrouter/fallback-model"}
+	if strings.Join(resolved, ",") != strings.Join(want, ",") {
+		t.Fatalf("resolved backend models = %v, want %v", resolved, want)
+	}
+	if h.backend.callCount() != 2 {
+		t.Fatalf("execute calls = %d, want 2", h.backend.callCount())
+	}
+}

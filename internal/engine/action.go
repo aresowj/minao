@@ -101,10 +101,10 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		return nil, review.WrapError(review.ClassUnsupported, "engine.PrepareAction", errors.New("action bridge is not configured"))
 	}
 	opts = cloneRunOptions(opts)
-	opts = applyProfileRunLimits(opts)
-	if opts.TimeoutOverride < 0 || opts.StepBudget < 0 {
+	if opts.TimeoutOverride < 0 || opts.StepBudget < 0 || opts.MaxAttempts < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.PrepareAction", errors.New("limits must not be negative"))
 	}
+	opts = applyProfileRunLimits(opts)
 	if err := request.Validate(); err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.PrepareAction", err)
 	}

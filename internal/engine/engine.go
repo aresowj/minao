@@ -64,11 +64,15 @@ type PromptOptions struct {
 
 // Options configures an Engine. All external effects are injected ports.
 type Options struct {
-	Registry           *provider.Registry
-	Discovery          provider.Discovery
-	Source             review.InputSource
-	Backends           map[string]review.Backend
-	BackendFor         func(provider.ResolvedProvider) (review.Backend, error)
+	Registry  *provider.Registry
+	Discovery provider.Discovery
+	Source    review.InputSource
+	Backends  map[string]review.Backend
+	// BackendFor overrides backend construction. It accepts either
+	// func(provider.ResolvedProvider) (review.Backend, error) or
+	// func(provider.ResolvedProvider, string) (review.Backend, error), where
+	// the second argument is the selected route model.
+	BackendFor         any
 	Parser             Parser
 	ComposePrompt      PromptComposer
 	Prompt             PromptOptions
@@ -196,9 +200,20 @@ func (e *Engine) Defaults() Options {
 	return copied
 }
 
-func (e *Engine) backendFor(rp provider.ResolvedProvider) (review.Backend, error) {
+func (e *Engine) backendFor(rp provider.ResolvedProvider, model string) (review.Backend, error) {
 	if e.opts.BackendFor != nil {
-		backend, err := e.opts.BackendFor(rp)
+		var (
+			backend review.Backend
+			err     error
+		)
+		switch resolve := e.opts.BackendFor.(type) {
+		case func(provider.ResolvedProvider, string) (review.Backend, error):
+			backend, err = resolve(rp, model)
+		case func(provider.ResolvedProvider) (review.Backend, error):
+			backend, err = resolve(rp)
+		default:
+			return nil, fmt.Errorf("unsupported backend resolver type %T", e.opts.BackendFor)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -261,7 +276,7 @@ func applyProfileRunLimits(opts RunOptions) RunOptions {
 	}
 	if opts.Profile.TotalBudgetSeconds > 0 {
 		budget := time.Duration(opts.Profile.TotalBudgetSeconds) * time.Second
-		if opts.StepBudget <= 0 || budget < opts.StepBudget {
+		if opts.StepBudget == 0 || (opts.StepBudget > 0 && budget < opts.StepBudget) {
 			opts.StepBudget = budget
 		}
 	}

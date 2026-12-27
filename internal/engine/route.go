@@ -388,7 +388,7 @@ func (e *Engine) planSelection(ctx context.Context, sel provider.Selection, inpu
 				fmt.Errorf("provider %q model %q is not usable: %s", rp.Name, sel.Model, safeText(reason)))
 		}
 	}
-	backend, err := e.backendFor(rp)
+	backend, err := e.backendFor(rp, sel.Model)
 	if err != nil || backend == nil {
 		cause := err
 		if cause == nil {

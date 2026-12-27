@@ -1539,3 +1539,90 @@ func TestEngineAppliesProfileRoutingFallbackAndLimits(t *testing.T) {
 		t.Fatalf("profile totalBudgetSeconds error = %v", err)
 	}
 }
+
+func TestProfileBudgetDoesNotMaskNegativeRunLimits(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	profile, err := provider.ResolveProfile(reg, provider.ReviewProfile{
+		Provider:           "deepseek",
+		Model:              "deepseek/deepseek-flash",
+		TotalBudgetSeconds: 600,
+	})
+	if err != nil {
+		t.Fatalf("ResolveProfile: %v", err)
+	}
+	backend := &fakeBackend{id: "opencode"}
+	engine := mustEngine(t, Options{
+		Registry:  reg,
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: sampleContext()},
+		Backends:  map[string]review.Backend{"deepseek": backend},
+		Action: &ActionBridge{
+			Prepare: func(context.Context, review.ExecutionRequest) (PreparedAction, error) {
+				return &fakePrep{}, nil
+			},
+			Resume: func(context.Context, review.ExecutionRequest, PreparedAction, ActionCompletion) (review.ExecutionResult, error) {
+				return review.ExecutionResult{}, nil
+			},
+		},
+	})
+	for _, tc := range []struct {
+		name string
+		opts RunOptions
+	}{
+		{name: "negative step budget", opts: RunOptions{Profile: &profile, StepBudget: -time.Second}},
+		{name: "negative timeout override", opts: RunOptions{Profile: &profile, TimeoutOverride: -time.Second}},
+		{name: "negative max attempts", opts: RunOptions{Profile: &profile, MaxAttempts: -1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := engine.Run(context.Background(), sampleRequest(), tc.opts, nil); err == nil ||
+				!strings.Contains(err.Error(), "run limits must not be negative") {
+				t.Fatalf("Run error = %v", err)
+			}
+			if _, err := engine.PrepareAction(context.Background(), sampleRequest(), tc.opts, nil); err == nil ||
+				!strings.Contains(err.Error(), "limits must not be negative") {
+				t.Fatalf("PrepareAction error = %v", err)
+			}
+		})
+	}
+	if backend.callCount() != 0 {
+		t.Fatalf("negative limits executed backend %d times", backend.callCount())
+	}
+}
+
+func TestEngineBackendForReceivesSelectedRouteModel(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	profile, err := provider.ResolveProfile(reg, provider.ReviewProfile{
+		Provider:     "openrouter",
+		Model:        "openrouter/deepseek/deepseek-v4.1-flash",
+		FallbackList: []provider.FallbackEntry{{Provider: "openrouter", Model: "openrouter/fallback-model"}},
+	})
+	if err != nil {
+		t.Fatalf("ResolveProfile: %v", err)
+	}
+	var models []string
+	engine := mustEngine(t, Options{
+		Registry:  reg,
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: sampleContext()},
+		BackendFor: func(rp provider.ResolvedProvider, model string) (review.Backend, error) {
+			models = append(models, rp.Name+":"+model)
+			if model == "openrouter/deepseek/deepseek-v4.1-flash" {
+				return &fakeBackend{id: "opencode", execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+					return review.ExecutionResult{}, quotaFailure()
+				}}, nil
+			}
+			return &fakeBackend{id: "opencode"}, nil
+		},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{Profile: &profile}, nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if outcome.Result.Status != review.StatusCompleted {
+		t.Fatalf("result = %+v", outcome.Result)
+	}
+	want := []string{"openrouter:openrouter/deepseek/deepseek-v4.1-flash", "openrouter:openrouter/fallback-model"}
+	if len(models) < 2 || models[0] != want[0] || models[1] != want[1] {
+		t.Fatalf("backend resolver models = %v, want prefix %v", models, want)
+	}
+}
