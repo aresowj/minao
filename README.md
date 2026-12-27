@@ -261,6 +261,10 @@ Before enabling either workflow, [verify the archive against an independent chec
 - **On-demand PR reviews** — Set up isolated, single-job Linux runners
   labeled `self-hosted` and `linux`. Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
   and [pin the version and SHA-256 checksum](docs/release.md#configuring-the-advanced-consumer-workflow).
+  Automatic reviews, `/review`, and manual dispatch only review PRs targeting
+  the repository default branch. Set the Actions variable `PR_REVIEW_BASE_BRANCH`
+  to choose another branch. Retargeting a non-draft PR to that branch triggers
+  a review.
   Enable publishing or guarded fixes explicitly. The workflow downloads releases
   from `aresowj/minao`. To use a mirror, edit both download paths in the workflow.
   Set `MINAO_RELEASE_TOKEN` only if the release repository is private.
