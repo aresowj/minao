@@ -110,8 +110,15 @@ require a [custom provider](docs/configuration.md#built-in-harnesses-and-opt-in-
 
 ## Quick Start
 
-In the Git repository you want to review, check your setup and preview the
-review. The dry run needs no credentials and makes no model call.
+With a provider configured, you can review text from stdin anywhere.
+Files, directories, and stdin need no Git repository or GitHub credentials.
+
+```bash
+echo 'Reject empty request bodies before decoding.' | minao review -
+```
+
+In a Git repository, check your setup and preview local changes. The dry run
+needs no credentials and makes no model call.
 
 ```bash
 minao doctor --discovery-only  # Local checks only
@@ -137,7 +144,16 @@ See [review options](docs/cli.md#review) to select a provider or model
 (`--provider`, `--model`), get JSON (`--format json`), attach an image
 (`--attach`), or review a GitHub pull request (`--pr`).
 
+Use `minao providers` and `minao config show` to inspect your setup.
+Trusted [review profiles](docs/configuration.md#profile-opt-in-and-compatibility)
+can select models, fallbacks, focus, criteria, and limits. Review material
+and forge events cannot supply executable code, credentials, or policy.
+
 ## GitHub Actions
+
+Both workflows download Minao without checking out its source. Public
+downloads need no token. [Verify the archive against an independent checksum](docs/release.md#fetching-and-independently-pinning-release-checksums)
+before enabling a workflow. Publishing and guarded fixes require explicit opt-in.
 
 - **Minimal read-only** — Start with the [`ubuntu-latest` example](docs/release.md#minimal-public-read-only-setup)
   to run a review without publishing or applying fixes.
@@ -157,6 +173,8 @@ See [review options](docs/cli.md#review) to select a provider or model
 
 ## Development & Internals
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the architecture rules and CI checks.
+
 With Go 1.27+, run these commands from the repository root. Tests run
 offline after dependency setup.
 
@@ -169,3 +187,64 @@ go test -count=1 ./...
 
 See [parity checks](docs/parity.md), [renaming Minao](docs/rename.md), and
 [baseline provenance](docs/provenance.md).
+
+## Extensions, triggers, and compatibility
+
+Extensions are **compiled-in Go adapters plus trusted JSON configuration and
+named review profiles**. Trigger adapters normalize manual, local, and forge
+events into trusted intent and an explicit target specification independently
+of target adapters; target preparers resolve material, local Git, or forge
+changes into a review request, input source, optional publisher, and optional
+guarded-fix resources. A trigger change therefore does not require changing a
+target, backend, or publisher.
+
+- **Future GitLab:** a separate trigger normalizer handles MR webhooks/notes
+  or manual invocation, an adapter-owned target preparer handles GitLab
+  hosts/authentication, opaque project/MR identities, pinned head/base
+  revisions, changed files, fork/stale-head restrictions, and an optional
+  top-level summary publisher. Inline discussions, native approvals, and
+  auto-fix are follow-ons.
+- **Non-repository automation:** manual, scheduled, chat, file, or stdin
+  triggers map to the `material` target and need no repository, Git/GitHub
+  binaries, or forge credentials. Only an explicitly configured publisher and
+  explicit publication authorization can publish.
+
+See [docs/architecture.md](docs/architecture.md) and
+[docs/extending-integrations.md](docs/extending-integrations.md) for the
+extension contracts, and [docs/extending-backends.md](docs/extending-backends.md)
+for backend adapters.
+
+### Compatibility policy
+
+- The supported public interfaces are the documented CLI commands, flags,
+  exit codes, and JSON output fields; versioned `config.json` /
+  `providers.json` documents (schema versions 1 and 2, strict parsing, with
+  version 2 adding profiles; see `schemas/config.schema.json`); and documented
+  environment variables. Additive JSON fields may appear; breaking CLI, JSON,
+  or configuration changes require explicit versioning and documentation.
+- Go packages live under `internal/` and are **not** an importable public API
+  in this milestone. Compiled-in Go extension changes are made in the
+  repository with tests and docs; there is no public Go SDK, runtime
+  third-party plugin loading, or universal host-event/Action protocol.
+- Legacy defaults, fixture provenance, and intentional behavior differences
+  remain recorded in [docs/parity.md](docs/parity.md) and
+  [docs/provenance.md](docs/provenance.md).
+
+## Release readiness (owner prerequisites)
+
+Before the first public release, tag, or visibility change, the repository
+owner must deliberately complete these items (none are chosen or invented by
+this document):
+
+- Choose and add the open-source license and any required notices.
+- Choose a security-reporting contact/process and contribution governance.
+- Inspect current documentation and examples for private migration or legacy
+  downstream references and update them for public readers.
+- Make the deliberate repository visibility and `v*` tag decision, then follow
+  the release checklist in [docs/release.md](docs/release.md).
+
+The [release workflow](.github/workflows/release.yml) uses
+[GoReleaser v2](.goreleaser.yaml) to build and verify archives. Publication
+requires an authorized `v*` tag on tested `main` and the protected `release`
+environment. See the [release procedure](docs/release.md) for verification
+and rollback.
