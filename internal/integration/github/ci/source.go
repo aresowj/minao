@@ -38,7 +38,7 @@ func (r *Runner) backendResolver(cfg provider.Config, reg *provider.Registry, st
 	}
 }
 
-func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *PhaseState) (*workspace.Snapshot, *ciScopeSource, error) {
+func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *PhaseState, client *intake.Client) (*workspace.Snapshot, *ciScopeSource, error) {
 	snapshot, err := r.newSnapshot(ctx, stateDir, state.Workspace, state.HeadSHA, state.BaseSHA)
 	if err != nil {
 		return nil, nil, err
@@ -71,14 +71,22 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 		return nil, nil, review.WrapError(review.ClassUnavailable, "ci.scope", errors.New("review scope no longer matches prepared phase state"))
 	}
 	source := &ciScopeSource{scope: scope, title: state.Title, workspace: snapshot.Dir()}
+	if scope.Mode == gitinput.ScopeIncremental {
+		body, fetchErr := intake.PriorAIReviewBody(ctx, client, state.Repository, state.PRNumber)
+		if fetchErr != nil || strings.TrimSpace(body) == "" {
+			body = "Previous review unavailable. Findings could not be verified."
+		}
+		source.previousReview = body
+	}
 	ok = true
 	return snapshot, source, nil
 }
 
 type ciScopeSource struct {
-	title     string
-	scope     gitinput.ScopeResult
-	workspace string
+	previousReview string
+	title          string
+	scope          gitinput.ScopeResult
+	workspace      string
 }
 
 func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (review.ReviewContext, error) {
@@ -104,6 +112,11 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 	}
 	if s.scope.Changes.Diff != "" {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: s.scope.Changes.Diff})
+	}
+	if s.scope.Mode == gitinput.ScopeIncremental {
+		collected.Text = append(collected.Text, review.LabeledText{
+			Label: "pr:previous-review", Text: "Last reviewed commit: " + s.scope.LastReviewedSHA + "\n" + s.previousReview,
+		})
 	}
 	// Keep the title in context for backends that receive only text blocks.
 	if strings.TrimSpace(s.title) != "" {

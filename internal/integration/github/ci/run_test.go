@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
@@ -27,6 +28,8 @@ type ciRequestRecord struct {
 }
 
 type fakeCIHub struct {
+	previousSHA   string
+	previousBody  string
 	mu            sync.Mutex
 	server        *httptest.Server
 	headSHA       string
@@ -79,6 +82,10 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 			"requested_teams":     []any{},
 		})
 	case r.Method == http.MethodGet && path == "/repos/example/minao/issues/42/comments":
+		if h.previousSHA != "" {
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"user": map[string]string{"login": intake.ReviewBotLogin}, "body": intake.FormatReviewStamp(h.previousSHA)}})
+			return
+		}
 		_, _ = w.Write([]byte("[]"))
 	case r.Method == http.MethodPost && path == "/repos/example/minao/issues/42/comments":
 		h.mu.Lock()
@@ -89,6 +96,10 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPatch && strings.HasPrefix(path, "/repos/example/minao/issues/comments/"):
 		_, _ = w.Write([]byte(`{}`))
 	case r.Method == http.MethodGet && path == "/repos/example/minao/pulls/42/reviews":
+		if h.previousSHA != "" {
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{"user": map[string]string{"login": intake.ReviewBotLogin}, "body": h.previousBody}})
+			return
+		}
 		_, _ = w.Write([]byte("[]"))
 	case r.Method == http.MethodPost && path == "/repos/example/minao/pulls/42/reviews":
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 2001, "user": map[string]any{"login": "github-actions[bot]"}})
@@ -314,6 +325,7 @@ type fakeCIBackend struct {
 	calls        int
 	models       []review.Model
 	instructions []string
+	contexts     []review.ReviewContext
 	execute      func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error)
 }
 
@@ -344,6 +356,7 @@ func (b *fakeCIBackend) Execute(ctx context.Context, request review.ExecutionReq
 	b.calls++
 	b.models = append(b.models, request.Model)
 	b.instructions = append(b.instructions, request.Instructions)
+	b.contexts = append(b.contexts, request.Context)
 	exec := b.execute
 	b.mu.Unlock()
 	if exec != nil {
@@ -1618,5 +1631,31 @@ func TestNewRunnerPreservesExplicitlyEmptyEnvironment(t *testing.T) {
 	defaultRunner := NewRunner(Options{})
 	if got := defaultRunner.env("GITHUB_REPOSITORY"); got != "host/repo" {
 		t.Fatalf("nil environment GITHUB_REPOSITORY = %q, want host/repo", got)
+	}
+}
+
+func TestIncrementalReviewIncludesPreviousFindings(t *testing.T) {
+	h := newCIHarness(t, false)
+	h.hub.previousSHA = h.hub.baseSHA
+	h.hub.previousBody = "Missing timeout in client.go"
+	if _, err := h.prepare("pull_request", h.prEvent("synchronize", false)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.backend.instructions) != 1 {
+		t.Fatalf("got %d prompts", len(h.backend.instructions))
+	}
+	prompt := h.backend.instructions[0]
+	for _, block := range h.backend.contexts[0].Text {
+		if block.Label == "pr:previous-review" {
+			prompt += block.Text
+		}
+	}
+	for _, want := range []string{"Previous Findings", "Not addressed", "Last reviewed commit: " + h.hub.previousSHA, h.hub.previousBody} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("missing %q", want)
+		}
 	}
 }
