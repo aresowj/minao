@@ -43,7 +43,8 @@ const outputContract = `## Output Contract
 
 - Return only the final review. Do not include progress narration, tool traces,
   diagnostic logs, or internal reasoning.
-- Write clean Markdown with the sections Summary, Findings, Limitations, and
+- Write clean Markdown with the sections Summary, Findings, Previous Findings
+  (incremental reviews only), Limitations, and
   Conclusion. Keep any original review Markdown intact.
 - Order findings by severity: [CRITICAL], [HIGH], [MEDIUM], [LOW]. Each finding
   must include its severity, an exact location taken from the reviewed material

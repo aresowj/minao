@@ -13,9 +13,12 @@
 - Do not report findings on commits merged from the base branch that are not
   part of the reviewed change. Conflict resolutions in a merge commit are in
   scope.
-- For an incremental review, report new findings only for the supplied
-  incremental range, then check each finding from the prior review and state
-  whether it is addressed, not addressed, or unclear.
+- The pr:previous-review block marks an incremental review. Report new findings
+  only for the supplied range. After Findings, include a Previous Findings
+  section. Check each prior finding against the current head and explain its
+  status (Addressed, Not addressed, or Unclear). Keep unresolved blockers in
+  the verdict. If the review is unavailable, report that limitation and do not
+  assume previous findings were fixed.
 - Ignore generated lockfiles, build or vendor directories, and binary or image
   assets unless a regression specifically originates there.
 - Do not modify files, commit, push, or run destructive Git commands unless
