@@ -9,6 +9,16 @@ reviewer, add `--reviewer @username` when publishing with `--pr` and `--publish`
 
 ## Install
 
+**Go 1.27+** can install the latest tagged version without a checkout:
+
+```bash
+go install github.com/aresowj/minao/cmd/minao@latest
+```
+
+Add `$(go env GOPATH)/bin` to your `PATH` (or `GOBIN` if set). If the module
+is private, authenticate Git first and prefix the command with
+`GOPRIVATE=github.com/aresowj/minao`. Go installs report `minao dev`.
+
 **Release archive.** From [aresowj/minao releases](https://github.com/aresowj/minao/releases),
 download `checksums.txt` and **one** [archive for your OS and CPU](docs/release.md#artifacts)
 (Linux, macOS, or Windows on amd64 or arm64). Compare the archive's SHA-256
@@ -25,7 +35,7 @@ On macOS use `shasum -a 256` and on Windows use `Get-FileHash -Algorithm SHA256`
 on the archive. Place the extracted `minao` binary
 (`minao.exe` on Windows) in a directory on your `PATH`. Run `minao --version` to confirm.
 
-**From source** with Go 1.27+ (Bash):
+**From a checkout** for the latest source with Go 1.27+ (Bash):
 
 ```bash
 git clone https://github.com/aresowj/minao.git
@@ -36,13 +46,20 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Prerequisites & Auth
 
-Minao defaults to `opencode/deepseek-v4.1-flash`. With npm and Bash,
+The source default is `opencode/deepseek-v4.1-flash`. With npm and Bash,
 install the OpenCode CLI and enter your OpenCode API key when prompted:
 
 ```bash
 npm install -g @opencode/cli@2.4.2
 read -rsp 'OpenCode API key: ' OPENCODE_API_KEY && echo
 export OPENCODE_API_KEY
+```
+
+If you installed v0.1.0, it defaults to `commandcode`. To use the same
+OpenCode model for this shell, run:
+
+```bash
+export MINAO_PROVIDER=opencode MINAO_MODEL=opencode/deepseek-v4.1-flash
 ```
 
 You only need credentials for the provider you use. All built-in open-weight
@@ -54,7 +71,16 @@ providers use the `opencode` binary. To switch, pass `--provider <name>`.
 | `commandcode` | `opencode` | `COMMANDCODE_API_KEY` |
 | `openrouter` | `opencode` | `OPENROUTER_API_KEY` |
 | `deepseek` | `opencode` | `DEEPSEEK_API_KEY` |
-| `anthropic` (manual only, select with `--provider anthropic`) | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
+| `anthropic` (manual only, select with `--provider anthropic`) | `claude` | `ANTHROPIC_API_KEY` |
+
+**Claude Code** handles local Anthropic reviews through the `claude` CLI. For subscription
+auth, `CLAUDE_CODE_OAUTH_TOKEN` goes to Claude Code locally or Anthropic’s
+Claude Code Action in CI. Minao’s direct Anthropic credential check uses
+only `ANTHROPIC_API_KEY`. Never use a subscription token as an API key.
+
+**Other backends** include the [Codex CLI](docs/codex.md) and
+[OpenAI-compatible HTTP endpoints](docs/http.md). Both are read-only and
+require a [custom provider](docs/configuration.md#built-in-harnesses-and-opt-in-profiles).
 
 ## Quick Start
 
@@ -67,7 +93,7 @@ minao doctor                   # Also probe connectivity
 minao review --dry-run --changes
 ```
 
-Both doctor commands check all providers. To check only the default, run
+Both doctor commands check all providers. To check only OpenCode, run
 `minao doctor --provider opencode`.
 
 For your first review, choose one command. If your working tree is clean,

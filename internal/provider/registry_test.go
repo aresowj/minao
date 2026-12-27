@@ -290,6 +290,17 @@ func TestProviderValidationAndAliases(t *testing.T) {
 		})
 	}
 
+	t.Run("Claude OAuth cannot be an HTTP probe credential", func(t *testing.T) {
+		candidate := mustDefaultRegistry(t)
+		p := candidate.Providers["anthropic"]
+		p.ProbeEnvVar = "CLAUDE_CODE_OAUTH_TOKEN"
+		p.AuthProbe.EnvVar = p.ProbeEnvVar
+		candidate.Providers["anthropic"] = p
+		if err := candidate.Validate(); err == nil || !strings.Contains(err.Error(), "reserved for Claude Code") {
+			t.Fatalf("Validate error = %v", err)
+		}
+	})
+
 	t.Run("open weight invariant", func(t *testing.T) {
 		candidate := mustDefaultRegistry(t)
 		p := candidate.Providers["commandcode"]
@@ -773,7 +784,8 @@ func TestCheckCandidateUsabilityDiscoveryRules(t *testing.T) {
 		discovery.env["ANTHROPIC_API_KEY"] = true
 		discovery.defaultProbe = ProbeResult{OK: true, Reason: "credential valid"}
 		ok, _ := CheckCandidateUsability(ctx, reg, "anthropic", "opus", discovery, CheckOptions{})
-		if !ok || len(discovery.probeCalls) != 1 || discovery.probeCalls[0].Probe.Header != "x-api-key" {
+		if !ok || len(discovery.probeCalls) != 1 || discovery.probeCalls[0].Probe.Header != "x-api-key" ||
+			discovery.probeCalls[0].Probe.EnvVar != "ANTHROPIC_API_KEY" {
 			t.Fatalf("anthropic api probe: ok=%v calls=%+v", ok, discovery.probeCalls)
 		}
 		// A failed API-key probe fails even if a Claude profile path exists.

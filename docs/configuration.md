@@ -213,6 +213,10 @@ consume them.
 - `http` (**opt-in**): OpenAI-compatible HTTP profile, no binary, requires a
   provider `baseURL`
 
+`CLAUDE_CODE_OAUTH_TOKEN` is reserved for Claude Code. Custom HTTP and
+Codex providers cannot declare it in `authEnvVars`. The built-in Anthropic
+provider uses only `ANTHROPIC_API_KEY` for its direct `/v1/models` probe.
+
 Extra compatible HTTP provider (personal `providers.json` or trusted project
 config):
 
