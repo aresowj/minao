@@ -53,7 +53,7 @@ func TestTriggerPolicyBuildsImmutableCatalog(t *testing.T) {
 		t.Fatalf("custom registry validate: %v", err)
 	}
 	policy := mustPolicy(t, reg)
-	if policy.DefaultProvider() != "commandcode" {
+	if policy.DefaultProvider() != "opencode" {
 		t.Fatalf("DefaultProvider() = %q", policy.DefaultProvider())
 	}
 	wantProviders := []string{"anthropic", "commandcode", "custom-http", "deepseek", "opencode", "opencode-go", "openrouter"}
@@ -195,7 +195,7 @@ func TestParseCommentWithPolicyCustomProvidersAliasesAndUnknowns(t *testing.T) {
 		ignored  bool
 		autoFix  bool
 	}{
-		{"/review", "commandcode", false, false, false},
+		{"/review", "opencode", false, false, false},
 		{"/review provider=local", "custom-http", true, false, false},
 		{"/review --provider LOCAL", "custom-http", true, false, false},
 		{"/review custom-http", "custom-http", true, false, false},

@@ -25,7 +25,7 @@ const (
 
 	// DefaultProvider matches the provider registry default when a /review
 	// comment does not name one.
-	DefaultProvider = "commandcode"
+	DefaultProvider = "opencode"
 )
 
 // Trigger identifiers used by the workflow parity contract.

@@ -81,10 +81,10 @@ The following are always denied:
 ```json
 {
   "version": 2,
-  "defaultProvider": "commandcode",
+  "defaultProvider": "opencode",
   "allowCommentModelOverride": false,
   "fallbackList": [
-    { "provider": "commandcode", "model": "commandcode/deepseek/deepseek-v4.1-flash" }
+    { "provider": "opencode", "model": "opencode/deepseek-v4.1-flash" }
   ],
   "allowedCommentAssociations": ["OWNER", "MEMBER", "COLLABORATOR"],
   "reviewLabels": { "ai-review:anthropic": "anthropic" },
@@ -164,13 +164,13 @@ Invariants validated by `Registry.Validate()` and `ValidateProvider`:
 
 ### Built-in providers
 
-The six original providers are preserved with the original fallback order:
+Automatic selection tries the available providers in fallback order.
 
 | Provider | Harness | Model | Notes |
 |---|---|---|---|
-| `commandcode` *(default)* | `opencode` | `commandcode/deepseek/deepseek-v4.1-flash` | fallback 1 |
-| `opencode-go` | `opencode` | `opencode-go/deepseek-v4.1-flash` | fallback 2 |
-| `opencode` | `opencode` | `opencode/muse-ember-1.1-free` | fallback 3 |
+| `opencode` *(default)* | `opencode` | `opencode/deepseek-v4.1-flash` | fallback 1 |
+| `commandcode` | `opencode` | `commandcode/deepseek/deepseek-v4.1-flash` | fallback 2 |
+| `opencode-go` | `opencode` | `opencode-go/deepseek-v4.1-flash` | fallback 3 |
 | `openrouter` | `opencode` | `openrouter/deepseek/deepseek-v4.1-flash` | fallback 4 |
 | `deepseek` | `opencode` | `deepseek/deepseek-flash` | fallback 5, zero-token balance check |
 | `anthropic` | `claude` | `opus` | `manualOnly: true`; never automatic |

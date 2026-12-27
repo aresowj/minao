@@ -214,21 +214,17 @@ func TestNextProviderWithRouting(t *testing.T) {
 		t.Fatalf("manual-only policy error = %v", err)
 	}
 
-	// Zero policy preserves legacy embedded fallback order.
+	// With both keys available, the embedded order prefers OpenCode.
+	discovery.env["OPENCODE_API_KEY"] = true
+	discovery.env["COMMANDCODE_API_KEY"] = true
 	legacy, err := NextProviderWithRouting(ctx, reg, nil, discovery, CheckOptions{}, RoutingPolicy{})
-	if err != nil || legacy.Provider != "commandcode" {
-		// commandcode has no fake env here unless set; set it and recheck.
-		discovery.env["COMMANDCODE_API_KEY"] = true
-		legacy, err = NextProviderWithRouting(ctx, reg, nil, discovery, CheckOptions{}, RoutingPolicy{})
-		if err != nil || legacy.Provider != "commandcode" {
-			t.Fatalf("zero policy next = %+v, %v", legacy, err)
-		}
+	if err != nil || legacy.Provider != "opencode" {
+		t.Fatalf("zero policy next = %+v, %v", legacy, err)
 	}
 
 	// Legacy wrappers continue to use the embedded registry fallback list.
-	discovery.env["OPENCODE_API_KEY"] = true
-	legacyNext, err := NextProvider(ctx, reg, []string{"commandcode:" + reg.Providers["commandcode"].Model}, discovery, CheckOptions{})
-	if err != nil || legacyNext.Provider != "opencode-go" {
+	legacyNext, err := NextProvider(ctx, reg, []string{"opencode:" + reg.Providers["opencode"].Model}, discovery, CheckOptions{})
+	if err != nil || legacyNext.Provider != "commandcode" {
 		t.Fatalf("legacy NextProvider = %+v, %v", legacyNext, err)
 	}
 }

@@ -2,52 +2,111 @@
 
 Independent reviews from AI and humans.
 
-Minao is a standalone review CLI and GitHub Actions integration. Releases are
-built by a public cross-platform pipeline for Linux, macOS, and Windows
-(`amd64` and `arm64`) and published from `aresowj/minao`. Defaults are
-read-only and non-publishing; no daemon, database, dynamic code plugins, MCP
-server, or GitHub Packages package is included.
+Minao runs AI reviews from the CLI or GitHub Actions on local changes, staged
+diffs, files, directories, stdin, image attachments, or GitHub pull requests.
+Reviews are read-only by default and publish nothing. To request a human
+reviewer, add `--reviewer @username` when publishing with `--pr` and `--publish`.
 
-## Usage
+## Install
 
-The CLI entry point is `cmd/minao`:
+**Release archive.** From [aresowj/minao releases](https://github.com/aresowj/minao/releases),
+download `checksums.txt` and **one** [archive for your OS and CPU](docs/release.md#artifacts)
+(Linux, macOS, or Windows on amd64 or arm64). Compare the archive's SHA-256
+with its entry in `checksums.txt` before extracting it. For example, on Linux
+amd64 with version 0.1.0, run this in the download directory:
 
 ```bash
-go run ./cmd/minao review --help
-go run ./cmd/minao --help
-go run ./cmd/minao providers
-go run ./cmd/minao config show
-go run ./cmd/minao doctor --discovery-only
+archive=minao_0.1.0_linux_amd64.tar.gz
+awk -v file="$archive" '$2 == file' checksums.txt | sha256sum --check - &&
+  tar -xzf "$archive" minao
 ```
 
-See [docs/cli.md](docs/cli.md) for input modes, flags, exit codes, and output
-formats; [docs/configuration.md](docs/configuration.md) for configuration
-precedence and provider registry trust rules; and [docs/inputs.md](docs/inputs.md),
-[docs/codex.md](docs/codex.md), [docs/http.md](docs/http.md), and
-[docs/parity.md](docs/parity.md) for backend, input, and parity details.
+On macOS use `shasum -a 256` and on Windows use `Get-FileHash -Algorithm SHA256`
+on the archive. Place the extracted `minao` binary
+(`minao.exe` on Windows) in a directory on your `PATH`. Run `minao --version` to confirm.
 
-For GitHub automation, the reference workflow lives at
-[examples/github/on-demand-pr-review.yml](examples/github/on-demand-pr-review.yml)
-and the trusted Claude composite action at
-[actions/claude/action.yml](actions/claude/action.yml).
-[Configure the consumer workflow's version and SHA-256 pins](docs/release.md#configuring-the-advanced-consumer-workflow)
-before enabling it; public releases download anonymously, and
-`MINAO_RELEASE_TOKEN` is only needed if `aresowj/minao` is private. The
-consumer needs no Minao source checkout.
+**From source** with Go 1.27+ (Bash):
 
-## Releases
+```bash
+git clone https://github.com/aresowj/minao.git
+cd minao
+GOBIN="$HOME/.local/bin" go install ./cmd/minao
+export PATH="$HOME/.local/bin:$PATH"
+```
 
-Public releases are built with GoReleaser v2, verified per platform, and
-published only from authorized `v*` tags on tested `main` in `aresowj/minao`.
-See [docs/release.md](docs/release.md) for the release procedure, artifact
-names and members, checksums, anonymous asset downloads, the optional
-read-only `MINAO_RELEASE_TOKEN` for private access, rollback, and the v0.1.0
-handoff checks. See [docs/rename.md](docs/rename.md) for renaming the brand,
-module, or release identity.
+## Prerequisites & Auth
 
-## Development
+Minao defaults to `opencode/deepseek-v4.1-flash`. With npm and Bash,
+install the OpenCode CLI and enter your OpenCode API key when prompted:
 
-Requires Go 1.27 or newer. Tests are offline after dependency setup.
+```bash
+npm install -g @opencode/cli@2.4.2
+read -rsp 'OpenCode API key: ' OPENCODE_API_KEY && echo
+export OPENCODE_API_KEY
+```
+
+You only need credentials for the provider you use. All built-in open-weight
+providers use the `opencode` binary. To switch, pass `--provider <name>`.
+
+| Provider | Binary | Credential |
+| --- | --- | --- |
+| `opencode` (default), `opencode-go` | `opencode` | `OPENCODE_API_KEY` |
+| `commandcode` | `opencode` | `COMMANDCODE_API_KEY` |
+| `openrouter` | `opencode` | `OPENROUTER_API_KEY` |
+| `deepseek` | `opencode` | `DEEPSEEK_API_KEY` |
+| `anthropic` (manual only, select with `--provider anthropic`) | `claude` | `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` |
+
+## Quick Start
+
+In the Git repository you want to review, check your setup and preview the
+review. The dry run needs no credentials and makes no model call.
+
+```bash
+minao doctor --discovery-only  # Local checks only
+minao doctor                   # Also probe connectivity
+minao review --dry-run --changes
+```
+
+Both doctor commands check all providers. To check only the default, run
+`minao doctor --provider opencode`.
+
+For your first review, choose one command. If your working tree is clean,
+try a file or directory that exists in your project.
+
+```bash
+minao review --changes    # Staged, unstaged, and untracked changes
+minao review --staged     # Only what you've staged
+minao review --base main  # Commits since your branch diverged from main
+minao review README.md
+minao review ./docs
+```
+
+See [review options](docs/cli.md#review) to select a provider or model
+(`--provider`, `--model`), get JSON (`--format json`), attach an image
+(`--attach`), or review a GitHub pull request (`--pr`).
+
+## GitHub Actions
+
+- **Minimal read-only** — Start with the [`ubuntu-latest` example](docs/release.md#minimal-public-read-only-setup)
+  to run a review without publishing or applying fixes.
+- **Advanced on-demand** — Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
+  and [configure the version and SHA-256 pins](docs/release.md#configuring-the-advanced-consumer-workflow)
+  before enabling it (`MINAO_RELEASE_TOKEN` is only for private forks or mirrors).
+  See the [Claude composite action](actions/claude/action.yml) for Claude support.
+
+## Documentation
+
+- [CLI commands, flags, and exit codes](docs/cli.md)
+- [Configuration, providers, and trust](docs/configuration.md)
+- [Review inputs and limits](docs/inputs.md)
+- [Codex backend](docs/codex.md)
+- [HTTP backend](docs/http.md)
+- [Releases, verification, and GitHub Actions](docs/release.md)
+
+## Development & Internals
+
+With Go 1.27+, run these commands from the repository root. Tests run
+offline after dependency setup.
 
 ```bash
 go test -count=1 ./internal/releasecheck
@@ -56,7 +115,5 @@ go vet ./...
 go test -count=1 ./...
 ```
 
-Shared review contracts live in `internal/review`; replaceable brand and path
-constants live in `internal/brand`. CI runs formatting, vet, compile, parity,
-and tests on Linux, macOS, and Windows, plus race-enabled tests on Linux.
-Release verification also requires GoReleaser v2 and `actionlint`.
+See [parity checks](docs/parity.md), [renaming Minao](docs/rename.md), and
+[baseline provenance](docs/provenance.md).

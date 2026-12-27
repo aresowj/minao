@@ -3,8 +3,8 @@
 `cmd/minao` is the standalone v0.1.0 command-line entry point. It composes
 the input sources, backends, location/publisher adapters, and review engine
 behind one review pipeline. Defaults are read-only, non-publishing, and one
-selected backend. No daemon, database, dynamic plugin loader, MCP server, or
-public release surface is included.
+selected backend. No daemon, database, dynamic plugin loader, or MCP server
+is included.
 
 ## Commands
 
@@ -101,8 +101,9 @@ shown without credential values.
 
 ### version and help
 
-`--version` (or `version`) prints `minao 0.1.0`. `--help`, `-h`, `help`, and
-`help <command>` print usage and exit successfully.
+`--version` (or `version`) prints `minao <version>` for release builds
+(for example, `minao 0.1.0`) and `minao dev` for default source builds.
+`--help`, `-h`, `help`, and `help <command>` print usage and exit successfully.
 
 ## Exit codes
 
