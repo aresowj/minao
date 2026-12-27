@@ -61,6 +61,9 @@ type SubmitRequest struct {
 	Body       string      `json:"body"`
 	Event      ReviewEvent `json:"event"`
 	MaxBytes   int         `json:"max_bytes,omitempty"`
+	// Comments attaches validated structured findings to changed lines of the
+	// exact reviewed commit. The review body still carries the summary fallback.
+	Comments []InlineComment `json:"comments,omitempty"`
 	// Redactor masks caller-known private details before posting. Built-in
 	// credential masking always runs.
 	Redactor Redactor `json:"-"`
@@ -121,17 +124,28 @@ func isAmbiguousError(err error) bool {
 	return httpErr.StatusCode >= 500
 }
 
-func marshalReviewPayload(body string, event ReviewEvent) ([]byte, error) {
-	return marshalJSON(struct {
-		Body  string      `json:"body"`
-		Event ReviewEvent `json:"event"`
-	}{Body: body, Event: event})
+type reviewPayload struct {
+	Body     string          `json:"body"`
+	Event    ReviewEvent     `json:"event"`
+	CommitID string          `json:"commit_id"`
+	Comments []InlineComment `json:"comments,omitempty"`
 }
 
-// SubmitReview verifies that the PR still points at req.HeadSHA, truncates
-// the body with the legacy notice, and submits the review. A definitive
-// rejection of a non-COMMENT event is retried once as COMMENT; ambiguous POSTs
-// are never replayed. The review stamp is not part of the review body.
+func marshalReviewPayload(body string, event ReviewEvent, commitID string, comments []InlineComment) ([]byte, error) {
+	return marshalJSON(reviewPayload{
+		Body:     body,
+		Event:    event,
+		CommitID: commitID,
+		Comments: comments,
+	})
+}
+
+// SubmitReview verifies that the PR still points at req.HeadSHA, pins every
+// review POST (including the rejection fallback) to that exact commit_id,
+// truncates the body with the legacy notice, and submits the review. A
+// definitive rejection of a non-COMMENT event is retried once as COMMENT;
+// ambiguous POSTs are never replayed. The review stamp is not part of the
+// review body, and the Minao ownership marker is always its first line.
 func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest) (SubmitOutcome, error) {
 	event, err := NormalizeReviewEvent(string(req.Event))
 	if err != nil {
@@ -158,6 +172,9 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	if maxBytes < 1 {
 		return outcome, invalidError("SubmitReview", "max bytes must be positive")
 	}
+	if err := validateInlineComments(req.Comments); err != nil {
+		return outcome, err
+	}
 
 	pr, err := intake.FetchPullRequest(ctx, client, req.Repository, req.PRNumber)
 	if err != nil {
@@ -167,12 +184,18 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		return outcome, publishError("verify PR head", fmt.Errorf("%w: expected %s, PR now has %s", ErrHeadMoved, req.HeadSHA, pr.HeadSHA))
 	}
 
-	body, truncated := truncateBody(redactText(req.Body, req.Redactor), maxBytes, TruncatedReviewNotice)
+	comments := make([]InlineComment, 0, len(req.Comments))
+	for _, comment := range req.Comments {
+		comment.Body = redactText(comment.Body, req.Redactor)
+		comments = append(comments, comment)
+	}
+	markedBody := withOwnershipMarker(redactText(req.Body, req.Redactor))
+	body, truncated := truncateBody(markedBody, maxBytes, TruncatedReviewNotice)
 	outcome.Truncated = truncated
 	path := fmt.Sprintf("%s/pulls/%d/reviews", prefix, req.PRNumber)
 
 	submit := func(ev ReviewEvent) (intake.Response, error) {
-		payload, err := marshalReviewPayload(body, ev)
+		payload, err := marshalReviewPayload(body, ev, req.HeadSHA, comments)
 		if err != nil {
 			return intake.Response{}, err
 		}
@@ -220,11 +243,14 @@ type DismissOutcome struct {
 	ReviewIDs []int64 `json:"review_ids,omitempty"`
 }
 
-const dismissalMessage = "Superseded by the latest AI PR review verdict: COMMENT."
+const dismissalMessage = "Superseded by a verified Minao review resolution."
 
-// DismissSuperseded dismisses CHANGES_REQUESTED reviews authored by the
-// automated review bot. Any reviewer other than intake.ReviewBotLogin is
-// rejected so a person's review can never be dismissed.
+// DismissSuperseded retires CHANGES_REQUESTED reviews that are both authored
+// by the automated review bot and explicitly Minao-owned (carrying the
+// ownership marker on their first line). Reviews from other workflows using
+// the shared bot identity, human reviews, approved reviews, and reviews with
+// missing ownership context are never dismissed. Callers must invoke this only
+// for an explicitly verified resolution.
 func DismissSuperseded(ctx context.Context, client *intake.Client, repository string, prNumber int, reviewer string) (DismissOutcome, error) {
 	var outcome DismissOutcome
 	reviewer = strings.TrimSpace(reviewer)
@@ -252,6 +278,7 @@ func DismissSuperseded(ctx context.Context, client *intake.Client, repository st
 				Login string `json:"login"`
 			} `json:"user"`
 			State string `json:"state"`
+			Body  string `json:"body"`
 		}
 		if err := json.Unmarshal(resp.Body, &reviews); err != nil {
 			return fmt.Errorf("decode PR reviews: %w", err)
@@ -261,6 +288,12 @@ func DismissSuperseded(ctx context.Context, client *intake.Client, repository st
 				continue
 			}
 			if item.State != "CHANGES_REQUESTED" {
+				continue
+			}
+			if !IsMinaoOwnedReviewBody(item.Body) {
+				continue
+			}
+			if item.ID <= 0 {
 				continue
 			}
 			stale = append(stale, staleReview{ID: item.ID})
@@ -306,6 +339,9 @@ type PublisherOptions struct {
 	StatusHandle    StatusHandle
 	MaxStatusBytes  int
 	MaxReviewBytes  int
+	// ApprovalPolicy defaults to advisory (pass -> COMMENT and never retire
+	// blockers). ApprovalPolicyApprove is required before submitting APPROVE.
+	ApprovalPolicy ApprovalPolicy
 	// Reviewers are explicit --reviewer specs (@login or @org/team). They are
 	// only requested when publication is already authorized and never on sync.
 	Reviewers []string
@@ -343,6 +379,7 @@ type Publisher struct {
 	metadata        RunMetadata
 	status          *StatusWriter
 	maxReviewBytes  int
+	approvalPolicy  ApprovalPolicy
 	reviewers       []string
 	trigger         string
 	actor           string
@@ -370,6 +407,10 @@ func NewPublisher(opts PublisherOptions) (*Publisher, error) {
 	}
 	if maxReviewBytes < 1 {
 		return nil, invalidError("NewPublisher", "max review bytes must be positive")
+	}
+	approvalPolicy, err := normalizeApprovalPolicy(opts.ApprovalPolicy)
+	if err != nil {
+		return nil, err
 	}
 	status, err := NewStatusWriter(StatusWriterOptions{
 		Client:     opts.Client,
@@ -401,6 +442,7 @@ func NewPublisher(opts PublisherOptions) (*Publisher, error) {
 		metadata:        opts.Metadata,
 		status:          status,
 		maxReviewBytes:  maxReviewBytes,
+		approvalPolicy:  approvalPolicy,
 		reviewers:       append([]string(nil), opts.Reviewers...),
 		trigger:         opts.Trigger,
 		actor:           opts.Actor,
@@ -464,34 +506,6 @@ func (p *Publisher) Cancel(ctx context.Context) error {
 	return p.Finalize(ctx, StatusReport{Kind: StatusCancelled}, "")
 }
 
-func renderReviewMarkdown(result review.ReviewResult) string {
-	if strings.TrimSpace(result.Markdown) != "" {
-		return result.Markdown
-	}
-	var b strings.Builder
-	if summary := strings.TrimSpace(result.Summary); summary != "" {
-		b.WriteString(summary)
-		b.WriteString("\n")
-	}
-	if len(result.Findings) > 0 {
-		b.WriteString("\n### Findings\n")
-		for _, finding := range result.Findings {
-			fmt.Fprintf(&b, "- **[%s]**", finding.Severity)
-			if loc := finding.Location.String(); loc != "" {
-				fmt.Fprintf(&b, " `%s`", loc)
-			}
-			fmt.Fprintf(&b, " — %s\n", strings.TrimSpace(finding.Description))
-			if rec := strings.TrimSpace(finding.Recommendation); rec != "" {
-				fmt.Fprintf(&b, "  - Recommendation: %s\n", rec)
-			}
-		}
-	}
-	if b.Len() == 0 {
-		b.WriteString("_Review completed with no findings or output._\n")
-	}
-	return b.String()
-}
-
 // Publish implements review.Publisher. Detailed sub-results are available via
 // PublishWithOutcome.
 func (p *Publisher) Publish(ctx context.Context, request review.ReviewRequest, result review.ReviewResult) error {
@@ -501,8 +515,11 @@ func (p *Publisher) Publish(ctx context.Context, request review.ReviewRequest, r
 
 // PublishWithOutcome submits a completed result as a PR review and finalizes
 // the status comment, or records a failed/skipped result in the status comment
-// without approving. Optional human reviewer failures are returned separately
-// after the AI result is published and stamped.
+// without approving. Publication is advisory by default: only an explicit
+// trusted approval policy may submit APPROVE, and only a successful pinned
+// approved review may retire explicitly Minao-owned earlier blockers. Optional
+// human reviewer failures are returned separately after the AI result is
+// published and stamped.
 func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.ReviewRequest, result review.ReviewResult) (PublishOutcome, error) {
 	var outcome PublishOutcome
 	if p == nil || p.client == nil || p.status == nil {
@@ -516,6 +533,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		return outcome, newPartialError(StageValidate, err)
 	}
 	outcome.ReviewResult = normalized
+	limitations := publicationLimitations(result, normalized, p.approvalPolicy)
 
 	if normalized.Status != review.StatusCompleted {
 		kind := StatusFailed
@@ -526,27 +544,37 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		if reason == "" {
 			reason = "review did not complete"
 		}
-		if err := p.Finalize(ctx, StatusReport{Kind: kind, Reason: reason}, ""); err != nil {
+		if err := p.Finalize(ctx, StatusReport{Kind: kind, Reason: reason, Limitations: limitations}, ""); err != nil {
 			return outcome, newPartialError(StageStatus, err)
 		}
 		outcome.StatusUpdated = true
 		return outcome, nil
 	}
 
-	event := EventForVerdict(normalized.Verdict)
+	event := EventForVerdictWithPolicy(normalized.Verdict, p.approvalPolicy)
 	outcome.RequestedEvent = event
-	markdown := renderReviewMarkdown(normalized)
+	body := renderReviewBody(normalized, event, limitations)
+	comments, planErr := PlanInlineComments(ctx, p.client, p.repository, p.prNumber, p.expectedHeadSHA, normalized.Findings)
+	if planErr != nil {
+		if errors.Is(planErr, ErrHeadMoved) {
+			return p.finishSubmissionFailure(ctx, &outcome, SubmitOutcome{RequestedEvent: event}, event, planErr, limitations)
+		}
+		// Inline comments are best-effort; the structured findings summary in
+		// the review body remains the fallback when changed-line context fails.
+		comments = nil
+	}
 	submitted, err := SubmitReview(ctx, p.client, SubmitRequest{
 		Repository: p.repository,
 		PRNumber:   p.prNumber,
 		HeadSHA:    p.expectedHeadSHA,
-		Body:       markdown,
+		Body:       body,
 		Event:      event,
+		Comments:   comments,
 		MaxBytes:   p.maxReviewBytes,
 		Redactor:   p.redactor,
 	})
-	if submitted.RequestedEvent == "" {
-		submitted.RequestedEvent = event
+	if err != nil {
+		return p.finishSubmissionFailure(ctx, &outcome, submitted, event, err, limitations)
 	}
 	outcome.RequestedEvent = submitted.RequestedEvent
 	outcome.SubmittedEvent = submitted.SubmittedEvent
@@ -554,34 +582,18 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 	outcome.Author = submitted.Author
 	outcome.Fallback = submitted.Fallback
 	outcome.Truncated = submitted.Truncated
-
-	verdictLabel := string(outcome.RequestedEvent)
-	submittedLabel := string(outcome.SubmittedEvent)
-	if submittedLabel == "" {
-		submittedLabel = verdictLabel
-	}
-	if err != nil {
-		reason := ""
-		if errors.Is(err, ErrHeadMoved) {
-			reason = "PR head moved from the reviewed commit; review was not submitted."
-		}
-		statusErr := p.Finalize(ctx, StatusReport{
-			Kind:           StatusSubmitFailed,
-			Verdict:        verdictLabel,
-			SubmittedEvent: submittedLabel,
-			Reason:         reason,
-		}, "")
-		outcome.StatusUpdated = statusErr == nil
-		var failures []Failure
-		if statusErr != nil {
-			failures = append(failures, newFailureWithRedactor(p.redactor, "status", "finalize submit failure", statusErr))
-		}
-		return outcome, newPartialError(StageReview, err, failures...)
-	}
 	outcome.ReviewSubmitted = true
 
 	var dismissalErr error
-	if outcome.SubmittedEvent == EventComment {
+	// Only an explicitly enabled approval policy, a normalized Approved result,
+	// and a successful non-fallback APPROVE submission to the pinned commit may
+	// retire earlier Minao-owned blockers. COMMENT, fallback, and incomplete
+	// evidence never clear prior blockers.
+	if !submitted.Fallback &&
+		submitted.SubmittedEvent == EventApprove &&
+		event == EventApprove &&
+		p.approvalPolicy == ApprovalPolicyApprove &&
+		normalized.Approved() {
 		dismissed, derr := DismissSuperseded(ctx, p.client, p.repository, p.prNumber, intake.ReviewBotLogin)
 		outcome.Dismissed = dismissed.Dismissed
 		if derr != nil {
@@ -590,10 +602,16 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		}
 	}
 
+	verdictLabel := string(outcome.RequestedEvent)
+	submittedLabel := string(outcome.SubmittedEvent)
+	if submittedLabel == "" {
+		submittedLabel = verdictLabel
+	}
 	statusErr := p.Finalize(ctx, StatusReport{
 		Kind:            StatusCompleted,
 		Verdict:         verdictLabel,
 		SubmittedEvent:  submittedLabel,
+		Limitations:     limitations,
 		Dismissed:       outcome.Dismissed,
 		DismissalFailed: outcome.DismissalFailed,
 	}, p.expectedHeadSHA)
@@ -650,4 +668,38 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		return outcome, newPartialError(stage, primary, failures...)
 	}
 	return outcome, nil
+}
+
+func (p *Publisher) finishSubmissionFailure(ctx context.Context, outcome *PublishOutcome, submitted SubmitOutcome, event ReviewEvent, submitErr error, limitations []string) (PublishOutcome, error) {
+	if submitted.RequestedEvent == "" {
+		submitted.RequestedEvent = event
+	}
+	outcome.RequestedEvent = submitted.RequestedEvent
+	outcome.SubmittedEvent = submitted.SubmittedEvent
+	outcome.ReviewID = submitted.ReviewID
+	outcome.Author = submitted.Author
+	outcome.Fallback = submitted.Fallback
+	outcome.Truncated = submitted.Truncated
+	verdictLabel := string(outcome.RequestedEvent)
+	submittedLabel := string(outcome.SubmittedEvent)
+	if submittedLabel == "" {
+		submittedLabel = verdictLabel
+	}
+	reason := ""
+	if errors.Is(submitErr, ErrHeadMoved) {
+		reason = "PR head moved from the reviewed commit; review was not submitted."
+	}
+	statusErr := p.Finalize(ctx, StatusReport{
+		Kind:           StatusSubmitFailed,
+		Verdict:        verdictLabel,
+		SubmittedEvent: submittedLabel,
+		Reason:         reason,
+		Limitations:    limitations,
+	}, "")
+	outcome.StatusUpdated = statusErr == nil
+	var failures []Failure
+	if statusErr != nil {
+		failures = append(failures, newFailureWithRedactor(p.redactor, "status", "finalize submit failure", statusErr))
+	}
+	return *outcome, newPartialError(StageReview, submitErr, failures...)
 }

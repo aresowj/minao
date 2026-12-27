@@ -226,6 +226,8 @@ func TestReviewInvalidCombinationsRejectedBeforeIO(t *testing.T) {
 		{"review", inputPath, "--format", "xml"},
 		{"review", inputPath, "--unknown"},
 		{"review", "--pr", "42", "--publish", "--reviewer", "not-a-handle"},
+		{"review", "--pr", "42", "--approval-policy", "approve"},
+		{"review", "--pr", "42", "--publish", "--approval-policy", "always"},
 		{"review", "--base", "   "},
 		{"review", "--attach"},
 	}

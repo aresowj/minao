@@ -744,9 +744,10 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 			"effort":       cfg.Settings.Effort,
 			"modelOptions": toPlainValue(cfg.Settings.ModelOptions),
 		},
-		"profile": profileView,
-		"routing": routing,
-		"limits":  limits,
+		"profile":     profileView,
+		"routing":     routing,
+		"limits":      limits,
+		"publication": map[string]any{"approval": cfg.Publication.Approval},
 		"registry": map[string]any{
 			"defaultProvider": reg.DefaultProvider,
 			"fallbackList":    reg.FallbackList,
@@ -772,6 +773,7 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 	fmt.Fprintf(app.Stdout(), "- Provider: %s\n", nonEmptyOr(cfg.Settings.Provider, "(default routing)"))
 	fmt.Fprintf(app.Stdout(), "- Model: %s\n", nonEmptyOr(cfg.Settings.Model, "(provider default)"))
 	fmt.Fprintf(app.Stdout(), "- Effort: %s\n", nonEmptyOr(cfg.Settings.Effort, "(provider default)"))
+	fmt.Fprintf(app.Stdout(), "- Publication approval: %s\n", nonEmptyOr(cfg.Publication.Approval, provider.PublicationApprovalAdvisory))
 	fmt.Fprintf(app.Stdout(), "\n## Effective Routing\n\n")
 	if len(routing) == 0 {
 		fmt.Fprintln(app.Stdout(), "- (none)")
@@ -921,6 +923,7 @@ Review flags:
   --dry-run              Print a safe preview; no model call, auth, or setup.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
   --publish              Explicitly publish the PR review and status comment.
+  --approval-policy <advisory|approve> Trusted publication policy; advisory is the default and never APPROVE.
   --reviewer <@user|@org/team> Explicit human reviewer; repeatable; requires --publish.
   --fix                  Request guarded auto-fix on a validated PR target.
   --help, -h             Show this help.

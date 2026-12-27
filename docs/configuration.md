@@ -24,8 +24,8 @@ per selector and per provider key, so a higher layer replaces only the entries
 it names. Higher-precedence trusted layers replace `permissions` as a whole
 when specified.
 
-Version 2 config documents also accept named `profiles` and a selected
-`profile`. Profile definitions merge by name as **whole records**: a
+Version 2 config documents also accept named `profiles`, a selected `profile`,
+trusted review shell `permissions`, and trusted publication policy. Profile definitions merge by name as **whole records**: a
 higher-precedence profile with the same name replaces the lower record without
 field inheritance. When a layer selects a profile, the profile supplies its
 selection fields for that layer before that layer's own explicit fields; the
@@ -387,6 +387,38 @@ policy root and threads them into both local backends and the Claude action
 plan. Review profiles cannot declare or change permissions. Equivalent CLI
 overrides are `--shell-mode` and repeatable `--allow-shell`.
 
+### Publication approval policy (version 2)
+
+Trusted version 2 configuration may explicitly allow approved review
+publication. The default is advisory:
+
+```json
+{
+  "version": 2,
+  "publication": {
+    "approval": "approve"
+  }
+}
+```
+
+- `approval`: `""` or `"advisory"` (default) publishes pass verdicts as
+  non-blocking `COMMENT` reviews; `"approve"` is required before Minao may post
+  `APPROVE`. Any other value and unknown fields are rejected.
+- `publication` requires config version 2, merges by whole trusted layer with
+  `{}` resetting to `advisory`, and is ignored in untrusted project config just
+  like profiles and permissions. CI reads it only from its separate trusted
+  policy root and snapshots the effective policy into checksummed phase state.
+- Operator `workflow_dispatch` may explicitly select `approval_policy`
+  (`advisory` or `approve`); PR comments and other event payloads cannot widen
+  the trusted policy. The CLI equivalent is `--approval-policy`.
+- Even with `approve`, only a completed normalized `Approved()` result with no
+  findings, limitations, or missing attempts can submit `APPROVE`. A successful
+  pinned `APPROVE` may retire only earlier `CHANGES_REQUESTED` reviews that are
+  both authored by the automated bot and explicitly marked Minao-owned; other
+  workflows sharing `github-actions[bot]`, human reviews, and unmarked reviews
+  are never dismissed. `COMMENT`, fallback, stale heads, incomplete evidence,
+  and listing/context failures never clear prior blockers.
+
 ### Profile opt-in and compatibility
 
 Profiles are opt-in: defining `profiles` in a version 2 document is validated
@@ -401,7 +433,8 @@ unsafe or untrusted configuration cannot define profiles because untrusted
 project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
-semantics; version 2 adds profiles and review shell permissions. Both versions are parsed strictly, reject
+semantics; version 2 adds profiles, review shell permissions, and publication
+approval policy. Both versions are parsed strictly, reject
 unknown fields and unsupported versions, and are documented by
 `schemas/config.schema.json`. Additive configuration fields may appear in a
 compatible way, while breaking changes require explicit versioning and

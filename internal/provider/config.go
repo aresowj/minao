@@ -28,6 +28,9 @@ const (
 	ReviewShellReadOnly  = "read-only"
 	ReviewShellAllowlist = "allowlist"
 	ReviewShellFull      = "full"
+	// Publication approval policy modes accepted in trusted configuration.
+	PublicationApprovalAdvisory = "advisory"
+	PublicationApprovalApprove  = "approve"
 	// maxReviewAllowedCommands and maxReviewAllowedCommandChars bound the
 	// trusted shell allowlist.
 	maxReviewAllowedCommands     = 64
@@ -128,6 +131,30 @@ func containsReviewControlChar(value string) bool {
 	return false
 }
 
+// PublicationPolicy is the trusted operator policy for result publication. The
+// zero value is advisory: pass verdicts publish as non-blocking comments and
+// never retire earlier blockers. Explicit "approve" policy is required before
+// Minao may submit APPROVE.
+type PublicationPolicy struct {
+	Approval string `json:"approval,omitempty"`
+}
+
+// NormalizePublicationPolicy trims and validates a trusted publication policy.
+func NormalizePublicationPolicy(p PublicationPolicy) (PublicationPolicy, error) {
+	switch strings.ToLower(strings.TrimSpace(p.Approval)) {
+	case "", PublicationApprovalAdvisory:
+		return PublicationPolicy{Approval: PublicationApprovalAdvisory}, nil
+	case PublicationApprovalApprove:
+		return PublicationPolicy{Approval: PublicationApprovalApprove}, nil
+	default:
+		return PublicationPolicy{}, fmt.Errorf("publication.approval must be advisory or approve")
+	}
+}
+
+func publicationSpecified(p PublicationPolicy) bool {
+	return strings.TrimSpace(p.Approval) != ""
+}
+
 // Settings is the selection and model-options layer. It merges from personal
 // config, project config, and explicit CLI settings.
 type Settings struct {
@@ -149,6 +176,7 @@ type Config struct {
 	Profiles map[string]ReviewProfile
 	// ResolvedProfiles holds validated, canonicalized copies of Profiles.
 	ResolvedProfiles map[string]ResolvedProfile
+	Publication      PublicationPolicy
 	Sources          []string
 
 	// providerFromProfile tracks whether the final merged provider/model pair
@@ -184,6 +212,7 @@ type configDocument struct {
 	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
 	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
 	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
+	Publication  PublicationPolicy        `json:"publication,omitempty"`
 	Providers    map[string]Provider      `json:"providers,omitempty"`
 	Aliases      map[string]string        `json:"aliases,omitempty"`
 
@@ -191,6 +220,9 @@ type configDocument struct {
 	// key, including {} or {"shell":""}, so an explicit record can narrow a
 	// lower-precedence policy to the read-only default.
 	permissionsSet bool
+	// publicationSet records whether the document contained a publication key,
+	// including {} that resets a lower layer to advisory.
+	publicationSet bool
 }
 
 type providerOverlay struct {
@@ -374,6 +406,13 @@ func Load(opts LoadOptions) (Config, error) {
 			}
 		}
 	}
+	publication := PublicationPolicy{Approval: PublicationApprovalAdvisory}
+	for _, layer := range layers {
+		if layer.doc.publicationSet {
+			publication = layer.doc.Publication
+		}
+	}
+	config.Publication = publication
 	merged, err = applyProfileSelection(merged, opts.Explicit.Profile)
 	if err != nil {
 		return Config{}, err
@@ -547,6 +586,16 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 		// must still replace a lower-precedence policy rather than be ignored.
 		doc.Permissions.Shell = ReviewShellReadOnly
 	}
+	_, hasPublication := rawKeys["publication"]
+	if doc.Version <= ConfigVersionV1 && (hasPublication || publicationSpecified(doc.Publication)) {
+		return nil, false, fmt.Errorf("parse config %s: publication requires config version %d", path, ConfigVersion)
+	}
+	publication, err := NormalizePublicationPolicy(doc.Publication)
+	if err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	doc.Publication = publication
+	doc.publicationSet = hasPublication
 	return &doc, true, nil
 }
 

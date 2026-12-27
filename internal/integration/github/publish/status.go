@@ -241,6 +241,7 @@ type StatusReport struct {
 	DismissalFailed bool        `json:"dismissal_failed,omitempty"`
 	ExitCode        int         `json:"exit_code,omitempty"`
 	Reason          string      `json:"reason,omitempty"`
+	Limitations     []string    `json:"limitations,omitempty"`
 	Notes           []string    `json:"notes,omitempty"`
 }
 
@@ -255,6 +256,21 @@ func writeMetadataLine(b *bytes.Buffer, meta RunMetadata) {
 func writeWorkflowRunLine(b *bytes.Buffer, meta RunMetadata) {
 	if meta.WorkflowRunURL != "" {
 		fmt.Fprintf(b, "- **Workflow Run:** %s\n", meta.WorkflowRunURL)
+	}
+}
+
+func writeLimitations(b *bytes.Buffer, limitations []string) {
+	written := false
+	for _, limitation := range limitations {
+		trimmed := strings.TrimSpace(limitation)
+		if trimmed == "" {
+			continue
+		}
+		if !written {
+			b.WriteString("- **Limitations:**\n")
+			written = true
+		}
+		fmt.Fprintf(b, "  - %s\n", trimmed)
 	}
 }
 
@@ -309,6 +325,7 @@ func RenderStatus(report StatusReport) (string, error) {
 		} else if report.Dismissed > 0 {
 			fmt.Fprintf(&b, "- **Previous AI verdict:** Cleared %d stale changes-requested review(s).\n", report.Dismissed)
 		}
+		writeLimitations(&b, report.Limitations)
 		writeNotes(&b, report.Notes)
 	case StatusSubmitFailed:
 		b.WriteString("❌ **AI PR Review Failed to Submit**\n")
@@ -326,6 +343,7 @@ func RenderStatus(report StatusReport) (string, error) {
 		if report.Reason != "" {
 			fmt.Fprintf(&b, "- **Reason:** %s\n", report.Reason)
 		}
+		writeLimitations(&b, report.Limitations)
 		writeWorkflowRunLine(&b, meta)
 		writeNotes(&b, report.Notes)
 	case StatusFailed:
@@ -338,6 +356,7 @@ func RenderStatus(report StatusReport) (string, error) {
 		if report.Reason != "" {
 			fmt.Fprintf(&b, "- **Reason:** %s\n", report.Reason)
 		}
+		writeLimitations(&b, report.Limitations)
 		writeWorkflowRunLine(&b, meta)
 		writeNotes(&b, report.Notes)
 	case StatusTimedOut:

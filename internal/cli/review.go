@@ -322,6 +322,13 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		Fix:       opts.Fix,
 		Reviewers: append([]string(nil), opts.Reviewers...),
 	}
+	if opts.Publish {
+		approvalPolicy := opts.ApprovalPolicy
+		if approvalPolicy == "" {
+			approvalPolicy = cfg.Publication.Approval
+		}
+		prepareOptions.ApprovalPolicy = approvalPolicy
+	}
 	if opts.InstructionsSet {
 		prepareOptions.Instructions = strings.TrimSpace(opts.Instructions)
 	}

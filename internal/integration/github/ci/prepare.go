@@ -113,6 +113,16 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	if err != nil {
 		return PrepareResult{}, invalid("ci.prepare", "%v", err)
 	}
+	approvalPolicy := cfg.Publication.Approval
+	if override, err := parseDispatchApprovalPolicy(eventName, payload); err != nil {
+		return PrepareResult{}, invalid("ci.prepare", "%v", err)
+	} else if override != "" {
+		approvalPolicy = override
+	}
+	normalizedApproval, err := publish.NormalizeApprovalPolicy(approvalPolicy)
+	if err != nil {
+		return PrepareResult{}, invalid("ci.prepare", "%v", err)
+	}
 	client, err := r.githubClient()
 	if err != nil {
 		return PrepareResult{}, wrapClass(err, review.ClassInvalidRequest, "ci.prepare")
@@ -148,6 +158,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		Fork:           pr.Fork || resolved.Fork,
 		TrustedHead:    pr.TrustedHead() && !pr.Fork && resolved.Trusted,
 		Reviewers:      append([]string(nil), reviewers...),
+		ApprovalPolicy: string(normalizedApproval),
 		TrustedRoot:    trustedRoot,
 		PolicyRoot:     policyRoot,
 		Workspace:      workspaceDir,
