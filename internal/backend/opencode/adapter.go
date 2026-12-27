@@ -5,6 +5,7 @@
 package opencode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -500,7 +501,7 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 	args := buildReviewArgs(b.cfg.ReviewTitle, cliModel(request.Model), sessionID, attachments)
 	childEnv := setEnvValue(env.Env(), "OPENCODE_CONFIG_CONTENT", configContent)
 	timeout := b.timeoutFor(request.TimeoutSeconds)
-	review.NotifyObserver(observer, review.Progress{Stage: "opencode.run", Message: "running OpenCode review", Backend: b.id, Model: request.Model.String()})
+	review.NotifyObserver(observer, review.Progress{Stage: "opencode.run", Message: fmt.Sprintf("running OpenCode review: max_steps=%d timeout=%s prompt_bytes=%d attachments=%d preflight=%t", b.cfg.MaxSteps, timeout, len(prompt), len(attachments), b.cfg.Preflight), Backend: b.id, Model: request.Model.String()})
 
 	result, runErr := b.runner.Run(ctx, runtime.Command{
 		Path: binary,
@@ -514,6 +515,14 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 		MaxStdoutBytes: runtime.DefaultMaxOutputBytes,
 		MaxStderrBytes: runtime.DefaultMaxOutputBytes,
 	})
+	failed := runErr != nil || result.StdoutTruncated || len(bytes.TrimSpace(result.Stdout)) == 0
+	errorLines := reviewErrorLines(env.Redactor(), result.Stderr, failed)
+	if failed && (len(errorLines) == 0 || result.StderrTruncated) {
+		review.NotifyObserver(observer, review.Progress{Stage: "opencode.stderr", Message: fmt.Sprintf("captured_bytes=%d truncated=%t forwarded_lines=%d", len(result.Stderr), result.StderrTruncated, len(errorLines)), Backend: b.id, Model: request.Model.String()})
+	}
+	for _, line := range errorLines {
+		review.NotifyObserver(observer, review.Progress{Stage: "opencode.error", Message: line, Backend: b.id, Model: request.Model.String()})
+	}
 	if runErr != nil {
 		classified := b.classifyError(op, result, runErr, env, false)
 		return review.ExecutionResult{
@@ -530,11 +539,15 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 		}, review.WrapError(review.ClassIncomplete, op, errors.New("opencode review output was truncated"))
 	}
 	if strings.TrimSpace(string(result.Stdout)) == "" {
+		cause := errors.New("opencode returned no review output")
+		if diagnostic := strings.Join(errorLines, "\n"); diagnostic != "" {
+			cause = fmt.Errorf("%w: stderr: %s", cause, diagnostic)
+		}
 		return review.ExecutionResult{
 			Status:      review.StatusFailed,
 			Reason:      "opencode returned no review output",
 			Limitations: append([]string(nil), skillLimitations...),
-		}, review.WrapError(review.ClassIncomplete, op, errors.New("opencode returned no review output (the run may have hit its step budget before producing a final response)"))
+		}, review.WrapError(review.ClassIncomplete, op, cause)
 	}
 
 	review.NotifyObserver(observer, review.Progress{Stage: "opencode.complete", Message: "OpenCode review finished", Backend: b.id, Model: request.Model.String()})
@@ -544,6 +557,52 @@ func (b *Backend) Execute(ctx context.Context, request review.ExecutionRequest, 
 		Markdown:    string(result.Stdout),
 		Limitations: skillLimitations,
 	}, nil
+}
+
+var errorLinePattern = regexp.MustCompile(`(?i)^(?:(?:\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\s+)?(?:\[error\]|error\b|level=error\b))`)
+var traceFieldPattern = regexp.MustCompile(`(?i)\b(?:prompt|messages?|reasoning|input|output|body|headers|stack|trace|tools?|arguments|request|response)["']?\s*[:=]`)
+
+var nonErrorLinePattern = regexp.MustCompile(`(?i)^(?:\d{4}-\d\d-\d\d[T ][\d:.+Z-]+\s+)?(?:\[|level=)?(?:info|debug|trace|warn(?:ing)?)\b`)
+
+// Prefer explicit errors. A failed CLI can also write a plain diagnostic
+// without a severity. Never forward indented continuations or JSON traces.
+func reviewErrorLines(redactor *runtime.Redactor, stderr []byte, failed bool) []string {
+	const limit = 10
+	var lines []string
+	hasErrors := false
+	for raw := range bytes.Lines(stderr) {
+		if errorLinePattern.Match(raw) {
+			if !hasErrors {
+				lines = nil
+				hasErrors = true
+			}
+		} else if !failed || hasErrors || nonErrorLinePattern.Match(raw) ||
+			len(raw) == 0 || raw[0] <= ' ' || raw[0] == '{' || raw[0] == '[' {
+			continue
+		}
+		raw = bytes.TrimSpace(raw)
+		line := sanitizeDiagnostic(redactor, raw, 1, 0)
+		if field := traceFieldPattern.FindStringIndex(line); field != nil {
+			line = strings.TrimSpace(line[:field[0]])
+		}
+		line = strings.Map(func(r rune) rune {
+			if r < ' ' || r == 127 {
+				return ' '
+			}
+			return r
+		}, line)
+		if line == "" || strings.Contains(line, "##[") {
+			continue
+		}
+		if len(line) > 400 {
+			line = line[:400] + "..."
+		}
+		if len(lines) == limit {
+			lines = lines[1:]
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 func (b *Backend) timeoutFor(requested int) time.Duration {

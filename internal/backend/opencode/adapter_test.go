@@ -197,7 +197,7 @@ func runFakeOpenCode() int {
 		fmt.Fprintln(os.Stderr, "Error: 401 unauthorized invalid key")
 		return 1
 	case "fail":
-		fmt.Fprintln(os.Stderr, "harness failed unexpectedly")
+		fmt.Fprintln(os.Stderr, "harness exited unexpectedly")
 		return 1
 	case "secretfail":
 		fmt.Fprintln(os.Stderr, "FIRST_LINE_DROPPED")
@@ -211,6 +211,10 @@ func runFakeOpenCode() int {
 	case "huge":
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), int(1<<20)+2048))
 	case "empty":
+		return 0
+	case "empty-with-diagnostic":
+		fmt.Fprintln(os.Stderr, "WARN retrying")
+		fmt.Fprintln(os.Stderr, "ERROR maximum steps reached", os.Getenv("DEEPSEEK_API_KEY"), "prompt=TRACE_MARKER\nTRACE_CONTINUATION")
 		return 0
 	default:
 		fmt.Fprintln(os.Stdout, "Review verdict: APPROVE")
@@ -523,6 +527,11 @@ func TestExecuteSuccessStagesIsolatedEnvironmentAttachmentsAndConfig(t *testing.
 		t.Fatal("expected progress events")
 	}
 	encodedEvents, _ := json.Marshal(events)
+	for _, field := range []string{"max_steps=", "timeout=", "prompt_bytes=", "attachments=2"} {
+		if !strings.Contains(string(encodedEvents), field) {
+			t.Errorf("missing %s in progress: %s", field, encodedEvents)
+		}
+	}
 	for _, secret := range []string{"sk-run-deepseek-secret", "sk-run-opencode-secret", "sk-profile-secret", "Review carefully"} {
 		if strings.Contains(string(encodedEvents), secret) {
 			t.Errorf("progress events leaked %q: %s", secret, encodedEvents)
@@ -769,7 +778,18 @@ func TestExecuteQuotaAuthAndOutputFiltering(t *testing.T) {
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			_, err = backend.Execute(context.Background(), testRequest(""), nil)
+			var diagnostics string
+			_, err = backend.Execute(context.Background(), testRequest(""), review.ObserverFunc(func(event review.Progress) {
+				if event.Stage == "opencode.error" {
+					diagnostics += event.Message
+				}
+			}))
+			if tc.behavior == "fail" && diagnostics != "harness exited unexpectedly" {
+				t.Fatalf("missing plain stderr: %q", diagnostics)
+			}
+			if strings.Contains(diagnostics, "sk-test-secret-1234567890") || strings.Contains(diagnostics, "FIRST_LINE_DROPPED") {
+				t.Fatalf("unfiltered stderr: %q", diagnostics)
+			}
 			if err == nil {
 				t.Fatal("expected error")
 			}
@@ -901,13 +921,24 @@ func TestExecuteTimeoutCancellationAndTruncationCleanup(t *testing.T) {
 		backend, err := New(Config{
 			Binary:      binary,
 			Source:      testSource(),
-			Credentials: helperCredentials(capturePath, "FAKE_BEHAVIOR", "empty"),
+			Credentials: helperCredentials(capturePath, "FAKE_BEHAVIOR", "empty-with-diagnostic", "DEEPSEEK_API_KEY", "private-test-value"),
 			TempParent:  t.TempDir(),
 		})
 		if err != nil {
 			t.Fatalf("New: %v", err)
 		}
-		result, err := backend.Execute(context.Background(), testRequest(""), nil)
+		var diagnostic string
+		result, err := backend.Execute(context.Background(), testRequest(""), review.ObserverFunc(func(event review.Progress) {
+			if event.Stage == "opencode.error" {
+				diagnostic += event.Message
+			}
+		}))
+		if !strings.Contains(diagnostic, "ERROR maximum steps reached") || strings.Contains(diagnostic, "TRACE") || strings.Contains(diagnostic, "WARN") || strings.Contains(diagnostic, "private-test-value") {
+			t.Fatalf("unexpected diagnostic: %q", diagnostic)
+		}
+		if err == nil || !strings.Contains(err.Error(), "maximum steps reached") || strings.Contains(err.Error(), "TRACE") || strings.Contains(err.Error(), "private-test-value") {
+			t.Fatalf("expected redacted stderr: %v", err)
+		}
 		if err == nil || review.ErrorClassOf(err) != review.ClassIncomplete || !strings.Contains(err.Error(), "no review output") {
 			t.Fatalf("err = %v class=%q", err, review.ErrorClassOf(err))
 		}
