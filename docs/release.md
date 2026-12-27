@@ -268,9 +268,9 @@ binary version; the closed-event gate path skips the install. The install step
 downloads public releases anonymously with `curl`; when `MINAO_RELEASE_TOKEN`
 is configured it uses `gh release download` from `aresowj/minao` and unsets the
 token before checksum verification and extraction. The release credential
-is scoped to installation. GitHub review operations use the job's
-`GITHUB_TOKEN`, and model provider credentials are passed separately to review
-steps. The workflow skips pull request events from forks and those triggered by
+is scoped to installation. By default, GitHub review operations use the job's
+`GITHUB_TOKEN` (`MINAO_GITHUB_TOKEN` overrides it), and model provider
+credentials are passed separately to review steps. The workflow skips pull request events from forks and those triggered by
 Dependabot, as well as unauthorized, Dependabot-opened, bot-commented, or
 non-`/review` issue comments, before requesting the token. A trusted `/review`
 comment on a fork PR still downloads the bundle, then Minao's prepare phase
@@ -288,12 +288,15 @@ branch rules, or a REST budget above the `GITHUB_TOKEN` limit of 1,000
 requests per hour per repository, may mint a GitHub App installation token in
 a workflow step and export it as `MINAO_GITHUB_TOKEN`; also pass that token as
 the Claude action's `github-token` input. Keep the app consumer-owned and
-grant it only `contents`, `issues`, and `pull-requests` write on the
-repository. Installation tokens expire after one hour, and every `minao ci`
-step re-reads the environment, so mint one per step rather than once per job.
-Comments posted by a GitHub App can re-trigger workflows; the reference gate
-already ignores bot comments, so preserve that condition when copying the
-workflow.
+grant it only `contents`, `issues`, and `pull-requests` write plus `actions`
+read on the repository; `minao ci debounce` lists workflow runs and jobs, and
+lookup failures fall back to no debouncing. Only `github-actions[bot]` is
+recognized as the trusted review bot, so a different identity disables
+incremental review on synchronize and stale-review dismissal. Installation
+tokens expire after one hour, and every `minao ci` step re-reads the
+environment, so mint one per step rather than once per job. Comments posted by
+a GitHub App can re-trigger workflows; the reference gate already ignores bot
+comments, so preserve that condition when copying the workflow.
 
 ## Rollback
 
