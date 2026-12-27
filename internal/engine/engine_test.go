@@ -1518,7 +1518,7 @@ func TestEngineAppliesProfileRoutingFallbackAndLimits(t *testing.T) {
 		t.Fatalf("maxAttempts profile calls openrouter=%d deepseek=%d", openrouter.callCount(), deepseek.callCount())
 	}
 
-	// Profile totalBudgetSeconds applies as the engine step budget.
+	// Profile totalBudgetSeconds becomes the total run deadline.
 	budgeted, err := provider.ResolveProfile(reg, provider.ReviewProfile{
 		Provider:           "deepseek",
 		Model:              "deepseek/deepseek-flash",
@@ -1527,16 +1527,23 @@ func TestEngineAppliesProfileRoutingFallbackAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveProfile budgeted: %v", err)
 	}
+	budgetBackend := &fakeBackend{id: "opencode"}
 	engine = mustEngine(t, Options{
 		Registry:  reg,
 		Discovery: okDiscovery(t),
 		Source:    &fakeSource{context: sampleContext()},
-		Backends:  map[string]review.Backend{"deepseek": &fakeBackend{id: "opencode"}},
+		Backends:  map[string]review.Backend{"deepseek": budgetBackend},
 	})
 	budgetedCopy := budgeted
-	if _, err := engine.Run(context.Background(), sampleRequest(), RunOptions{Profile: &budgetedCopy}, nil); err == nil ||
-		!strings.Contains(err.Error(), "60s step budget") {
-		t.Fatalf("profile totalBudgetSeconds error = %v", err)
+	outcome, err = engine.Run(context.Background(), sampleRequest(), RunOptions{Profile: &budgetedCopy}, nil)
+	if err != nil {
+		t.Fatalf("Run profile total budget: %v", err)
+	}
+	if budgetBackend.callCount() != 1 || outcome.Result.Status != review.StatusCompleted {
+		t.Fatalf("budget run calls=%d result=%+v", budgetBackend.callCount(), outcome.Result)
+	}
+	if got := budgetBackend.captured()[0].TimeoutSeconds; got <= 0 || got > 60 {
+		t.Fatalf("profile total budget attempt timeout = %d, want between 1 and 60", got)
 	}
 }
 

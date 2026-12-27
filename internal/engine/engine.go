@@ -107,7 +107,13 @@ type Options struct {
 	// func(provider.ResolvedProvider, string) (review.Backend, error), where
 	// the second argument is the selected route model. New validates and
 	// rejects typed nil functions and unsupported values.
-	BackendFor         any
+	BackendFor any
+	// Profile is the immutable validated resolved profile used by default for
+	// routing, prompt layers, and run limits. New clones and validates it.
+	Profile *provider.ResolvedProfile
+	// ProfileName is the trusted configured name of Profile included in safe
+	// previews. It is never treated as executable policy.
+	ProfileName        string
 	Parser             Parser
 	ComposePrompt      PromptComposer
 	Prompt             PromptOptions
@@ -128,10 +134,14 @@ type RunOptions struct {
 	ExplicitModel    string
 	RepoProvider     string
 	RepoModel        string
-	// Profile is the validated selected review profile, when configured. Its
-	// primary candidate and fallback list are used only when no explicit or
-	// repository override is set.
-	Profile          *provider.ResolvedProfile
+	// Profile is the validated selected review profile, when configured. It
+	// overrides Options.Profile for this run. Its primary candidate and
+	// fallback list are used only when no explicit or repository override is
+	// set.
+	Profile *provider.ResolvedProfile
+	// ProfileName is the trusted configured name to report for a run-level
+	// Profile in safe previews.
+	ProfileName      string
 	Excludes         []string
 	Check            provider.CheckOptions
 	MaxAttempts      int
@@ -146,6 +156,178 @@ type RunOptions struct {
 	ActionCompletion *ActionCompletion
 }
 
+// effectiveProfile is the validated, canonical routing and prompt policy
+// derived from a resolved review profile.
+type effectiveProfile struct {
+	name    string
+	profile provider.ResolvedProfile
+	policy  provider.RoutingPolicy
+}
+
+func cloneFallbackEntries(entries []provider.FallbackEntry) []provider.FallbackEntry {
+	if entries == nil {
+		return nil
+	}
+	out := make([]provider.FallbackEntry, len(entries))
+	copy(out, entries)
+	return out
+}
+
+func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProfile) (effectiveProfile, error) {
+	if reg == nil {
+		return effectiveProfile{}, errors.New("registry is nil")
+	}
+	raw := provider.ReviewProfile{
+		Provider:              input.Provider,
+		Model:                 input.Model,
+		Effort:                input.Effort,
+		Focus:                 input.Focus,
+		Criteria:              input.Criteria,
+		MaxAttempts:           input.MaxAttempts,
+		AttemptTimeoutSeconds: input.AttemptTimeoutSeconds,
+		TotalBudgetSeconds:    input.TotalBudgetSeconds,
+	}
+	if input.FallbackExplicit || input.FallbackList != nil {
+		raw.FallbackList = make([]provider.FallbackEntry, len(input.FallbackList))
+		copy(raw.FallbackList, input.FallbackList)
+	}
+	resolved, err := provider.ResolveProfile(reg, raw)
+	if err != nil {
+		return effectiveProfile{}, err
+	}
+	return effectiveProfile{
+		profile: resolved,
+		policy: provider.RoutingPolicy{
+			FallbackList:          cloneFallbackEntries(resolved.FallbackList),
+			MaxAttempts:           resolved.MaxAttempts,
+			AttemptTimeoutSeconds: resolved.AttemptTimeoutSeconds,
+			TotalBudgetSeconds:    resolved.TotalBudgetSeconds,
+		},
+	}, nil
+}
+
+func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
+	if a.Provider != b.Provider || a.Model != b.Model || a.Effort != b.Effort ||
+		a.Focus != b.Focus || a.Criteria != b.Criteria ||
+		a.MaxAttempts != b.MaxAttempts || a.AttemptTimeoutSeconds != b.AttemptTimeoutSeconds ||
+		a.TotalBudgetSeconds != b.TotalBudgetSeconds || len(a.FallbackList) != len(b.FallbackList) {
+		return false
+	}
+	for i := range a.FallbackList {
+		if a.FallbackList[i] != b.FallbackList[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) effectiveProfile(runProfile *provider.ResolvedProfile, runName string) (*effectiveProfile, error) {
+	if e == nil || e.registry == nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, "engine.profile", errors.New("registry is nil"))
+	}
+	if runProfile != nil {
+		resolved, err := resolveEffectiveProfile(e.registry, *runProfile)
+		if err != nil {
+			return nil, review.WrapError(review.ClassInvalidRequest, "engine.profile", err)
+		}
+		name := strings.TrimSpace(runName)
+		if name == "" && e.profile != nil && equalResolvedProfiles(e.profile.profile, resolved.profile) {
+			name = e.profile.name
+		}
+		if name == "" && e.profile == nil {
+			name = strings.TrimSpace(e.opts.ProfileName)
+		}
+		resolved.name = name
+		return &resolved, nil
+	}
+	if e.profile != nil {
+		cloned := *e.profile
+		cloned.profile = cloned.profile.Clone()
+		cloned.policy = cloned.policy.Clone()
+		return &cloned, nil
+	}
+	return nil, nil
+}
+
+func applyProfileLimits(opts *RunOptions, profile *effectiveProfile) {
+	if opts == nil || profile == nil {
+		return
+	}
+	if opts.MaxAttempts == 0 && profile.profile.MaxAttempts > 0 {
+		opts.MaxAttempts = profile.profile.MaxAttempts
+	}
+}
+
+func mergeTrustedProfileText(profileText, explicit string) string {
+	trimmedProfile := strings.TrimSpace(profileText)
+	if trimmedProfile == "" {
+		return explicit
+	}
+	trimmedExplicit := strings.TrimSpace(explicit)
+	if trimmedExplicit == "" {
+		return profileText
+	}
+	if trimmedExplicit == trimmedProfile || strings.Contains(trimmedExplicit, trimmedProfile) {
+		return explicit
+	}
+	return trimmedProfile + "\n\n" + trimmedExplicit
+}
+
+func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
+	opts := e.opts.Prompt
+	if profile == nil {
+		return opts
+	}
+	opts.Focus = mergeTrustedProfileText(profile.profile.Focus, opts.Focus)
+	opts.Criteria = mergeTrustedProfileText(profile.profile.Criteria, opts.Criteria)
+	return opts
+}
+
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, error) {
+	if profile == nil {
+		return e.composePrompt(request, material)
+	}
+	effective := e.promptOptionsFor(profile)
+	if effective.Focus == e.opts.Prompt.Focus && effective.Criteria == e.opts.Prompt.Criteria {
+		return e.composePrompt(request, material)
+	}
+	cloned := *e
+	cloned.opts.Prompt = effective
+	return cloned.composePrompt(request, material)
+}
+
+func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {
+	return hasDeadline && !now.Before(deadline)
+}
+
+// remainingRunBudget returns the tightest remaining bound from the active
+// context deadline and an optional clock-based total run deadline.
+func remainingRunBudget(ctx context.Context, hasBudget bool, budgetDeadline, now time.Time) (time.Duration, bool) {
+	var remaining time.Duration
+	set := false
+	if ctx != nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			remaining = time.Until(deadline)
+			set = true
+		}
+	}
+	if hasBudget {
+		budgetRemaining := budgetDeadline.Sub(now)
+		if !set || budgetRemaining < remaining {
+			remaining = budgetRemaining
+			set = true
+		}
+	}
+	return remaining, set
+}
+
+func secondsFloor(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return int(d / time.Second)
+}
+
 // Engine composes injected ports into one review pipeline.
 type Engine struct {
 	registry          *provider.Registry
@@ -157,6 +339,7 @@ type Engine struct {
 	modelCapabilities ModelCapabilityResolver
 	failover          FailoverClassifier
 	backendResolver   BackendResolver
+	profile           *effectiveProfile
 	opts              Options
 }
 
@@ -203,6 +386,28 @@ func New(opts Options) (*Engine, error) {
 	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
+	opts.Run = cloneRunOptions(opts.Run)
+	if opts.Run.Profile != nil {
+		resolved, err := resolveEffectiveProfile(reg, *opts.Run.Profile)
+		if err != nil {
+			return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+		}
+		normalized := resolved.profile.Clone()
+		opts.Run.Profile = &normalized
+	}
+	opts.ProfileName = strings.TrimSpace(opts.ProfileName)
+	var engineProfile *effectiveProfile
+	if opts.Profile != nil {
+		resolved, err := resolveEffectiveProfile(reg, *opts.Profile)
+		if err != nil {
+			return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+		}
+		normalized := resolved.profile.Clone()
+		opts.Profile = &normalized
+		resolved.profile = normalized
+		resolved.name = opts.ProfileName
+		engineProfile = &resolved
+	}
 	return &Engine{
 		registry:          reg,
 		discovery:         opts.Discovery,
@@ -213,6 +418,7 @@ func New(opts Options) (*Engine, error) {
 		modelCapabilities: opts.ModelCapabilities,
 		failover:          opts.FailoverClassifier,
 		backendResolver:   backendResolver,
+		profile:           engineProfile,
 		opts:              opts,
 	}, nil
 }
@@ -238,6 +444,11 @@ func (e *Engine) Defaults() Options {
 			copied.Backends[name] = backend
 		}
 	}
+	if e.opts.Profile != nil {
+		profile := e.opts.Profile.Clone()
+		copied.Profile = &profile
+	}
+	copied.Run = cloneRunOptions(e.opts.Run)
 	return copied
 }
 
@@ -288,27 +499,12 @@ func cloneRunOptions(opts RunOptions) RunOptions {
 		profile := opts.Profile.Clone()
 		opts.Profile = &profile
 	}
+	opts.ProfileName = strings.TrimSpace(opts.ProfileName)
 	if opts.ActionCompletion != nil {
 		completion := *opts.ActionCompletion
 		completion.Stdout = append([]byte(nil), opts.ActionCompletion.Stdout...)
 		completion.Stderr = append([]byte(nil), opts.ActionCompletion.Stderr...)
 		opts.ActionCompletion = &completion
-	}
-	return opts
-}
-
-func applyProfileRunLimits(opts RunOptions) RunOptions {
-	if opts.Profile == nil {
-		return opts
-	}
-	if opts.MaxAttempts == 0 && opts.Profile.MaxAttempts > 0 {
-		opts.MaxAttempts = opts.Profile.MaxAttempts
-	}
-	if opts.Profile.TotalBudgetSeconds > 0 {
-		budget := time.Duration(opts.Profile.TotalBudgetSeconds) * time.Second
-		if opts.StepBudget == 0 || (opts.StepBudget > 0 && budget < opts.StepBudget) {
-			opts.StepBudget = budget
-		}
 	}
 	return opts
 }
