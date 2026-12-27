@@ -57,14 +57,20 @@ const (
 	ReasonHeadCheckout         = "the vetted PR commit could not be checked out"
 )
 
-// PullRequestMetadata is the immutable PR identity resolved from an
-// authorized GitHub lookup.
-type PullRequestMetadata struct {
+// ChangeMetadata is the immutable, platform-neutral change target metadata
+// resolved from a verified forge lookup.
+type ChangeMetadata struct {
 	HeadRefName       string `json:"headRefName"`
 	BaseRefName       string `json:"baseRefName"`
 	HeadRefOID        string `json:"headRefOid"`
 	IsCrossRepository bool   `json:"isCrossRepository"`
 }
+
+// PullRequestMetadata is a deprecated source-compatible alias for
+// ChangeMetadata. Legacy JSON field names remain unchanged for state
+// compatibility.
+// Deprecated: use ChangeMetadata.
+type PullRequestMetadata = ChangeMetadata
 
 // FixGrant is the result of resolving or revalidating auto-fix permission.
 // JSON field names match the legacy resolve-autofix contract. A denied grant
@@ -143,7 +149,7 @@ func NormalizeProtectedPaths(patterns []string) ([]string, error) {
 }
 
 // EvaluateFixRequest applies the fail-closed metadata and protected-path gates.
-func EvaluateFixRequest(meta PullRequestMetadata, protectedChanges []string) FixGrant {
+func EvaluateFixRequest(meta ChangeMetadata, protectedChanges []string) FixGrant {
 	grant := FixGrant{
 		HeadRef:           meta.HeadRefName,
 		BaseRef:           meta.BaseRefName,

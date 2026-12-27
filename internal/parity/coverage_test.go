@@ -35,7 +35,10 @@ var coverageByCase = map[string]caseCoverage{
 	"PR-004": {goTests: []string{"TestFetchPullRequestMetadataAndResolveHead", "TestReferenceWorkflowCompatibility", "TestCLISyntheticProcessGateFixtures"}},
 	"PR-005": {goTests: []string{"TestEmbeddedRegistryDefaults", "TestFreshInstallReusesCacheAndIsolatesProfile", "TestExpectedCallsExecuteWithStubbedExecutables"}},
 	"PR-006": {goTests: []string{"TestReferenceWorkflowCompatibility", "TestClaudeActionBridgePinsRemoteActionAndContract", "TestBuildClaudePromptAndArgsReadOnlyMatchesFrozenContract", "TestBuildClaudePromptAndArgsAutoFixContract", "TestOpenCodeReadOnlyPermissions", "TestOpenCodeAutoFixPermissions", "TestClaudePermissionRules"}},
-	"PR-007": {goTests: []string{"TestResolveAutofixMetadataScenarios", "TestSyntheticGHProcessFixtures", "TestResolveAutofixGhCommand"}},
+	"PR-007": {
+		goTests:    []string{"TestResolveAutofixMetadataScenarios", "TestResolveAutofixOpaqueChangeIdentity", "TestResolveAutofixNeverLaunchesGH", "TestSyntheticGHProcessFixtures"},
+		difference: "Shared workspace ResolveAutofix requires injected verified ChangeMetadata/ChangeID and never invokes gh pr view; forge discovery stays in GitHub adapters. PullRequestMetadata is a deprecated alias for ChangeMetadata and PRNumber remains a deprecated compatibility input.",
+	},
 	"PR-008": {goTests: []string{"TestResolveAutofixProtectedPaths", "TestProtectedPaths", "TestEvaluateFixRequestDenialReasons"}},
 	"PR-009": {goTests: []string{"TestParseCommentLegacyCases", "TestParseCommentJSONContractAndProviders", "TestRoutingCompatibility"}},
 	"PR-010": {goTests: []string{"TestDoctorDiscoveryOnlyReportsAllProvidersWithoutLiveProbes", "TestDoctorJSONReportsAllProvidersWithFakeBackends", "TestReviewFileStdinAttachAndFlagsAfterPositional", "TestExpectedCallsExecuteWithStubbedExecutables"}},

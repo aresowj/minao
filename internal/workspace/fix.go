@@ -2,13 +2,11 @@ package workspace
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,20 +17,23 @@ import (
 
 // AutofixOptions configures resolution of a guarded auto-fix grant.
 type AutofixOptions struct {
-	RepoDir  string
+	RepoDir string
+	// ChangeID is an opaque, platform-neutral change identity used only for
+	// diagnostics. It is never interpreted as a number or passed to git/forge
+	// tools.
+	ChangeID string
+	// PRNumber is a deprecated compatibility input for ChangeID.
+	// Deprecated: set ChangeID instead.
 	PRNumber string
 	// DenyPaths is the protected path gate. Nil selects DefaultProtectedPaths;
 	// an explicit empty list is an invalid request.
 	DenyPaths []string
 
-	GhPath  string
 	GitPath string
-	// Repo optionally passes --repo to gh pr view.
-	Repo string
-	// FetchMetadata injects PR metadata resolution for composition. When nil,
-	// gh pr view <pr> --json headRefName,baseRefName,headRefOid,isCrossRepository
-	// is executed in argv-only mode.
-	FetchMetadata func(ctx context.Context) (policy.PullRequestMetadata, error)
+	// FetchMetadata injects verified change metadata resolution. It is
+	// required; this shared workspace layer never discovers forge metadata
+	// itself or invokes gh.
+	FetchMetadata func(ctx context.Context) (policy.ChangeMetadata, error)
 
 	Env     []string
 	Timeout time.Duration
@@ -50,13 +51,15 @@ func ResolveAutofix(ctx context.Context, opts AutofixOptions) (policy.FixGrant, 
 	if err := wrapContextError(op, ctx); err != nil {
 		return policy.FixGrant{}, err
 	}
-	prNumber := strings.TrimSpace(opts.PRNumber)
-	if prNumber == "" || strings.HasPrefix(prNumber, "-") {
-		return policy.FixGrant{}, review.WrapError(review.ClassInvalidRequest, op, errors.New("resolve-autofix requires --pr <number>"))
+	changeID := strings.TrimSpace(opts.ChangeID)
+	if changeID == "" {
+		changeID = strings.TrimSpace(opts.PRNumber)
 	}
-	number, err := strconv.Atoi(prNumber)
-	if err != nil || number <= 0 {
-		return policy.FixGrant{}, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("invalid PR number %q", opts.PRNumber))
+	if changeID == "" || strings.HasPrefix(changeID, "-") || strings.ContainsAny(changeID, "\x00\r\n") {
+		return policy.FixGrant{}, review.WrapError(review.ClassInvalidRequest, op, errors.New("resolve-autofix requires a valid change identity"))
+	}
+	if opts.FetchMetadata == nil {
+		return policy.FixGrant{}, review.WrapError(review.ClassInvalidRequest, op, errors.New("resolve-autofix requires injected change metadata"))
 	}
 	patterns := opts.DenyPaths
 	if patterns == nil {
@@ -75,7 +78,7 @@ func ResolveAutofix(ctx context.Context, opts AutofixOptions) (policy.FixGrant, 
 		timeout: opts.Timeout,
 		runner:  opts.Runner,
 	}
-	meta, fetchErr := fetchPullRequestMetadata(ctx, cmd, opts, prNumber)
+	meta, fetchErr := opts.FetchMetadata(ctx)
 	if fetchErr != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return policy.FixGrant{}, ctxErr
@@ -132,34 +135,6 @@ func ResolveAutofix(ctx context.Context, opts AutofixOptions) (policy.FixGrant, 
 	pinned.HeadRefOID = fetchedHead
 	final := policy.EvaluateFixRequest(pinned, nil)
 	return final, nil
-}
-
-func fetchPullRequestMetadata(ctx context.Context, cmd commandSpec, opts AutofixOptions, prNumber string) (policy.PullRequestMetadata, error) {
-	if opts.FetchMetadata != nil {
-		return opts.FetchMetadata(ctx)
-	}
-	ghPath := opts.GhPath
-	if strings.TrimSpace(ghPath) == "" {
-		ghPath = "gh"
-	}
-	args := []string{"pr", "view", prNumber}
-	if strings.TrimSpace(opts.Repo) != "" {
-		args = append(args, "--repo", opts.Repo)
-	}
-	args = append(args, "--json", "headRefName,baseRefName,headRefOid,isCrossRepository")
-	dir := opts.RepoDir
-	if strings.TrimSpace(dir) == "" {
-		dir = "."
-	}
-	result, err := cmd.run(ctx, dir, ghPath, args...)
-	if err != nil {
-		return policy.PullRequestMetadata{}, err
-	}
-	var meta policy.PullRequestMetadata
-	if err := json.Unmarshal(result.Stdout, &meta); err != nil {
-		return policy.PullRequestMetadata{}, fmt.Errorf("parse gh pr view response: %w", err)
-	}
-	return meta, nil
 }
 
 // SetupAction is one trusted declarative dependency setup operation. No

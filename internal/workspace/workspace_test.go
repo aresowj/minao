@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -200,15 +199,15 @@ func cleanGrant(f *repoFixture) policy.FixGrant {
 
 func TestResolveAutofixMetadataScenarios(t *testing.T) {
 	f := newRepoFixture(t)
-	goodMeta := policy.PullRequestMetadata{
+	goodMeta := policy.ChangeMetadata{
 		HeadRefName: "feat/clean",
 		BaseRefName: "main",
 		HeadRefOID:  f.headOID,
 	}
-	metaFetch := func(meta policy.PullRequestMetadata, err error) func(context.Context) (policy.PullRequestMetadata, error) {
-		return func(context.Context) (policy.PullRequestMetadata, error) { return meta, err }
+	metaFetch := func(meta policy.ChangeMetadata, err error) func(context.Context) (policy.ChangeMetadata, error) {
+		return func(context.Context) (policy.ChangeMetadata, error) { return meta, err }
 	}
-	resolve := func(meta policy.PullRequestMetadata, err error) policy.FixGrant {
+	resolve := func(meta policy.ChangeMetadata, err error) policy.FixGrant {
 		t.Helper()
 		grant, resolveErr := ResolveAutofix(context.Background(), AutofixOptions{
 			RepoDir:       f.dir,
@@ -296,12 +295,21 @@ func TestResolveAutofixMetadataScenarios(t *testing.T) {
 func TestResolveAutofixInvalidOptionsAndCancellation(t *testing.T) {
 	f := newRepoFixture(t)
 	ctx := context.Background()
+	validMeta := func(context.Context) (policy.ChangeMetadata, error) {
+		return policy.ChangeMetadata{
+			HeadRefName: "feat/clean",
+			BaseRefName: "main",
+			HeadRefOID:  f.headOID,
+		}, nil
+	}
 	for name, opts := range map[string]AutofixOptions{
-		"missing pr": {RepoDir: f.dir, PRNumber: ""},
-		"flag pr":    {RepoDir: f.dir, PRNumber: "--json"},
-		"bad pr":     {RepoDir: f.dir, PRNumber: "abc"},
-		"empty deny": {RepoDir: f.dir, PRNumber: "42", DenyPaths: []string{}},
-		"traversal":  {RepoDir: f.dir, PRNumber: "42", DenyPaths: []string{"../escape"}},
+		"missing identity": {RepoDir: f.dir, FetchMetadata: validMeta},
+		"empty change id":  {RepoDir: f.dir, ChangeID: "   ", FetchMetadata: validMeta},
+		"flag change id":   {RepoDir: f.dir, ChangeID: "--json", FetchMetadata: validMeta},
+		"flag legacy pr":   {RepoDir: f.dir, PRNumber: "--json", FetchMetadata: validMeta},
+		"missing metadata": {RepoDir: f.dir, ChangeID: "42"},
+		"empty deny":       {RepoDir: f.dir, ChangeID: "42", DenyPaths: []string{}, FetchMetadata: validMeta},
+		"traversal":        {RepoDir: f.dir, ChangeID: "42", DenyPaths: []string{"../escape"}, FetchMetadata: validMeta},
 	} {
 		_, err := ResolveAutofix(ctx, opts)
 		if err == nil {
@@ -314,9 +322,34 @@ func TestResolveAutofixInvalidOptionsAndCancellation(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := ResolveAutofix(canceled, AutofixOptions{RepoDir: f.dir, PRNumber: "42"})
+	_, err := ResolveAutofix(canceled, AutofixOptions{RepoDir: f.dir, ChangeID: "42", FetchMetadata: validMeta})
 	if err == nil || review.ErrorClassOf(err) != review.ClassCanceled {
 		t.Fatalf("canceled resolve error = %v (class %s)", err, review.ErrorClassOf(err))
+	}
+}
+
+func TestResolveAutofixOpaqueChangeIdentity(t *testing.T) {
+	f := newRepoFixture(t)
+	meta := policy.ChangeMetadata{
+		HeadRefName: "feat/clean",
+		BaseRefName: "main",
+		HeadRefOID:  f.headOID,
+	}
+	fetch := func(context.Context) (policy.ChangeMetadata, error) { return meta, nil }
+	for name, opts := range map[string]AutofixOptions{
+		"gitlab change id": {RepoDir: f.dir, ChangeID: "group/project!42"},
+		"legacy pr number": {RepoDir: f.dir, PRNumber: "42"},
+		"change id wins":   {RepoDir: f.dir, ChangeID: "gitlab:change/42", PRNumber: "not-a-number"},
+	} {
+		opts.FetchMetadata = fetch
+		opts.Timeout = 15 * time.Second
+		grant, err := ResolveAutofix(context.Background(), opts)
+		if err != nil {
+			t.Fatalf("%s: ResolveAutofix: %v", name, err)
+		}
+		if !grant.AllowFix || grant.HeadRef != "feat/clean" || grant.HeadOID != f.headOID {
+			t.Fatalf("%s: grant = %+v", name, grant)
+		}
 	}
 }
 
@@ -328,8 +361,8 @@ func TestResolveAutofixProtectedPaths(t *testing.T) {
 			RepoDir:   f.dir,
 			PRNumber:  "42",
 			DenyPaths: denyPaths,
-			FetchMetadata: func(context.Context) (policy.PullRequestMetadata, error) {
-				return policy.PullRequestMetadata{
+			FetchMetadata: func(context.Context) (policy.ChangeMetadata, error) {
+				return policy.ChangeMetadata{
 					HeadRefName: branch,
 					BaseRefName: "main",
 					HeadRefOID:  oid,
@@ -411,35 +444,45 @@ func TestResolveAutofixProtectedPaths(t *testing.T) {
 	}
 }
 
-func TestResolveAutofixGhCommand(t *testing.T) {
+func TestResolveAutofixNeverLaunchesGH(t *testing.T) {
 	if goruntime.GOOS == "windows" {
 		t.Skip("shell stub test")
 	}
 	f := newRepoFixture(t)
 	bin := t.TempDir()
 	logPath := filepath.Join(t.TempDir(), "gh.log")
-	metaPath := filepath.Join(t.TempDir(), "meta.json")
-	meta := policy.PullRequestMetadata{
-		HeadRefName:       "feat/clean",
-		BaseRefName:       "main",
-		HeadRefOID:        f.headOID,
-		IsCrossRepository: false,
-	}
-	data, err := json.Marshal(meta)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, metaPath, string(data))
-	writeExecutable(t, filepath.Join(bin, "gh"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_GH_LOG\"\ncat \"$STUB_GH_JSON\"\n")
+	writeExecutable(t, filepath.Join(bin, "gh"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_GH_LOG\"\nexit 0\n")
 	env := testEnv(t, "PATH="+bin)
-	env = append(env, "STUB_GH_LOG="+logPath, "STUB_GH_JSON="+metaPath)
+	env = append(env, "STUB_GH_LOG="+logPath)
+	goodMeta := policy.ChangeMetadata{
+		HeadRefName: "feat/clean",
+		BaseRefName: "main",
+		HeadRefOID:  f.headOID,
+	}
+
+	// Shared workspace code fails closed without injected verified metadata and
+	// never falls back to discovering it with gh.
+	missing, err := ResolveAutofix(context.Background(), AutofixOptions{
+		RepoDir:  f.dir,
+		ChangeID: "group/project!42",
+		Env:      env,
+		Timeout:  15 * time.Second,
+	})
+	if err == nil || review.ErrorClassOf(err) != review.ClassInvalidRequest {
+		t.Fatalf("missing metadata error = %v (class %s), want invalid_request", err, review.ErrorClassOf(err))
+	}
+	if missing.AllowFix || missing.HeadRef != "" || missing.HeadOID != "" {
+		t.Fatalf("missing metadata grant must fail closed: %+v", missing)
+	}
 
 	grant, err := ResolveAutofix(context.Background(), AutofixOptions{
 		RepoDir:  f.dir,
-		PRNumber: "42",
-		Repo:     "example/minao",
+		ChangeID: "group/project!42",
 		Env:      env,
 		Timeout:  15 * time.Second,
+		FetchMetadata: func(context.Context) (policy.ChangeMetadata, error) {
+			return goodMeta, nil
+		},
 	})
 	if err != nil {
 		t.Fatalf("ResolveAutofix: %v", err)
@@ -447,27 +490,25 @@ func TestResolveAutofixGhCommand(t *testing.T) {
 	if !grant.AllowFix || grant.HeadOID != f.headOID {
 		t.Fatalf("grant = %+v", grant)
 	}
-	logged, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantArgs := "pr view 42 --repo example/minao --json headRefName,baseRefName,headRefOid,isCrossRepository"
-	if strings.TrimSpace(string(logged)) != wantArgs {
-		t.Fatalf("gh args = %q, want %q", strings.TrimSpace(string(logged)), wantArgs)
-	}
 
 	failure, err := ResolveAutofix(context.Background(), AutofixOptions{
 		RepoDir:  f.dir,
-		PRNumber: "42",
-		GhPath:   filepath.Join(t.TempDir(), "missing-gh"),
+		ChangeID: "group/project!42",
 		Env:      env,
 		Timeout:  5 * time.Second,
+		FetchMetadata: func(context.Context) (policy.ChangeMetadata, error) {
+			return policy.ChangeMetadata{}, errors.New("synthetic forge metadata failure")
+		},
 	})
 	if err != nil {
-		t.Fatalf("missing gh must downgrade, got error: %v", err)
+		t.Fatalf("metadata failure must downgrade, got error: %v", err)
 	}
 	if failure.AllowFix || failure.Reason != policy.DowngradeMetadataUnavailable || failure.HeadRef != "" {
-		t.Fatalf("missing gh grant = %+v", failure)
+		t.Fatalf("metadata failure grant = %+v", failure)
+	}
+
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("shared workspace launched gh: %v", err)
 	}
 }
 
