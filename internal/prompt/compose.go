@@ -26,14 +26,15 @@ type InstructionsFile struct {
 
 // Input is the trusted and untrusted material needed to compose a review
 // prompt. Request.Instructions states the subject-specific review intent.
-// ProjectInstructions, Focus, InstructionsFile, and BackendGuidance are
-// optional trusted layers. Request metadata and Context are untrusted material
+// ProjectInstructions, Focus, Criteria, InstructionsFile, and
+// BackendGuidance are optional trusted layers. Request metadata and Context are untrusted material
 // collected from the review target and are delimited accordingly.
 type Input struct {
 	Request             review.ReviewRequest
 	Context             review.ReviewContext
 	ProjectInstructions string
 	Focus               string
+	Criteria            string
 	InstructionsFile    *InstructionsFile
 	BackendGuidance     string
 }
@@ -111,6 +112,9 @@ func ComposeParts(input Input) (Composition, error) {
 	writeTrustedSection(&b, "Review Intent", strings.TrimSpace(input.Request.Instructions))
 	if trimmed := strings.TrimSpace(input.Focus); trimmed != "" {
 		writeTrustedSection(&b, "Focus", trimmed)
+	}
+	if trimmed := strings.TrimSpace(input.Criteria); trimmed != "" {
+		writeTrustedSection(&b, "Additional Review Criteria", trimmed)
 	}
 	if file := input.InstructionsFile; file != nil {
 		writeTrustedSection(&b, "Named Instructions File: "+oneLine(file.Name), strings.TrimSpace(file.Content))

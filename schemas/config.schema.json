@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/aresowj/minao/main/schemas/config.schema.json",
   "title": "Minao configuration",
-  "description": "Versioned Minao config.json documents. Version 1 keeps legacy selection fields; version 2 adds named trusted review profiles.",
+  "description": "Versioned Minao config.json documents (and the providers/aliases overlay shape used by personal providers.json). Version 1 keeps legacy selection fields; version 2 adds named trusted review profiles. The embedded provider registry is a separate full registry document.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -108,8 +108,10 @@
             },
             {
               "type": "array",
+              "maxItems": 16,
               "items": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 1023
               }
             }
           ]

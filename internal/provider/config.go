@@ -46,6 +46,11 @@ type Config struct {
 	// ResolvedProfiles holds validated, canonicalized copies of Profiles.
 	ResolvedProfiles map[string]ResolvedProfile
 	Sources          []string
+
+	// providerFromProfile tracks whether the final merged provider/model pair
+	// was supplied by the selected profile rather than a top-level config or
+	// CLI override.
+	providerFromProfile bool
 }
 
 // LoadOptions controls configuration discovery and trust.
@@ -218,6 +223,24 @@ func Load(opts LoadOptions) (Config, error) {
 	// sets its selection fields before that layer's explicit fields, then the
 	// explicit CLI layer is applied last.
 	var merged Settings
+	var providerFromProfile bool
+	markProfileSelection := func(name string) {
+		if strings.TrimSpace(name) == "" {
+			return
+		}
+		resolved, ok := resolvedProfiles[strings.TrimSpace(name)]
+		if !ok {
+			return
+		}
+		if strings.TrimSpace(resolved.Provider) != "" || strings.TrimSpace(resolved.Model) != "" {
+			providerFromProfile = true
+		}
+	}
+	markExplicitSelection := func(provider, model string) {
+		if strings.TrimSpace(provider) != "" || strings.TrimSpace(model) != "" {
+			providerFromProfile = false
+		}
+	}
 	for _, layer := range layers {
 		docSettings := Settings{
 			Provider:     layer.doc.Provider,
@@ -230,12 +253,16 @@ func Load(opts LoadOptions) (Config, error) {
 		if err != nil {
 			return Config{}, err
 		}
+		markProfileSelection(layer.doc.Profile)
+		markExplicitSelection(layer.doc.Provider, layer.doc.Model)
 		merged = mergeSettings(merged, docSettings)
 	}
 	merged, err = applyProfileSelection(merged, opts.Explicit.Profile)
 	if err != nil {
 		return Config{}, err
 	}
+	markProfileSelection(opts.Explicit.Profile)
+	markExplicitSelection(opts.Explicit.Provider, opts.Explicit.Model)
 	config.Settings = mergeSettings(merged, opts.Explicit)
 	if selected := strings.TrimSpace(config.Settings.Profile); selected != "" {
 		if _, ok := resolvedProfiles[selected]; !ok {
@@ -254,6 +281,7 @@ func Load(opts LoadOptions) (Config, error) {
 	config.Registry = reg
 	config.Profiles = configProfiles
 	config.ResolvedProfiles = resolvedProfiles
+	config.providerFromProfile = providerFromProfile
 	return config, nil
 }
 
@@ -330,7 +358,11 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 	if doc.Version != 0 && doc.Version != ConfigVersionV1 && doc.Version != ConfigVersion {
 		return nil, false, fmt.Errorf("parse config %s: unsupported config version", path)
 	}
-	if doc.Version <= ConfigVersionV1 && (strings.TrimSpace(doc.Profile) != "" || len(doc.Profiles) > 0) {
+	var rawKeys map[string]json.RawMessage
+	_ = json.Unmarshal(data, &rawKeys)
+	_, hasProfile := rawKeys["profile"]
+	_, hasProfiles := rawKeys["profiles"]
+	if doc.Version <= ConfigVersionV1 && (hasProfile || hasProfiles || strings.TrimSpace(doc.Profile) != "" || len(doc.Profiles) > 0) {
 		return nil, false, fmt.Errorf("parse config %s: profiles require config version %d", path, ConfigVersion)
 	}
 	return &doc, true, nil
@@ -487,14 +519,57 @@ func (c *Config) Resolve(ctx context.Context, explicit Settings, discovery Disco
 	if c == nil || c.Registry == nil {
 		return Selection{}, fmt.Errorf("config registry is nil")
 	}
+	profile, err := c.resolveProfileSelection(explicit.Profile)
+	if err != nil {
+		return Selection{}, err
+	}
+	repoProvider, repoModel := c.RepoOverride()
+	if strings.TrimSpace(explicit.Profile) != "" && profile != nil &&
+		(strings.TrimSpace(profile.Provider) != "" || strings.TrimSpace(profile.Model) != "") {
+		// An explicit profile selection applies its pair before the explicit
+		// provider/model fields at the same layer.
+		repoProvider, repoModel = "", ""
+	}
 	input := ResolveInput{
 		ExplicitProvider: explicit.Provider,
 		ExplicitModel:    explicit.Model,
-		RepoProvider:     c.Settings.Provider,
-		RepoModel:        c.Settings.Model,
+		RepoProvider:     repoProvider,
+		RepoModel:        repoModel,
 		Check:            opts,
 	}
-	return ResolveProvider(ctx, c.Registry, input, discovery)
+	var selection Selection
+	usesProfile := strings.TrimSpace(explicit.Provider) == "" && strings.TrimSpace(explicit.Model) == "" &&
+		strings.TrimSpace(repoProvider) == "" && strings.TrimSpace(repoModel) == "" && profile != nil
+	if usesProfile {
+		policy, err := ResolveRouting(c.Registry, *profile)
+		if err != nil {
+			return Selection{}, err
+		}
+		input.ProfileProvider = profile.Provider
+		input.ProfileModel = profile.Model
+		selection, err = ResolveProviderWithRouting(ctx, c.Registry, input, discovery, policy)
+		if err != nil {
+			return Selection{}, err
+		}
+	} else {
+		selection, err = ResolveProvider(ctx, c.Registry, input, discovery)
+		if err != nil {
+			return Selection{}, err
+		}
+	}
+	effort := strings.TrimSpace(c.Settings.Effort)
+	if profile != nil && strings.TrimSpace(explicit.Profile) != "" && strings.TrimSpace(profile.Effort) != "" {
+		effort = strings.TrimSpace(profile.Effort)
+	} else if effort == "" && profile != nil {
+		effort = strings.TrimSpace(profile.Effort)
+	}
+	if explicitEffort := strings.TrimSpace(explicit.Effort); explicitEffort != "" {
+		effort = explicitEffort
+	}
+	if effort != "" {
+		selection.Effort = effort
+	}
+	return selection, nil
 }
 
 // parseModelOptionsFromString is used by ParseModelOptions.

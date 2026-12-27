@@ -232,3 +232,58 @@ func TestNextProviderWithRouting(t *testing.T) {
 		t.Fatalf("legacy NextProvider = %+v, %v", legacyNext, err)
 	}
 }
+
+func TestResolveProviderWithRoutingProfilePrimaryAndFallback(t *testing.T) {
+	reg := registryWithOptInProfiles(t)
+	ctx := context.Background()
+	discovery := newFakeDiscovery()
+	discovery.env["DEEPSEEK_API_KEY"] = true
+	discovery.probes["deepseek"] = ProbeResult{OK: true, Reason: "credential valid"}
+	policy := RoutingPolicy{FallbackList: []FallbackEntry{
+		{Provider: "deepseek", Model: "deepseek/deepseek-flash"},
+	}}
+
+	// Missing primary credentials fall back to the policy fallback list and
+	// preserve the primary attempt.
+	selection, err := ResolveProviderWithRouting(ctx, reg, ResolveInput{
+		ProfileProvider: "openrouter",
+		ProfileModel:    "openrouter/deepseek/deepseek-v4.1-flash",
+	}, discovery, policy)
+	if err != nil {
+		t.Fatalf("profile primary fallback: %v", err)
+	}
+	if selection.Provider != "deepseek" || selection.Source != "fallback" || !selection.FallbackUsed ||
+		len(selection.Attempts) != 2 || selection.Attempts[0].Provider != "openrouter" {
+		t.Fatalf("profile fallback selection = %+v", selection)
+	}
+
+	discovery.env["OPENROUTER_API_KEY"] = true
+	selection, err = ResolveProviderWithRouting(ctx, reg, ResolveInput{
+		ProfileProvider: "openrouter",
+		ProfileModel:    "openrouter/deepseek/deepseek-v4.1-flash",
+	}, discovery, policy)
+	if err != nil || selection.Provider != "openrouter" || selection.Source != "profile" || selection.FallbackUsed {
+		t.Fatalf("profile primary selection = %+v, %v", selection, err)
+	}
+
+	// Explicit overrides still win over the profile primary and never fall back.
+	selection, err = ResolveProviderWithRouting(ctx, reg, ResolveInput{
+		ProfileProvider:  "openrouter",
+		ProfileModel:     "openrouter/deepseek/deepseek-v4.1-flash",
+		ExplicitProvider: "deepseek",
+		ExplicitModel:    "deepseek/deepseek-flash",
+	}, newFakeDiscovery(), policy)
+	if err != nil || selection.Provider != "deepseek" || selection.Source != "explicit" {
+		t.Fatalf("explicit override selection = %+v, %v", selection, err)
+	}
+
+	// An explicit empty fallback list stops after an unusable primary.
+	_, err = ResolveProviderWithRouting(ctx, reg, ResolveInput{
+		ProfileProvider: "openrouter",
+		ProfileModel:    "openrouter/deepseek/deepseek-v4.1-flash",
+	}, newFakeDiscovery(), RoutingPolicy{FallbackList: []FallbackEntry{}})
+	var noUsable *NoUsableProviderError
+	if !errors.As(err, &noUsable) || len(noUsable.Attempts) != 1 || noUsable.Attempts[0].Provider != "openrouter" {
+		t.Fatalf("closed profile fallback error = %v", err)
+	}
+}

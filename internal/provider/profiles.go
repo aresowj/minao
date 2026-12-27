@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -24,6 +25,10 @@ const (
 	MaxProfileCriteriaBytes = 16384
 	// maxProfileNameBytes bounds a profile name key in configuration.
 	maxProfileNameBytes = 128
+	// maxProfileCriteriaArrayEntries and maxProfileCriteriaArrayEntryChars
+	// bound the array form of criteria to the same limits as the JSON schema.
+	maxProfileCriteriaArrayEntries    = 16
+	maxProfileCriteriaArrayEntryChars = 1023
 )
 
 // ReviewProfile is one named, trusted review profile record. Profiles select a
@@ -89,6 +94,14 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 			var entries []string
 			if err := json.Unmarshal(rawCriteria, &entries); err != nil {
 				return fmt.Errorf("criteria must be a string or list of strings")
+			}
+			if len(entries) > maxProfileCriteriaArrayEntries {
+				return fmt.Errorf("criteria must contain at most %d entries", maxProfileCriteriaArrayEntries)
+			}
+			for _, entry := range entries {
+				if utf8.RuneCountInString(entry) > maxProfileCriteriaArrayEntryChars {
+					return fmt.Errorf("criteria entries must be at most %d characters", maxProfileCriteriaArrayEntryChars)
+				}
 			}
 			criteria = strings.Join(entries, "\n")
 		default:
@@ -170,18 +183,68 @@ func (c *Config) SelectedProfile() (ResolvedProfile, bool, error) {
 	if name == "" {
 		return ResolvedProfile{}, false, nil
 	}
-	if resolved, ok := c.ResolvedProfiles[name]; ok {
-		return resolved.Clone(), true, nil
-	}
-	raw, ok := c.Profiles[name]
-	if !ok {
-		return ResolvedProfile{}, false, fmt.Errorf("selected profile %q is not defined", name)
-	}
-	resolved, err := ResolveProfile(c.Registry, raw)
+	profile, err := c.resolveProfileSelection(name)
 	if err != nil {
 		return ResolvedProfile{}, false, err
 	}
-	return resolved, true, nil
+	if profile == nil {
+		return ResolvedProfile{}, false, nil
+	}
+	return profile.Clone(), true, nil
+}
+
+func (c *Config) resolveProfileSelection(name string) (*ResolvedProfile, error) {
+	if c == nil || c.Registry == nil {
+		return nil, fmt.Errorf("config registry is nil")
+	}
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		trimmed = strings.TrimSpace(c.Settings.Profile)
+	}
+	if trimmed == "" {
+		return nil, nil
+	}
+	if resolved, ok := c.ResolvedProfiles[trimmed]; ok {
+		cloned := resolved.Clone()
+		return &cloned, nil
+	}
+	raw, ok := c.Profiles[trimmed]
+	if !ok {
+		return nil, fmt.Errorf("selected profile %q is not defined", trimmed)
+	}
+	resolved, err := ResolveProfile(c.Registry, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &resolved, nil
+}
+
+// ActiveProfile returns the selected validated profile with the effective
+// merged effort, or nil when no profile is selected. It returns a defensive
+// copy suitable for engine routing and prompt wiring.
+func (c *Config) ActiveProfile() (*ResolvedProfile, error) {
+	resolved, ok, err := c.SelectedProfile()
+	if err != nil || !ok {
+		return nil, err
+	}
+	resolved = resolved.Clone()
+	if effort := strings.TrimSpace(c.Settings.Effort); effort != "" {
+		resolved.Effort = effort
+	}
+	return &resolved, nil
+}
+
+// RepoOverride returns provider/model selections set by top-level config or
+// CLI fields rather than the selected profile's primary candidate. It returns
+// empty strings when the profile supplies the primary selection.
+func (c *Config) RepoOverride() (string, string) {
+	if c == nil {
+		return "", ""
+	}
+	if c.providerFromProfile {
+		return "", ""
+	}
+	return strings.TrimSpace(c.Settings.Provider), strings.TrimSpace(c.Settings.Model)
 }
 
 // ResolveProfile validates and canonicalizes one ReviewProfile against reg.
@@ -196,10 +259,10 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 	if trimmedEffort != "" && !effortRE.MatchString(trimmedEffort) {
 		return ResolvedProfile{}, fmt.Errorf("selected effort is invalid")
 	}
-	if len(profile.Focus) > MaxProfileFocusBytes || strings.ContainsRune(profile.Focus, '\x00') {
+	if utf8.RuneCountInString(profile.Focus) > MaxProfileFocusBytes || strings.ContainsRune(profile.Focus, '\x00') {
 		return ResolvedProfile{}, fmt.Errorf("profile focus is too long or invalid")
 	}
-	if len(profile.Criteria) > MaxProfileCriteriaBytes || strings.ContainsRune(profile.Criteria, '\x00') {
+	if utf8.RuneCountInString(profile.Criteria) > MaxProfileCriteriaBytes || strings.ContainsRune(profile.Criteria, '\x00') {
 		return ResolvedProfile{}, fmt.Errorf("profile criteria is too long or invalid")
 	}
 	maxAttempts := profile.MaxAttempts

@@ -101,6 +101,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		return nil, review.WrapError(review.ClassUnsupported, "engine.PrepareAction", errors.New("action bridge is not configured"))
 	}
 	opts = cloneRunOptions(opts)
+	opts = applyProfileRunLimits(opts)
 	if opts.TimeoutOverride < 0 || opts.StepBudget < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.PrepareAction", errors.New("limits must not be negative"))
 	}
@@ -144,6 +145,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		ExplicitModel:       opts.ExplicitModel,
 		RepoProvider:        opts.RepoProvider,
 		RepoModel:           opts.RepoModel,
+		Profile:             opts.Profile,
 		Excludes:            append([]string(nil), opts.Excludes...),
 		Check:               opts.Check,
 		RequireAuth:         true,

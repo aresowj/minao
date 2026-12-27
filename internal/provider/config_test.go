@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/aresowj/minao/internal/brand"
+	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
 func writeTestFile(t *testing.T, path, content string) {
@@ -1219,4 +1220,238 @@ func jsonFieldNames(value any) []string {
 		fields = append(fields, tag)
 	}
 	return fields
+}
+
+func TestConfigResolveAppliesProfileRoutingAndOverrides(t *testing.T) {
+	personalDir := t.TempDir()
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 2,
+	  "profile": "primary",
+	  "profiles": {
+	    "primary": {
+	      "provider": "openrouter",
+	      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+	      "effort": "high",
+	      "fallbackList": [
+	        { "provider": "deepseek", "model": "deepseek/deepseek-flash" }
+	      ]
+	    },
+	    "closed": {
+	      "provider": "openrouter",
+	      "fallbackList": []
+	    },
+	    "modelonly": {
+	      "model": "deepseek/deepseek-flash"
+	    }
+	  }
+	}`)
+	loaded, err := Load(LoadOptions{ConfigDir: personalDir})
+	if err != nil {
+		t.Fatalf("Load profile config: %v", err)
+	}
+	if repoProvider, repoModel := loaded.RepoOverride(); repoProvider != "" || repoModel != "" {
+		t.Fatalf("profile primary leaked into repo override: %q %q", repoProvider, repoModel)
+	}
+
+	discovery := newFakeDiscovery()
+	discovery.env["DEEPSEEK_API_KEY"] = true
+	discovery.probes["deepseek"] = ProbeResult{OK: true, Reason: "credential valid"}
+	selection, err := loaded.Resolve(context.Background(), Settings{}, discovery, CheckOptions{})
+	if err != nil {
+		t.Fatalf("Resolve profile fallback: %v", err)
+	}
+	if selection.Provider != "deepseek" || selection.Model != "deepseek/deepseek-flash" ||
+		!selection.FallbackUsed || selection.Effort != "high" || len(selection.Attempts) != 2 {
+		t.Fatalf("profile fallback selection = %+v", selection)
+	}
+
+	// Explicit repository/CLI selections keep legacy no-fallback behavior.
+	discovery.env["OPENROUTER_API_KEY"] = true
+	selection, err = loaded.Resolve(context.Background(), Settings{
+		Provider: "deepseek",
+		Model:    "deepseek/deepseek-flash",
+	}, discovery, CheckOptions{})
+	if err != nil || selection.Provider != "deepseek" || selection.Source != "explicit" || selection.FallbackUsed {
+		t.Fatalf("explicit override selection = %+v, %v", selection, err)
+	}
+	if _, err := loaded.Resolve(context.Background(), Settings{Provider: "missing"}, newFakeDiscovery(), CheckOptions{}); err == nil {
+		t.Fatal("explicit unknown provider fell back")
+	}
+
+	// Explicit profile selection applies its primary pair and preserves an
+	// explicit empty fallback list.
+	selection, err = loaded.Resolve(context.Background(), Settings{Profile: "closed"}, discovery, CheckOptions{})
+	if err != nil || selection.Provider != "openrouter" || selection.Source != "profile" || selection.FallbackUsed {
+		t.Fatalf("explicit closed profile = %+v, %v", selection, err)
+	}
+	noOpenRouter := newFakeDiscovery()
+	noOpenRouter.env["DEEPSEEK_API_KEY"] = true
+	noOpenRouter.probes["deepseek"] = ProbeResult{OK: true}
+	if _, err := loaded.Resolve(context.Background(), Settings{Profile: "closed"}, noOpenRouter, CheckOptions{}); err == nil ||
+		!strings.Contains(err.Error(), "openrouter") {
+		t.Fatalf("closed profile fell back unexpectedly: %v", err)
+	}
+	selection, err = loaded.Resolve(context.Background(), Settings{Profile: "modelonly"}, noOpenRouter, CheckOptions{})
+	if err != nil || selection.Provider != "deepseek" || selection.Source != "profile" {
+		t.Fatalf("model-only profile resolve = %+v, %v", selection, err)
+	}
+	if _, err := loaded.Resolve(context.Background(), Settings{Profile: "missing"}, newFakeDiscovery(), CheckOptions{}); err == nil ||
+		!strings.Contains(err.Error(), "selected profile") {
+		t.Fatalf("missing explicit profile error = %v", err)
+	}
+
+	// A top-level config provider override is a repository selection and
+	// overrides the profile primary without invoking profile fallback.
+	overrideDir := t.TempDir()
+	writeTestFile(t, filepath.Join(overrideDir, brand.ConfigFileName), `{
+	  "version": 2,
+	  "profile": "primary",
+	  "provider": "deepseek",
+	  "profiles": {
+	    "primary": {
+	      "provider": "openrouter",
+	      "fallbackList": []
+	    }
+	  }
+	}`)
+	overridden, err := Load(LoadOptions{ConfigDir: overrideDir})
+	if err != nil {
+		t.Fatalf("Load overridden profile: %v", err)
+	}
+	if repoProvider, repoModel := overridden.RepoOverride(); repoProvider != "deepseek" || repoModel != "" {
+		t.Fatalf("overridden repo selection = %q %q", repoProvider, repoModel)
+	}
+	selection, err = overridden.Resolve(context.Background(), Settings{}, discovery, CheckOptions{})
+	if err != nil || selection.Provider != "deepseek" || selection.Source != "repo_var" {
+		t.Fatalf("overridden config resolve = %+v, %v", selection, err)
+	}
+}
+
+func TestConfigSchemaValidatesSampleDocuments(t *testing.T) {
+	schemaData, err := os.ReadFile(filepath.Join("..", "..", "schemas", "config.schema.json"))
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.Draft = jsonschema.Draft2020
+	if err := compiler.AddResource("config.schema.json", strings.NewReader(string(schemaData))); err != nil {
+		t.Fatalf("add schema resource: %v", err)
+	}
+	schema, err := compiler.Compile("config.schema.json")
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+	validate := func(name, doc string) {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal([]byte(doc), &value); err != nil {
+			t.Fatalf("%s: invalid test JSON: %v", name, err)
+		}
+		if err := schema.Validate(value); err != nil {
+			t.Fatalf("%s: schema validation failed: %v", name, err)
+		}
+	}
+	reject := func(name, doc string) {
+		t.Helper()
+		var value any
+		if err := json.Unmarshal([]byte(doc), &value); err != nil {
+			t.Fatalf("%s: invalid test JSON: %v", name, err)
+		}
+		if err := schema.Validate(value); err == nil {
+			t.Fatalf("%s: schema unexpectedly accepted document", name)
+		}
+	}
+
+	validate("v1 config", `{
+	  "version": 1,
+	  "provider": "openrouter",
+	  "model": "openrouter/deepseek/deepseek-v4.1-flash",
+	  "effort": "default",
+	  "modelOptions": { "m": { "openrouter": { "provider": { "order": ["DeepSeek"] } } } }
+	}`)
+	validate("v2 profile string criteria", `{
+	  "version": 2,
+	  "profile": "security",
+	  "profiles": {
+	    "security": {
+	      "provider": "openrouter",
+	      "fallbackList": [{"provider": "deepseek", "model": "deepseek/deepseek-flash"}],
+	      "focus": "focus",
+	      "criteria": "report regressions",
+	      "maxAttempts": 2,
+	      "attemptTimeoutSeconds": 600,
+	      "totalBudgetSeconds": 1800
+	    }
+	  }
+	}`)
+	validate("v2 profile array criteria", `{
+	  "version": 2,
+	  "profiles": { "fast": { "criteria": ["first", "second"] } }
+	}`)
+	validate("personal providers overlay", `{
+	  "version": 2,
+	  "providers": {
+	    "local-http": {
+	      "harness": "http",
+	      "model": "local/model",
+	      "baseURL": "http://127.0.0.1:11434/v1",
+	      "authEnvVars": ["LOCAL_KEY"]
+	    }
+	  },
+	  "aliases": { "local": "local-http" }
+	}`)
+	validate("unversioned empty", `{}`)
+
+	reject("v1 empty profile", `{"version":1,"profile":""}`)
+	reject("v1 empty profiles", `{"version":1,"profiles":{}}`)
+	reject("unversioned empty profile", `{"profile":""}`)
+	reject("v2 unknown profile field", `{"version":2,"profiles":{"fast":{"command":"/bin/sh"}}}`)
+	reject("v2 criteria array too many entries", `{"version":2,"profiles":{"fast":{"criteria":[`+
+		strings.Repeat(`"x",`, 16)+`"x"]}}}`)
+	reject("v2 criteria array entry too long", `{"version":2,"profiles":{"fast":{"criteria":["`+
+		strings.Repeat("x", 1024)+`"]}}}`)
+	reject("provider registry is not a config document", `{
+	  "version": 2,
+	  "defaultProvider": "commandcode",
+	  "providers": {}
+	}`)
+
+	// The schema and loader agree on v1/unversioned profile rejection.
+	for _, content := range []string{
+		`{"version":1,"profile":""}`,
+		`{"version":1,"profiles":{}}`,
+		`{"profile":""}`,
+		`{"profiles":{}}`,
+	} {
+		root := t.TempDir()
+		writeTestFile(t, projectConfigPath(root), content)
+		if _, err := Load(LoadOptions{
+			ConfigDir:          emptyConfigDir(t),
+			ProjectRoot:        root,
+			TrustProjectConfig: true,
+		}); err == nil || !strings.Contains(err.Error(), "profiles require config version") {
+			t.Fatalf("loader accepted v1 profile field %s: %v", content, err)
+		}
+	}
+
+	// A schema-valid maximum-size criteria array must also load.
+	maxCriteria := make([]string, 16)
+	for i := range maxCriteria {
+		maxCriteria[i] = strings.Repeat("x", 1023)
+	}
+	criteriaJSON, err := json.Marshal(maxCriteria)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maxDoc := `{"version":2,"profile":"max","profiles":{"max":{"criteria":` + string(criteriaJSON) + `}}}`
+	validate("v2 max criteria array", maxDoc)
+	root := t.TempDir()
+	writeTestFile(t, projectConfigPath(root), maxDoc)
+	if _, err := Load(LoadOptions{
+		ConfigDir:          emptyConfigDir(t),
+		ProjectRoot:        root,
+		TrustProjectConfig: true,
+	}); err != nil {
+		t.Fatalf("loader rejected schema-valid max criteria array: %v", err)
+	}
 }

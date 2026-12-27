@@ -202,12 +202,16 @@ func TestReviewProfileJSONStrictAndCriteriaForms(t *testing.T) {
 	if err := json.Unmarshal([]byte(`null`), nullProfile); err == nil {
 		t.Fatal("null profile pointer should fail")
 	}
+	tooMany := `{"criteria":[` + strings.Repeat(`"x",`, maxProfileCriteriaArrayEntries) + `"x"]}`
+	tooLongEntry := `{"criteria":["` + strings.Repeat("x", maxProfileCriteriaArrayEntryChars+1) + `"]}`
 	for _, raw := range []string{
 		`{"command":"/bin/sh"}`,
 		`{"criteria": 1}`,
 		`{"criteria": [1]}`,
 		`{"criteria": {"x": true}}`,
 		`{"provider":"deepseek"} trailing`,
+		tooMany,
+		tooLongEntry,
 	} {
 		var profile ReviewProfile
 		if err := json.Unmarshal([]byte(raw), &profile); err == nil {

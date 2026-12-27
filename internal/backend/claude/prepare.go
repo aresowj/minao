@@ -35,6 +35,8 @@ type PromptArgs struct {
 // buildClaudePromptAndArgs function.
 type PrepareInput struct {
 	ProjectInstructions string
+	Focus               string
+	Criteria            string
 	PRNumber            string
 	AutoFix             bool
 	ReviewMode          string
@@ -155,8 +157,18 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 			prompt += fmt.Sprintf(" The base branch was merged into this PR since %s, so `git log %s..%s` also lists the base branch's own commits. Those belong to other PRs: do not review or report findings on them. The PR's own changes since the last review are exactly `git diff %s..%s` (%s is a local commit: %s with that merge applied); conflict resolutions in the merge commit are in scope.", in.LastReviewedSHA, in.LastReviewedSHA, in.ReviewHead, in.ReviewBase, in.ReviewHead, in.ReviewBase, in.LastReviewedSHA)
 		}
 	}
-	if policy := strings.TrimSpace(in.ProjectInstructions); policy != "" {
-		prompt += "\n\n## Trusted Project Instructions\n\n" + policy + "\n\n## Output Contract\n\n"
+	policy := strings.TrimSpace(in.ProjectInstructions)
+	if policy != "" {
+		prompt += "\n\n## Trusted Project Instructions\n\n" + policy
+	}
+	if focus := strings.TrimSpace(in.Focus); focus != "" {
+		prompt += "\n\n## Focus\n\n" + focus
+	}
+	if criteria := strings.TrimSpace(in.Criteria); criteria != "" {
+		prompt += "\n\n## Additional Review Criteria\n\n" + criteria
+	}
+	if policy != "" {
+		prompt += "\n\n## Output Contract\n\n"
 	} else {
 		prompt += " "
 	}

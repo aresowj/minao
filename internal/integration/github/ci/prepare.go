@@ -252,18 +252,15 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	if err != nil {
 		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
 	}
-	reg := cfg.Registry
 	explicitProvider := ""
 	if trigger.ExplicitProvider {
 		explicitProvider = trigger.Provider
 	}
-	selection, err := provider.ResolveProvider(ctx, reg, provider.ResolveInput{
-		ExplicitProvider: explicitProvider,
-		ExplicitModel:    trigger.ModelOverride,
-		RepoProvider:     cfg.Settings.Provider,
-		RepoModel:        cfg.Settings.Model,
-		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
-	}, r.discovery())
+	checkOpts := provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")}
+	selection, err := cfg.Resolve(ctx, provider.Settings{
+		Provider: explicitProvider,
+		Model:    trigger.ModelOverride,
+	}, r.discovery(), checkOpts)
 	if err != nil {
 		class := review.ClassInvalidRequest
 		var noUsable *provider.NoUsableProviderError
@@ -395,6 +392,17 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	state.Effort = effort
 	state.EffortOverride = effortOverride
 	state.AuthMode = authMode
+	var profile *provider.ResolvedProfile
+	if selectedName := strings.TrimSpace(cfg.Settings.Profile); selectedName != "" {
+		profile, err = cfg.ActiveProfile()
+		if err != nil {
+			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.profile", err)
+		}
+		state.Profile = selectedName
+	}
+	repoProvider, repoModel := cfg.RepoOverride()
+	state.ProfileRoute = profile != nil && repoProvider == "" && repoModel == "" &&
+		strings.TrimSpace(explicitProvider) == "" && strings.TrimSpace(trigger.ModelOverride) == ""
 	state.Request = review.ReviewRequest{
 		ID:           fmt.Sprintf("minao-pr-%d-%s", pr.Number, state.HeadSHA[:12]),
 		Repository:   repo,
@@ -425,7 +433,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		if r.opts.ActionPlanner == nil {
 			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.action", errors.New("Claude action planner is not configured"))
 		}
-		plan, planErr := r.opts.ActionPlanner(ActionPlanInput{
+		planInput := ActionPlanInput{
 			ProjectInstructions: cfg.ProjectInstructions,
 			PRNumber:            strconv.Itoa(pr.Number),
 			AutoFix:             state.AutoFix,
@@ -438,7 +446,12 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			GitHubRepository:    repo,
 			GitHubWorkspace:     workspaceDir,
 			Home:                r.opts.Home,
-		})
+		}
+		if profile != nil {
+			planInput.Focus = profile.Focus
+			planInput.Criteria = profile.Criteria
+		}
+		plan, planErr := r.opts.ActionPlanner(planInput)
 		if planErr != nil {
 			if restoreHooksOnError {
 				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)

@@ -412,3 +412,37 @@ func TestClaudeActionBridgePinsRemoteActionAndContract(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildClaudePromptIncludesProfileFocusAndCriteria(t *testing.T) {
+	got, err := BuildClaudePromptAndArgs(PrepareInput{
+		ProjectInstructions: "Follow the project rules.",
+		Focus:               "Prioritize security paths.",
+		Criteria:            "Report only regressions with exact locations.",
+		PRNumber:            "123",
+		GitHubRepository:    "owner/repo",
+		Model:               "opus",
+		Effort:              "high",
+		Home:                "/home/runner",
+		GitHubWorkspace:     "/home/runner/work/repo/repo",
+	})
+	if err != nil {
+		t.Fatalf("BuildClaudePromptAndArgs: %v", err)
+	}
+	ordered := []string{
+		"## Trusted Project Instructions", "Follow the project rules.",
+		"## Focus", "Prioritize security paths.",
+		"## Additional Review Criteria", "Report only regressions with exact locations.",
+		"## Output Contract",
+	}
+	last := -1
+	for _, marker := range ordered {
+		idx := strings.Index(got.ClaudePrompt, marker)
+		if idx < 0 {
+			t.Fatalf("prompt missing %q", marker)
+		}
+		if idx <= last {
+			t.Fatalf("prompt marker %q out of order", marker)
+		}
+		last = idx
+	}
+}

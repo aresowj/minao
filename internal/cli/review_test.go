@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -727,5 +728,65 @@ func TestReviewFixRejectsNonFixCapableExplicitBackendBeforeSetup(t *testing.T) {
 	defer mu.Unlock()
 	if requests != 0 {
 		t.Fatalf("unsupported --backend triggered %d GitHub requests", requests)
+	}
+}
+
+func TestReviewAppliesProfileFallbackLimitsAndPrompt(t *testing.T) {
+	configDir := filepath.Join(t.TempDir(), "config")
+	writeCLIFile(t, filepath.Join(configDir, "config.json"), `{
+	  "version": 2,
+	  "profile": "security",
+	  "profiles": {
+	    "security": {
+	      "provider": "openrouter",
+	      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+	      "effort": "high",
+	      "fallbackList": [
+	        { "provider": "deepseek", "model": "deepseek/deepseek-flash" }
+	      ],
+	      "focus": "profile security focus",
+	      "criteria": ["criterion alpha", "criterion beta"],
+	      "maxAttempts": 2,
+	      "attemptTimeoutSeconds": 30
+	    }
+	  }
+	}`)
+	opts := isolatedOptions(t, "MINAO_CONFIG_DIR="+configDir)
+	opts.Discovery = allAuthDiscovery(t)
+	commandcode := &testBackend{id: "opencode"}
+	openrouter := &testBackend{id: "opencode", execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+		return review.ExecutionResult{}, review.WrapError(review.ClassUnavailable, "test.quota", errors.New("provider quota exhausted"))
+	}}
+	deepseek := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{
+		"commandcode": commandcode,
+		"openrouter":  openrouter,
+		"deepseek":    deepseek,
+	}
+	inputPath := filepath.Join(opts.WorkDir, "sample.go")
+	writeCLIFile(t, inputPath, "package sample\n")
+
+	code, stdout, stderr := runCLIWithOptions(t, opts, "review", inputPath, "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("result = %+v", result)
+	}
+	if commandcode.callCount() != 0 || openrouter.callCount() != 1 || deepseek.callCount() != 1 {
+		t.Fatalf("profile route calls commandcode=%d openrouter=%d deepseek=%d",
+			commandcode.callCount(), openrouter.callCount(), deepseek.callCount())
+	}
+	req := deepseek.captured()[0]
+	if req.Model.Provider != "deepseek" || req.Model.Effort != "high" || req.TimeoutSeconds != 30 {
+		t.Fatalf("profile route request = %+v timeout=%d", req.Model, req.TimeoutSeconds)
+	}
+	for _, want := range []string{
+		"## Focus", "profile security focus",
+		"## Additional Review Criteria", "criterion alpha\ncriterion beta",
+	} {
+		if !strings.Contains(req.Instructions, want) {
+			t.Fatalf("profile instructions missing %q: %q", want, req.Instructions)
+		}
 	}
 }

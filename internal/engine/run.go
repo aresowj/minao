@@ -20,6 +20,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		ctx = context.Background()
 	}
 	opts = cloneRunOptions(opts)
+	opts = applyProfileRunLimits(opts)
 	if opts.MaxAttempts <= 0 {
 		opts.MaxAttempts = DefaultMaxAttempts
 	}
@@ -97,6 +98,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		ExplicitModel:       opts.ExplicitModel,
 		RepoProvider:        opts.RepoProvider,
 		RepoModel:           opts.RepoModel,
+		Profile:             opts.Profile,
 		Excludes:            append([]string(nil), opts.Excludes...),
 		Check:               opts.Check,
 		RequireAuth:         !opts.DryRun,

@@ -218,10 +218,13 @@ Remote endpoints must use HTTPS; plain HTTP is accepted only for `localhost`,
 
 ## Configuration files
 
-`internal/provider/assets/providers.json` and `config.json` documents are
-described by `schemas/config.schema.json`. Config version 1 keeps its original
-fields and semantics. Version 2 explicitly adds `profile` and `profiles`;
-profile fields in a version 1 (or unversioned) document are rejected.
+`config.json` documents (and the `providers`/`aliases` overlay shape accepted
+by personal `providers.json`) are described by `schemas/config.schema.json`.
+The embedded `internal/provider/assets/providers.json` file is a full registry
+document described in the Registry schema section above; it is not validated
+by the config schema. Config version 1 keeps its original fields and semantics.
+Version 2 explicitly adds `profile` and `profiles`; any `profile` or `profiles`
+field in a version 1 (or unversioned) document is rejected, even when empty.
 
 `config.json` version 1 (personal or trusted project `.minao/config.json`):
 
@@ -280,9 +283,10 @@ Profile fields:
   automatic fallback. Explicit profile entries may name an already configured
   opt-in `http` or `codex` provider; `manualOnly` providers are never allowed.
   The embedded `Registry.FallbackList` is never mutated.
-- `focus`, `criteria`: inline trusted operator text (bounded to 8 KiB and
-  16 KiB). `criteria` may be a string or an array of strings joined by
-  newlines. Never source either from untrusted review material.
+- `focus`, `criteria`: inline trusted operator text (bounded to 8192 and 16384
+  characters). `criteria` may be a string or an array of up to 16 strings
+  (each up to 1023 characters) joined by newlines. Never source either from
+  untrusted review material.
 - `maxAttempts`: bounded 1–10; `0` or omitted means the legacy default 4.
 - `attemptTimeoutSeconds`: bounded 0–86400; `0` or omitted means the legacy
   harness/provider timeout. `totalBudgetSeconds`: bounded 0–86400; `0` or
@@ -295,6 +299,10 @@ returns a defensive `ResolvedProfile`; `ResolveRouting(registry, profile)`
 returns a defensive `RoutingPolicy` (`fallbackList`, limits) that engine
 callers can supply to `ResolveProviderWithRouting` / `NextProviderWithRouting`.
 Legacy `ResolveProvider` and `NextProvider` keep the embedded fallback list.
+The CLI, CI review phases, `Config.Resolve`, and the engine apply the selected
+profile's primary candidate, fallback list, focus, criteria, and limits.
+Explicit CLI or repository provider/model overrides take precedence over the
+profile and keep the legacy no-fallback behavior.
 The same precedence and trust rules apply to profiles: an untrusted project
 config (including profiles) is ignored entirely, and CI reads profiles only
 from the separate policy root.

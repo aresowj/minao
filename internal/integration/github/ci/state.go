@@ -126,6 +126,8 @@ type PhaseState struct {
 	Effort         string `json:"effort,omitempty"`
 	EffortOverride string `json:"effort_override,omitempty"`
 	AuthMode       string `json:"auth_mode,omitempty"`
+	Profile        string `json:"profile,omitempty"`
+	ProfileRoute   bool   `json:"profile_route,omitempty"`
 
 	AutoFix             bool            `json:"auto_fix,omitempty"`
 	AutoFixRequested    bool            `json:"auto_fix_requested,omitempty"`

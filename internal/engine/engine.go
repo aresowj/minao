@@ -57,6 +57,7 @@ type PromptComposer func(input prompt.Input) (prompt.Composition, error)
 type PromptOptions struct {
 	ProjectInstructions string
 	Focus               string
+	Criteria            string
 	InstructionsFile    *prompt.InstructionsFile
 	BackendGuidance     string
 }
@@ -88,6 +89,10 @@ type RunOptions struct {
 	ExplicitModel    string
 	RepoProvider     string
 	RepoModel        string
+	// Profile is the validated selected review profile, when configured. Its
+	// primary candidate and fallback list are used only when no explicit or
+	// repository override is set.
+	Profile          *provider.ResolvedProfile
 	Excludes         []string
 	Check            provider.CheckOptions
 	MaxAttempts      int
@@ -234,11 +239,31 @@ type RunOutcome struct {
 
 func cloneRunOptions(opts RunOptions) RunOptions {
 	opts.Excludes = append([]string(nil), opts.Excludes...)
+	if opts.Profile != nil {
+		profile := opts.Profile.Clone()
+		opts.Profile = &profile
+	}
 	if opts.ActionCompletion != nil {
 		completion := *opts.ActionCompletion
 		completion.Stdout = append([]byte(nil), opts.ActionCompletion.Stdout...)
 		completion.Stderr = append([]byte(nil), opts.ActionCompletion.Stderr...)
 		opts.ActionCompletion = &completion
+	}
+	return opts
+}
+
+func applyProfileRunLimits(opts RunOptions) RunOptions {
+	if opts.Profile == nil {
+		return opts
+	}
+	if opts.MaxAttempts == 0 && opts.Profile.MaxAttempts > 0 {
+		opts.MaxAttempts = opts.Profile.MaxAttempts
+	}
+	if opts.Profile.TotalBudgetSeconds > 0 {
+		budget := time.Duration(opts.Profile.TotalBudgetSeconds) * time.Second
+		if opts.StepBudget <= 0 || budget < opts.StepBudget {
+			opts.StepBudget = budget
+		}
 	}
 	return opts
 }

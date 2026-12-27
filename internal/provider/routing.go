@@ -120,12 +120,60 @@ func ResolveProviderWithRouting(ctx context.Context, r *Registry, input ResolveI
 		strings.TrimSpace(input.RepoProvider) != "" || strings.TrimSpace(input.RepoModel) != "" {
 		return ResolveProvider(ctx, r, input, discovery)
 	}
+	if strings.TrimSpace(input.ProfileProvider) != "" || strings.TrimSpace(input.ProfileModel) != "" {
+		return resolveProfilePrimary(ctx, r, input.ProfileProvider, input.ProfileModel, normalized.FallbackList, input.Check, discovery)
+	}
 	return resolveFallbackEntries(ctx, r, normalized.FallbackList, input.Check, discovery)
 }
 
 // ResolveProviderWithPolicy is an alias for ResolveProviderWithRouting.
 func ResolveProviderWithPolicy(ctx context.Context, r *Registry, input ResolveInput, discovery Discovery, policy RoutingPolicy) (Selection, error) {
 	return ResolveProviderWithRouting(ctx, r, input, discovery, policy)
+}
+
+func resolveProfilePrimary(ctx context.Context, r *Registry, providerName, model string, fallback []FallbackEntry, opts CheckOptions, discovery Discovery) (Selection, error) {
+	attempts := make([]CandidateAttempt, 0, len(fallback)+1)
+	primary := validateAndCheckCandidate(ctx, r, providerName, model, discovery, opts)
+	attempts = append(attempts, primary)
+	if primary.OK {
+		rp, err := r.ValidateProvider(primary.Provider)
+		if err != nil {
+			return Selection{}, err
+		}
+		return Selection{
+			Provider:     rp.Name,
+			Harness:      rp.HarnessName,
+			Model:        primary.Model,
+			Effort:       effectiveEffort(rp.Provider),
+			Source:       "profile",
+			FallbackUsed: false,
+			Attempts:     attempts,
+		}, nil
+	}
+	for _, entry := range fallback {
+		if err := ctx.Err(); err != nil {
+			return Selection{}, err
+		}
+		attempt := validateAndCheckCandidate(ctx, r, entry.Provider, entry.Model, discovery, opts)
+		attempts = append(attempts, attempt)
+		if !attempt.OK {
+			continue
+		}
+		rp, err := r.ValidateProvider(attempt.Provider)
+		if err != nil {
+			return Selection{}, err
+		}
+		return Selection{
+			Provider:     rp.Name,
+			Harness:      rp.HarnessName,
+			Model:        attempt.Model,
+			Effort:       effectiveEffort(rp.Provider),
+			Source:       "fallback",
+			FallbackUsed: true,
+			Attempts:     attempts,
+		}, nil
+	}
+	return Selection{}, &NoUsableProviderError{Attempts: attempts}
 }
 
 func resolveFallbackEntries(ctx context.Context, r *Registry, entries []FallbackEntry, opts CheckOptions, discovery Discovery) (Selection, error) {
