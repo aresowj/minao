@@ -110,6 +110,17 @@ func openRepo(ctx context.Context, dir string) (*gitRepo, error) {
 	return r, nil
 }
 
+// RepositoryRoot resolves dir to the top-level directory of its Git working
+// tree. It is useful for consumers such as workspace snapshots that require
+// the repository root rather than a working-tree subdirectory.
+func RepositoryRoot(ctx context.Context, repoDir string) (string, error) {
+	r, err := openRepo(ctx, repoDir)
+	if err != nil {
+		return "", err
+	}
+	return r.dir, nil
+}
+
 // ResolveCommit resolves a revision to a full commit object ID. Revision text
 // is validated as data and never interpolated into a shell.
 func ResolveCommit(ctx context.Context, repoDir, revision string) (string, error) {
