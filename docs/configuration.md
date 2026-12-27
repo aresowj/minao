@@ -363,13 +363,16 @@ review agents. The default is strictly read-only:
   (`*`, `**`, `* *`, or whitespace plus `*`; use `"shell": "full"` instead).
 - `shell: "allowlist"` keeps the read-only shell deny and adds one allow rule
   per entry plus the bounded git read rules and dangerous git flag denies.
-  For OpenCode, `shell: "full"` allows shell broadly while keeping `.env` read
-  denies, external-directory denial, and question/subagent denies; because
-  unrestricted shell can still read files such as `.env`, those tool-level
-  denies are defense in depth, not a sandbox boundary. For Claude native review
-  and the Claude action path, `full` adds `Bash`, lifts the git read denies,
-  and keeps `ScheduleWakeup`, `WebFetch`, and `WebSearch` denied. Standalone
-  Claude material review stays locked down without shell/file tools.
+  Claude allowlist mode keeps bounded git read commands (`git status`,
+  `git ls-files`, `git diff`, `git log`, `git show`) and `gh pr` inspection
+  allowed so incremental action reviews remain usable. For OpenCode,
+  `shell: "full"` allows shell broadly while keeping `.env` read denies,
+  external-directory denial, and question/subagent denies; because unrestricted
+  shell can still read files such as `.env`, those tool-level denies are
+  defense in depth, not a sandbox boundary. For Claude native review and the
+  Claude action path, `full` adds `Bash`, lifts the git read denies, and keeps
+  `ScheduleWakeup`, `WebFetch`, and `WebSearch` denied. Standalone Claude
+  material review stays locked down without shell/file tools.
 
 Permissions merge with normal trusted-configuration precedence (explicit CLI
 flags, trusted project `.minao/config.json`, personal `config.json`, then the

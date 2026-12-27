@@ -23,7 +23,7 @@ func TestCIActionPrepareThreadsTrustedShellPermissionsLocal(t *testing.T) {
 			wantMode: "allowlist",
 			wantCmd:  []string{"go test *"},
 			wantArg:  "'Bash(go test:*)'",
-			denyArg:  "'Bash(git diff:*)'",
+			denyArg:  "'ScheduleWakeup'",
 		},
 		{
 			name:     "full",

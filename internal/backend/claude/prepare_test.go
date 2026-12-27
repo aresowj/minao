@@ -471,7 +471,9 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 		}
 		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
 		for _, want := range []string{
-			"Read", "Grep", "Glob", "Bash(git blame:*)", "Bash(git status:*)",
+			"Read", "Grep", "Glob", "Bash(git status:*)",
+			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+			"Bash(gh pr view:*)", "Bash(gh pr diff:*)",
 			"Bash(go test:*)", "Bash(npm run lint)",
 		} {
 			if !containsToken(allowed, want) {
@@ -479,16 +481,56 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 			}
 		}
 		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
-		for _, want := range []string{
-			"ScheduleWakeup", "WebFetch", "WebSearch",
-			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
-		} {
+		for _, want := range []string{"ScheduleWakeup", "WebFetch", "WebSearch"} {
 			if !containsToken(denied, want) {
 				t.Errorf("allowlist denied missing %q: %v", want, denied)
 			}
 		}
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if containsToken(denied, forbidden) {
+				t.Errorf("action allowlist must not deny %q: %v", forbidden, denied)
+			}
+		}
 		if !strings.HasSuffix(got.ClaudeArgs, "--permission-mode dontAsk") {
 			t.Fatalf("allowlist args missing dontAsk: %q", got.ClaudeArgs)
+		}
+	})
+
+	t.Run("incremental allowlist keeps prompted git and gh commands", func(t *testing.T) {
+		in := base
+		in.ReviewMode = "incremental"
+		in.LastReviewedSHA = "aaaa"
+		in.ReviewHead = "bbbb"
+		in.ReviewBase = "cccc"
+		in.ShellMode = "allowlist"
+		in.AllowedShellCommands = []string{"go test *"}
+		got, err := BuildClaudePromptAndArgs(in)
+		if err != nil {
+			t.Fatalf("BuildClaudePromptAndArgs: %v", err)
+		}
+		for _, want := range []string{"git diff cccc..bbbb", "git log aaaa..bbbb", "gh pr view 123 --json reviews"} {
+			if !strings.Contains(got.ClaudePrompt, want) {
+				t.Fatalf("incremental prompt missing %q: %q", want, got.ClaudePrompt)
+			}
+		}
+		tokens, err := SplitShellWords(got.ClaudeArgs)
+		if err != nil {
+			t.Fatalf("SplitShellWords: %v", err)
+		}
+		allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
+		for _, want := range []string{
+			"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+			"Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(go test:*)",
+		} {
+			if !containsToken(allowed, want) {
+				t.Errorf("incremental allowlist allowed missing %q: %v", want, allowed)
+			}
+		}
+		denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
+		for _, forbidden := range []string{"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)"} {
+			if containsToken(denied, forbidden) {
+				t.Errorf("incremental allowlist must not deny %q: %v", forbidden, denied)
+			}
 		}
 	})
 

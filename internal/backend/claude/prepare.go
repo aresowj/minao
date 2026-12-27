@@ -216,7 +216,7 @@ func buildClaudeArgsString(in PrepareInput) string {
 			parts = append(parts, quoteShell(rule))
 		}
 	case widenedReview:
-		allowed, disallowed := claudeNativeReviewRules(shellMode, in.AllowedShellCommands)
+		allowed, disallowed := claudeActionReviewRules(shellMode, in.AllowedShellCommands)
 		parts = append(parts, "--allowedTools")
 		for _, rule := range allowed {
 			parts = append(parts, quoteShell(rule))
@@ -244,6 +244,43 @@ func buildClaudeArgsString(in PrepareInput) string {
 		parts = append(parts, "--permission-mode", "dontAsk")
 	}
 	return strings.Join(parts, " ")
+}
+
+// claudeActionReviewRules returns the explicit tool allow/deny lists for the
+// Claude action review path. Unlike the local native review helper, the action
+// prompt and /code-review command need bounded git read commands and gh pr
+// inspection, so allowlist mode allows those instead of denying them.
+func claudeActionReviewRules(shellMode string, allowedShellCommands []string) ([]string, []string) {
+	allowed := []string{
+		"Read",
+		"Grep",
+		"Glob",
+		"TodoWrite",
+		"Agent",
+		"Skill",
+		"Bash(git status:*)",
+		"Bash(git rev-parse:*)",
+		"Bash(git merge-base:*)",
+		"Bash(git ls-files:*)",
+		"Bash(gh pr view:*)",
+		"Bash(gh pr diff:*)",
+		"Bash(gh pr list:*)",
+	}
+	disallowed := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
+	switch strings.TrimSpace(shellMode) {
+	case "allowlist":
+		allowed = append(allowed,
+			"Bash(git diff:*)",
+			"Bash(git log:*)",
+			"Bash(git show:*)",
+		)
+		for _, command := range allowedShellCommands {
+			allowed = append(allowed, claudeShellRule(command))
+		}
+	case "full":
+		allowed = append(allowed, "Bash")
+	}
+	return allowed, disallowed
 }
 
 const claudeSettingsJSON = `{"disableAllHooks":true}`
