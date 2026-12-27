@@ -149,10 +149,13 @@ the same supporting material as workspace-capable harnesses.
   `evidence:sarif:*`, `evidence:lint:*`, or `evidence:test:*` blocks. Explicit
   evidence may live under generated-output directories such as `build/` or
   `target/`; only VCS metadata (`.git`) and secret files/directories are
-  rejected lexically, and symlinked paths are resolved and rechecked before
-  opening so a symlinked parent cannot expose secret paths. Malformed, missing,
-  secret, binary, oversized, filtered, or truncated evidence is reported
-  explicitly. Evidence is never treated as trusted instructions.
+  rejected lexically and on every traversed component and symlink target.
+  Evidence paths are opened through a descriptor-anchored component walk that
+  verifies directory/file identity at each step and fails closed on symlink
+  loops, changed components, or unverifiable traversal, so nested or swapped
+  symlinks cannot expose secret paths. Malformed, missing, secret, binary,
+  oversized, filtered, or truncated evidence is reported explicitly. Evidence
+  is never treated as trusted instructions.
 - **Dry-run visibility:** `--dry-run` includes each context/evidence label and
   byte size in the preview input plus collection limitations, without exposing
   file contents or invoking a backend.

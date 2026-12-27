@@ -411,6 +411,70 @@ func TestCollectEvidenceAllowsOutputDirectoriesAndSafeSymlinks(t *testing.T) {
 	}
 }
 
+func TestCollectEvidenceRejectsNestedSensitiveSymlinkComponents(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	dotfilesSSH := filepath.Join(root, "dotfiles", "ssh")
+	writeEvidenceFile(t, dotfilesSSH, "config", "NESTED_SYMLINK_SECRET_CANARY\n")
+	sshLink := filepath.Join(root, ".ssh")
+	if err := os.Symlink(filepath.Join("dotfiles", "ssh"), sshLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	reportsLink := filepath.Join(root, "reports")
+	if err := os.Symlink(".ssh", reportsLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	result, err := Collect(context.Background(), Options{
+		Paths:        []string{"reports/config", filepath.Join(root, "reports", "config")},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect nested symlinked secret: %v", err)
+	}
+	if len(result.Blocks) != 0 || len(result.Limitations) == 0 {
+		t.Fatalf("nested sensitive symlink not blocked: blocks=%+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	joined := strings.Join(result.Limitations, "\n")
+	if strings.Contains(joined, "NESTED_SYMLINK_SECRET_CANARY") {
+		t.Fatalf("nested sensitive symlink canary leaked: %s", joined)
+	}
+}
+
+func TestReadEvidenceFileDescriptorAnchoringSurvivesDirectorySubstitution(t *testing.T) {
+	root := t.TempDir()
+	reportsDir := filepath.Join(root, "reports")
+	writeEvidenceFile(t, reportsDir, "safe.txt", "src/app.go: ERROR anchored safe report\n")
+	secretDir := filepath.Join(root, ".ssh")
+	writeEvidenceFile(t, secretDir, "safe.txt", "DIRECTORY_SUBSTITUTION_SECRET_CANARY\n")
+
+	hook := func(dirAbs string) error {
+		if filepath.Base(filepath.Clean(dirAbs)) != "reports" {
+			return nil
+		}
+		backup := filepath.Join(root, "reports-original")
+		if err := os.Rename(reportsDir, backup); err != nil {
+			return err
+		}
+		if err := os.Symlink(secretDir, reportsDir); err != nil {
+			return err
+		}
+		return nil
+	}
+	data, tooLarge, sensitiveReason, err := readEvidenceFileWithHook(context.Background(), filepath.Join(reportsDir, "safe.txt"), 1024, hook)
+	if err != nil {
+		t.Skipf("directory substitution unsupported on this platform/environment: %v", err)
+	}
+	if tooLarge || sensitiveReason != "" {
+		t.Fatalf("unexpected result tooLarge=%v reason=%q", tooLarge, sensitiveReason)
+	}
+	if string(data) != "src/app.go: ERROR anchored safe report\n" {
+		t.Fatalf("descriptor read was redirected: %q", data)
+	}
+	if strings.Contains(string(data), "DIRECTORY_SUBSTITUTION_SECRET_CANARY") {
+		t.Fatalf("descriptor read followed substituted directory: %q", data)
+	}
+}
+
 func TestCollectInvalidEvidencePath(t *testing.T) {
 	if _, err := Collect(context.Background(), Options{Paths: []string{"\x00bad"}}); err == nil {
 		t.Fatal("expected invalid request error")

@@ -187,34 +187,16 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 			addLimitation("evidence %q was skipped because it is a %s", base, sensitiveReason)
 			continue
 		}
-		resolved, err := filepath.EvalSymlinks(rawPath)
-		if err != nil {
-			addLimitation("evidence %q could not be inspected: %v", base, err)
+		data, tooLarge, walkSensitiveReason, err := readEvidenceFile(ctx, rawPath, limits.MaxFileBytes)
+		if walkSensitiveReason != "" {
+			addLimitation("evidence %q was skipped because its path contains a %s", base, walkSensitiveReason)
 			continue
 		}
-		if _, resolvedReason := evidencePathSensitiveReason(resolved); resolvedReason != "" {
-			addLimitation("evidence %q was skipped because its resolved path is a %s", base, resolvedReason)
-			continue
-		}
-		info, err := os.Lstat(resolved)
-		if err != nil {
-			addLimitation("evidence %q could not be inspected: %v", base, err)
-			continue
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			addLimitation("evidence %q was skipped because it is not a regular file", base)
-			continue
-		}
-		if info.Size() > limits.MaxFileBytes {
-			addLimitation("evidence %q was skipped because it exceeds the %d-byte limit", base, limits.MaxFileBytes)
-			continue
-		}
-		data, tooLarge, err := readResolvedEvidenceFile(ctx, resolved, info, limits.MaxFileBytes)
 		if err != nil {
 			if ctx.Err() != nil {
 				return Result{}, review.WrapError(review.ErrorClassOf(ctx.Err()), op, ctx.Err())
 			}
-			addLimitation("evidence %q could not be read: %v", base, err)
+			addLimitation("evidence %q could not be inspected: %v", base, err)
 			continue
 		}
 		if tooLarge {
@@ -304,57 +286,221 @@ func evidencePathSensitiveReason(rawPath string) (string, string) {
 	return base, repoctx.SecretPathReason(relative)
 }
 
-func readResolvedEvidenceFile(ctx context.Context, resolved string, expected os.FileInfo, maxBytes int64) ([]byte, bool, error) {
+func splitPathComponents(value string) []string {
+	var parts []string
+	start := 0
+	for i := 0; i < len(value); i++ {
+		if os.IsPathSeparator(value[i]) {
+			if i > start {
+				parts = append(parts, value[start:i])
+			}
+			start = i + 1
+		}
+	}
+	if start < len(value) {
+		parts = append(parts, value[start:])
+	}
+	return parts
+}
+
+func splitEvidenceAbsolutePath(abs string) (string, []string, bool) {
+	cleaned := filepath.Clean(abs)
+	if !filepath.IsAbs(cleaned) {
+		return "", nil, false
+	}
+	volume := filepath.VolumeName(cleaned)
+	rest := strings.TrimPrefix(cleaned, volume)
+	if rest == "" || !os.IsPathSeparator(rest[0]) {
+		return "", nil, false
+	}
+	anchor := volume + string(filepath.Separator)
+	parts := splitPathComponents(rest)
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", nil, false
+		}
+	}
+	return anchor, parts, true
+}
+
+func checkPathComponentPolicy(part string) string {
+	if part == "" || part == "." || part == ".." {
+		return ""
+	}
+	return repoctx.SecretPathReason(part)
+}
+
+func checkSymlinkTargetPolicy(target string) string {
+	if strings.ContainsAny(target, "\x00\r\n") {
+		return "invalid path"
+	}
+	rest := target
+	if volume := filepath.VolumeName(rest); volume != "" {
+		rest = strings.TrimPrefix(rest, volume)
+	}
+	for _, part := range splitPathComponents(rest) {
+		if reason := checkPathComponentPolicy(part); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+// evidenceWalkHook is a nil-by-default test seam invoked after a directory
+// descriptor is opened and bound to its validated Lstat identity. Production
+// callers always pass nil.
+type evidenceWalkHook func(dirAbs string) error
+
+func readEvidenceFile(ctx context.Context, rawPath string, maxBytes int64) ([]byte, bool, string, error) {
+	return readEvidenceFileWithHook(ctx, rawPath, maxBytes, nil)
+}
+
+// readEvidenceFileWithHook walks an explicit evidence path from an anchored
+// root descriptor, checking every lexical component and every symlink target
+// against the secret/VCS policy before following it. Directory and file
+// descriptors are bound to their validated Lstat identity so a path swapped
+// after validation fails closed rather than redirecting the read.
+func readEvidenceFileWithHook(ctx context.Context, rawPath string, maxBytes int64, afterDirectoryValidated evidenceWalkHook) ([]byte, bool, string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
-	parent := filepath.Dir(resolved)
-	base := filepath.Base(resolved)
-	root, err := os.OpenRoot(parent)
+	abs, err := filepath.Abs(rawPath)
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
-	defer root.Close()
-	info, err := root.Lstat(base)
+	anchor, components, ok := splitEvidenceAbsolutePath(abs)
+	if !ok {
+		return nil, false, "invalid path", nil
+	}
+	root, err := os.OpenRoot(anchor)
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("resolved path is not a regular file")
+	dirAbs := anchor
+	links := 0
+	const maxSymlinks = 40
+	for i := 0; i < len(components); {
+		if err := ctx.Err(); err != nil {
+			_ = root.Close()
+			return nil, false, "", err
+		}
+		comp := components[i]
+		if reason := checkPathComponentPolicy(comp); reason != "" {
+			_ = root.Close()
+			return nil, false, reason, nil
+		}
+		info, lstatErr := root.Lstat(comp)
+		if lstatErr != nil {
+			_ = root.Close()
+			return nil, false, "", lstatErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			links++
+			if links > maxSymlinks {
+				_ = root.Close()
+				return nil, false, "", fmt.Errorf("too many symlinks while resolving evidence path")
+			}
+			target, readErr := root.Readlink(comp)
+			if readErr != nil {
+				_ = root.Close()
+				return nil, false, "", readErr
+			}
+			if reason := checkSymlinkTargetPolicy(target); reason != "" {
+				_ = root.Close()
+				return nil, false, reason, nil
+			}
+			next := target
+			if !filepath.IsAbs(next) {
+				next = filepath.Join(dirAbs, next)
+			}
+			if i+1 < len(components) {
+				next = filepath.Join(append([]string{next}, components[i+1:]...)...)
+			}
+			next = filepath.Clean(next)
+			nextAnchor, nextComponents, splitOK := splitEvidenceAbsolutePath(next)
+			if !splitOK {
+				_ = root.Close()
+				return nil, false, "", fmt.Errorf("symlink target is not an absolute or resolvable path")
+			}
+			nextRoot, openErr := os.OpenRoot(nextAnchor)
+			if openErr != nil {
+				_ = root.Close()
+				return nil, false, "", openErr
+			}
+			_ = root.Close()
+			root = nextRoot
+			anchor = nextAnchor
+			dirAbs = anchor
+			components = nextComponents
+			i = 0
+			continue
+		}
+		if i == len(components)-1 {
+			if !info.Mode().IsRegular() {
+				_ = root.Close()
+				return nil, false, "", fmt.Errorf("evidence path is not a regular file")
+			}
+			if maxBytes > 0 && info.Size() > maxBytes {
+				_ = root.Close()
+				return nil, true, "", nil
+			}
+			f, openErr := root.Open(comp)
+			if openErr != nil {
+				_ = root.Close()
+				return nil, false, "", openErr
+			}
+			openedInfo, statErr := f.Stat()
+			if statErr != nil || !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
+				_ = f.Close()
+				_ = root.Close()
+				return nil, false, "", fmt.Errorf("evidence path changed while reading")
+			}
+			var reader io.Reader = f
+			if maxBytes > 0 {
+				reader = io.LimitReader(f, maxBytes+1)
+			}
+			data, readErr := io.ReadAll(reader)
+			closeErr := f.Close()
+			_ = root.Close()
+			if readErr != nil {
+				return nil, false, "", readErr
+			}
+			if closeErr != nil {
+				return nil, false, "", closeErr
+			}
+			if maxBytes > 0 && int64(len(data)) > maxBytes {
+				return nil, true, "", nil
+			}
+			return data, false, "", nil
+		}
+		if !info.IsDir() {
+			_ = root.Close()
+			return nil, false, "", fmt.Errorf("evidence path component is not a directory")
+		}
+		childRoot, openErr := root.OpenRoot(comp)
+		if openErr != nil {
+			_ = root.Close()
+			return nil, false, "", openErr
+		}
+		childInfo, statErr := childRoot.Stat(".")
+		if statErr != nil || !childInfo.IsDir() || !os.SameFile(info, childInfo) {
+			_ = childRoot.Close()
+			_ = root.Close()
+			return nil, false, "", fmt.Errorf("evidence directory changed while validating")
+		}
+		_ = root.Close()
+		root = childRoot
+		dirAbs = filepath.Join(dirAbs, comp)
+		if afterDirectoryValidated != nil {
+			if hookErr := afterDirectoryValidated(dirAbs); hookErr != nil {
+				_ = root.Close()
+				return nil, false, "", hookErr
+			}
+		}
+		i++
 	}
-	if expected != nil && !os.SameFile(expected, info) {
-		return nil, false, fmt.Errorf("resolved path changed while reading")
-	}
-	if maxBytes > 0 && info.Size() > maxBytes {
-		return nil, true, nil
-	}
-	f, err := root.Open(base)
-	if err != nil {
-		return nil, false, err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return nil, false, err
-	}
-	if !opened.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("resolved path is not a regular file")
-	}
-	if !os.SameFile(info, opened) {
-		return nil, false, fmt.Errorf("resolved path changed while reading")
-	}
-	var reader io.Reader = f
-	if maxBytes > 0 {
-		reader = io.LimitReader(f, maxBytes+1)
-	}
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, false, err
-	}
-	if maxBytes > 0 && int64(len(data)) > maxBytes {
-		return nil, true, nil
-	}
-	return data, false, nil
+	_ = root.Close()
+	return nil, false, "", fmt.Errorf("evidence path does not name a file")
 }
 
 func isSarifPath(base string) bool {
