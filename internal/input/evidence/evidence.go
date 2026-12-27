@@ -270,20 +270,31 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 }
 
 func evidencePathSensitiveReason(rawPath string) (string, string) {
-	cleaned := filepath.Clean(rawPath)
-	base := filepath.Base(cleaned)
-	relative := cleaned
-	if volume := filepath.VolumeName(relative); volume != "" {
-		relative = strings.TrimPrefix(relative, volume)
+	base := filepath.Base(filepath.Clean(rawPath))
+	rest := rawPath
+	if volume := filepath.VolumeName(rest); volume != "" {
+		rest = strings.TrimPrefix(rest, volume)
 	}
-	relative = strings.TrimLeft(relative, `/\`)
-	relative = filepath.ToSlash(relative)
-	if relative == "" {
+	parts := splitPathComponents(rest)
+	if len(parts) == 0 {
 		return base, "invalid path"
 	}
 	// Explicit evidence may live in build-output directories such as build/
-	// or target/, so only VCS metadata and secret paths are rejected.
-	return base, repoctx.SecretPathReason(relative)
+	// or target/, so only VCS metadata and secret paths are rejected. Check
+	// raw components before any path cleaning so traversal components and
+	// sensitive names are never silently collapsed or rewritten.
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			return base, "unsafe traversal component '..'"
+		}
+		if reason := checkPathComponentPolicy(part); reason != "" {
+			return base, reason
+		}
+	}
+	return base, ""
 }
 
 func splitPathComponents(value string) []string {
@@ -339,6 +350,12 @@ func checkSymlinkTargetPolicy(target string) string {
 		rest = strings.TrimPrefix(rest, volume)
 	}
 	for _, part := range splitPathComponents(rest) {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			return "unsafe traversal component '..'"
+		}
 		if reason := checkPathComponentPolicy(part); reason != "" {
 			return reason
 		}

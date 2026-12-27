@@ -76,12 +76,12 @@ func SensitivePath(raw string) string {
 	if reason := SecretPathReason(cleaned); reason != "" {
 		return reason
 	}
-	if excludedBaseNames[path.Base(cleaned)] {
+	if excludedBaseNames[strings.ToLower(path.Base(cleaned))] {
 		return "excluded generated file"
 	}
 	parts := strings.Split(cleaned, "/")
 	for i, part := range parts {
-		if excludedDirectoryNames[part] && i < len(parts)-1 {
+		if excludedDirectoryNames[strings.ToLower(part)] && i < len(parts)-1 {
 			return "excluded directory"
 		}
 	}
@@ -103,10 +103,11 @@ func SecretPathReason(raw string) string {
 		if part == "" || part == "." || part == ".." {
 			return "invalid path"
 		}
-		if part == ".git" {
+		lower := strings.ToLower(part)
+		if lower == ".git" {
 			return "Git metadata"
 		}
-		if sensitiveDirectoryNames[part] || (i < len(parts)-1 && isSensitiveFileName(part)) {
+		if sensitiveDirectoryNames[lower] || (i < len(parts)-1 && isSensitiveFileName(part)) {
 			return "secret directory"
 		}
 		if i == len(parts)-1 && isSensitiveFileName(part) {

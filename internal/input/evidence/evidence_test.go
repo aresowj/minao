@@ -440,6 +440,93 @@ func TestCollectEvidenceRejectsNestedSensitiveSymlinkComponents(t *testing.T) {
 	}
 }
 
+func TestCollectEvidenceRejectsCaseInsensitiveSensitiveComponents(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	sep := string(filepath.Separator)
+	sshRel := strings.Join([]string{".SSH", "config"}, sep)
+	gitRel := strings.Join([]string{".Git", "config"}, sep)
+	writeEvidenceFile(t, dir, sshRel, "CASE_INSENSITIVE_SSH_CANARY\n")
+	writeEvidenceFile(t, dir, gitRel, "CASE_INSENSITIVE_GIT_CANARY\n")
+	sshAbs := dir + sep + sshRel
+	gitAbs := dir + sep + gitRel
+	result, err := Collect(context.Background(), Options{
+		Paths:        []string{sshRel, gitRel, sshAbs, gitAbs},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect case-insensitive secret paths: %v", err)
+	}
+	if len(result.Blocks) != 0 || len(result.Limitations) < 2 {
+		t.Fatalf("case-insensitive sensitive paths not blocked: blocks=%+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	joined := strings.Join(result.Limitations, "\n")
+	if strings.Contains(joined, "CASE_INSENSITIVE_SSH_CANARY") || strings.Contains(joined, "CASE_INSENSITIVE_GIT_CANARY") {
+		t.Fatalf("case-insensitive sensitive content leaked: %s", joined)
+	}
+}
+
+func TestCollectEvidenceRejectsRawTraversalAndSymlinkTargetTraversal(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	sep := string(filepath.Separator)
+	actualSubdir := root + sep + strings.Join([]string{"actual", "subdir"}, sep)
+	writeEvidenceFile(t, actualSubdir, "placeholder.txt", "placeholder\n")
+	actualSummary := root + sep + strings.Join([]string{"actual", "summary.txt"}, sep)
+	if err := os.WriteFile(actualSummary, []byte("SYMLINK_TRAVERSAL_CANARY\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The old cleaning behavior would read this wrong file for reports/../summary.txt.
+	if err := os.WriteFile(root+sep+"summary.txt", []byte("WRONG_COLLAPSED_TARGET_CANARY\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reportsLink := root + sep + "reports"
+	if err := os.Symlink(strings.Join([]string{"actual", "subdir"}, sep), reportsLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	rawRel := strings.Join([]string{"reports", "..", "summary.txt"}, sep)
+	rawAbs := root + sep + rawRel
+	result, err := Collect(context.Background(), Options{
+		Paths:        []string{rawRel, rawAbs},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect raw traversal: %v", err)
+	}
+	if len(result.Blocks) != 0 || len(result.Limitations) == 0 {
+		t.Fatalf("raw traversal not rejected: blocks=%+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "traversal") {
+		t.Fatalf("raw traversal limitation missing: %s", joined)
+	}
+	if strings.Contains(joined, "WRONG_COLLAPSED_TARGET_CANARY") || strings.Contains(joined, "SYMLINK_TRAVERSAL_CANARY") {
+		t.Fatalf("traversal canary leaked: %s", joined)
+	}
+
+	// A symlink target containing .. is rejected before it can be cleaned or
+	// followed, for relative and absolute link paths.
+	traversalTarget := strings.Join([]string{"actual", "subdir", "..", "summary.txt"}, sep)
+	traversalLink := root + sep + "travlink"
+	if err := os.Symlink(traversalTarget, traversalLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	result, err = Collect(context.Background(), Options{
+		Paths:        []string{"travlink", traversalLink},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect symlink target traversal: %v", err)
+	}
+	if len(result.Blocks) != 0 || len(result.Limitations) == 0 {
+		t.Fatalf("symlink target traversal not rejected: blocks=%+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	joined = strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "traversal") || strings.Contains(joined, "SYMLINK_TRAVERSAL_CANARY") {
+		t.Fatalf("symlink target traversal result = %s", joined)
+	}
+}
+
 func TestReadEvidenceFileDescriptorAnchoringSurvivesDirectorySubstitution(t *testing.T) {
 	root := t.TempDir()
 	reportsDir := filepath.Join(root, "reports")
@@ -447,22 +534,33 @@ func TestReadEvidenceFileDescriptorAnchoringSurvivesDirectorySubstitution(t *tes
 	secretDir := filepath.Join(root, ".ssh")
 	writeEvidenceFile(t, secretDir, "safe.txt", "DIRECTORY_SUBSTITUTION_SECRET_CANARY\n")
 
+	var setupErr error
+	hookRan := false
 	hook := func(dirAbs string) error {
 		if filepath.Base(filepath.Clean(dirAbs)) != "reports" {
 			return nil
 		}
+		hookRan = true
 		backup := filepath.Join(root, "reports-original")
 		if err := os.Rename(reportsDir, backup); err != nil {
+			setupErr = err
 			return err
 		}
 		if err := os.Symlink(secretDir, reportsDir); err != nil {
+			setupErr = err
 			return err
 		}
 		return nil
 	}
 	data, tooLarge, sensitiveReason, err := readEvidenceFileWithHook(context.Background(), filepath.Join(reportsDir, "safe.txt"), 1024, hook)
+	if setupErr != nil {
+		t.Skipf("directory substitution setup unsupported on this platform/environment: %v", setupErr)
+	}
+	if !hookRan {
+		t.Fatal("descriptor walk never reached the reports directory")
+	}
 	if err != nil {
-		t.Skipf("directory substitution unsupported on this platform/environment: %v", err)
+		t.Fatalf("walker failed after successful directory substitution: %v", err)
 	}
 	if tooLarge || sensitiveReason != "" {
 		t.Fatalf("unexpected result tooLarge=%v reason=%q", tooLarge, sensitiveReason)

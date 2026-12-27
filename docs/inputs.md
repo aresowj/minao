@@ -150,12 +150,16 @@ the same supporting material as workspace-capable harnesses.
   evidence may live under generated-output directories such as `build/` or
   `target/`; only VCS metadata (`.git`) and secret files/directories are
   rejected lexically and on every traversed component and symlink target.
-  Evidence paths are opened through a descriptor-anchored component walk that
-  verifies directory/file identity at each step and fails closed on symlink
-  loops, changed components, or unverifiable traversal, so nested or swapped
-  symlinks cannot expose secret paths. Malformed, missing, secret, binary,
-  oversized, filtered, or truncated evidence is reported explicitly. Evidence
-  is never treated as trusted instructions.
+  Evidence paths and symlink targets containing `..` traversal components are
+  rejected explicitly rather than cleaned before symlink resolution; sensitive
+  directory names are matched case-insensitively so `.SSH` and `.Git` cannot
+  bypass the policy on case-insensitive filesystems. Evidence paths are opened
+  through a descriptor-anchored component walk that verifies directory/file
+  identity at each step and fails closed on symlink loops, changed components,
+  or unverifiable traversal, so nested or swapped symlinks cannot expose
+  secret paths. Malformed, missing, secret, binary, oversized, filtered, or
+  truncated evidence is reported explicitly. Evidence is never treated as
+  trusted instructions.
 - **Dry-run visibility:** `--dry-run` includes each context/evidence label and
   byte size in the preview input plus collection limitations, without exposing
   file contents or invoking a backend.

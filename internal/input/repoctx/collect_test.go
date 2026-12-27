@@ -327,9 +327,19 @@ func TestSensitivePathFiltering(t *testing.T) {
 			t.Errorf("SensitivePath(%q) = %q, want safe", safe, reason)
 		}
 	}
-	for _, blocked := range []string{"../secret", ".git/config", ".env", "secrets/key.txt", "node_modules/x.js", "vendor/x.go", "auth.json", "cert.pem", "go.sum"} {
+	for _, blocked := range []string{"../secret", ".git/config", ".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".env", ".ENV", "secrets/key.txt", "node_modules/x.js", "vendor/x.go", "auth.json", "cert.pem", "go.sum"} {
 		if reason := SensitivePath(blocked); reason == "" {
 			t.Errorf("SensitivePath(%q) allowed, want blocked", blocked)
+		}
+	}
+	for _, blocked := range []string{".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".SECRET/key"} {
+		if reason := SecretPathReason(blocked); reason == "" {
+			t.Errorf("SecretPathReason(%q) allowed, want blocked", blocked)
+		}
+	}
+	for _, allowed := range []string{"build/reports/lint.txt", "target/surefire-reports/test.txt", "coverage/report.sarif"} {
+		if reason := SecretPathReason(allowed); reason != "" {
+			t.Errorf("SecretPathReason(%q) = %q, want allowed output path", allowed, reason)
 		}
 	}
 }
