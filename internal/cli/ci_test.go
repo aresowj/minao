@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aresowj/minao/internal/backend"
 	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -314,6 +316,105 @@ func TestCICLIPrepareExecuteFinalizeLocalAndBlockingExitZero(t *testing.T) {
 	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
 		t.Fatalf("state dir not cleaned: %v", err)
 	}
+}
+
+func TestCICLIExecuteUsesInjectedCatalog(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	server := newCICLIServer(t, repo.headOID, repo.baseOID)
+	reg := syntheticHarnessRegistry(t)
+	var (
+		factoryCalls int
+		gotOpts      backend.BuildOptions
+	)
+	backendStub := &testBackend{id: "synthetic"}
+	catalog, err := backend.NewCatalog(backend.Definition{
+		ID:          "synthetic",
+		InvokeModes: []string{"synthetic-run"},
+		Factory: func(rp provider.ResolvedProvider, opts backend.BuildOptions) (review.Backend, error) {
+			factoryCalls++
+			gotOpts = opts
+			return backendStub, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCatalog: %v", err)
+	}
+	opts := isolatedOptions(t,
+		"MINAO_GITHUB_API_URL="+server.server.URL,
+		"GITHUB_REPOSITORY=example/review",
+		"GH_TOKEN=ci-cli-token-canary-value",
+		"SYNTHETIC_API_KEY=synthetic-key",
+	)
+	opts.WorkDir = repo.dir
+	opts.Config = &provider.Config{
+		Registry: reg,
+		Settings: provider.Settings{Provider: "synthetic", Model: "synthetic/model"},
+	}
+	opts.Discovery = newTestDiscovery(t, "SYNTHETIC_API_KEY")
+	opts.BackendCatalog = catalog
+	testRegistry := newCITestRegistry(t)
+	trustedRoot := t.TempDir()
+	policyRoot := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+	eventPath := writeCIDispatchEvent(t, map[string]any{"provider": "synthetic"})
+
+	code, stdout, stderr := runCLIWithRegistry(t, opts, testRegistry,
+		"ci", "prepare",
+		"--state-dir", stateDir,
+		"--trusted-root", trustedRoot,
+		"--policy-root", policyRoot,
+		"--workspace", repo.dir,
+		"--event-name", "workflow_dispatch",
+		"--event-path", eventPath,
+		"--json",
+	)
+	if code != ExitSuccess {
+		t.Fatalf("ci prepare = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var prepared struct {
+		Provider string `json:"provider"`
+		Harness  string `json:"harness"`
+		Model    string `json:"model"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &prepared); err != nil {
+		t.Fatalf("prepare stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if prepared.Provider != "synthetic" || prepared.Harness != "synthetic" || prepared.Model != "synthetic/model" {
+		t.Fatalf("prepared route = %+v", prepared)
+	}
+
+	code, stdout, stderr = runCLIWithRegistry(t, opts, testRegistry,
+		"ci", "execute",
+		"--state-dir", stateDir,
+		"--trusted-root", trustedRoot,
+		"--policy-root", policyRoot,
+		"--workspace", repo.dir,
+		"--json",
+	)
+	if code != ExitSuccess {
+		t.Fatalf("ci execute = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var result struct {
+		Status    string `json:"status"`
+		Published bool   `json:"published"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("execute stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if result.Status != "completed" || !result.Published {
+		t.Fatalf("execute result = %+v", result)
+	}
+	if factoryCalls != 1 || backendStub.callCount() != 1 {
+		t.Fatalf("CI factory calls=%d execute calls=%d, want 1 and 1", factoryCalls, backendStub.callCount())
+	}
+	if gotOpts.Registry == nil || gotOpts.ProviderOverride != "synthetic" || gotOpts.ModelOverride != "synthetic/model" {
+		t.Fatalf("CI factory context = registry=%v provider=%q model=%q",
+			gotOpts.Registry, gotOpts.ProviderOverride, gotOpts.ModelOverride)
+	}
+	if _, err := gotOpts.Registry.ValidateProvider("synthetic"); err != nil {
+		t.Fatalf("CI registry lost synthetic provider: %v", err)
+	}
+	_ = server
 }
 
 func TestCICLIResumeOAuthActionPublishesApproval(t *testing.T) {
