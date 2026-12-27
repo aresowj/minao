@@ -1,26 +1,32 @@
 # Extending review targets, triggers, and publication
 
-Minao keeps four dimensions independent:
+Minao keeps these dimensions independent:
 
-1. **Trigger origin** — what caused a review (CLI flag, local file, scheduled
-   or comment/webhook event).
+1. **Trigger origin** — what caused a review (CLI flag, local file, manual or
+   scheduled invocation, or comment/webhook event).
 2. **Review target** — what material is reviewed (local material, local Git
    changes, or a change on a forge) and the pinned revisions collected.
-3. **Model execution** — which backend/provider/model runs the review.
-4. **Result publication** — whether a completed or failed review is published
+3. **Model backend/provider** — which backend/provider/model runs the review.
+4. **Review policy** — trusted profiles supplying selection, fallback,
+   focus/criteria, and attempt/run limits.
+5. **Result publication** — whether a completed or failed review is published
    to a forge or status surface.
 
 A new integration may implement one or more of these dimensions, but its
-trigger normalization, target preparation, model execution, and publication
-stay separately testable. Trusted operator configuration and explicit caller
-options select adapters; target content, commits, prompts, or webhook payloads
-never select executable code, credentials, or policy. Everything is compiled
-into the binary and wired explicitly in the composition root: backends use the
-instance-owned `backend.Catalog`. The CLI path currently constructs the GitHub
-target preparer directly (`internal/cli/review.go`); the CI bridge still
-prepares PR targets inline in `internal/integration/github/ci` and does not yet
-use `app.TargetPreparer` or `app.TargetCatalog`. There is no runtime plugin
-loader or externally importable Go API.
+trigger normalization, target preparation, model execution, review policy, and
+publication stay separately testable. Trusted operator configuration and
+explicit caller options select adapters; target content, commits, prompts, or
+webhook payloads never select executable code, credentials, or policy.
+Everything is compiled into the binary and wired explicitly in the composition
+root: backends use the instance-owned `backend.Catalog`. The CLI path currently
+constructs the GitHub target preparer directly (`internal/cli/review.go`); the
+CI bridge still prepares PR targets inline in
+`internal/integration/github/ci` and does not yet use `app.TargetPreparer` or
+`app.TargetCatalog`. `internal/app/acceptance_test.go` composes an additional
+backend and a non-GitHub target through both catalogs, applies a profile,
+exercises explicit publication opt-in, and renders a normalized result without
+changing the engine. There is no runtime plugin loader or externally
+importable Go API.
 
 ## Review targets: `app.TargetPreparer`
 
@@ -117,12 +123,21 @@ Recipe for a new trigger adapter:
 5. Test trigger/event normalization with fixture payloads, and test end-to-end
    preparation through engine with fake backends and optional fake publishers.
 
-Triggers that need no repository (manual text, chat/comment material, file or
-stdin triggers) map to the `material` target and do not require Git, a
-repository, or host credentials. Do not invent a universal webhook/event
-interface while GitHub is the only real repository host: keep the event
-contract integration-owned until a second real host needs shared
-normalization.
+Triggers that need no repository (manual text, chat/comment material, file,
+scheduled, or stdin triggers) map to the `material` target and do not require
+Git, a repository, revisions, or host credentials; model execution still needs
+its configured provider credentials, and publication requires both an
+explicitly supplied publisher and caller authorization. For example, a future
+chat or scheduled trigger owns event normalization and emits a
+`MaterialTarget` plus trusted `PrepareOptions`; the local material source and
+engine then run unchanged, with no repository or forge API involved. Such a
+trigger adapter should stay independent of target preparation and should not
+alter `internal/engine` or `internal/review`.
+
+Do not invent a universal webhook/event interface while GitHub is the only real
+repository host: keep the event contract integration-owned until a second real
+host needs shared normalization. A GitLab trigger normalizer should likewise
+remain separate from GitLab target preparation, as described below.
 
 ## Optional result publisher: `review.Publisher`
 
@@ -171,7 +186,7 @@ move GitHub-specific pieces into `internal/engine`.
 ## GitLab: next real adapter
 
 GitLab (hosted `gitlab.com` and self-managed instances) is the planned next
-real integration. It should follow the same four independent dimensions and
+real integration. It should follow the same independent dimensions and
 the recipes above without changing core contracts:
 
 - **Host and locator:** the adapter accepts its configured GitLab host(s)
@@ -202,13 +217,29 @@ the recipes above without changing core contracts:
   capabilities, not requirements to review material. Auto-fix is not added by
   porting the adapter; it requires separate guarded-fix review.
 
+## Compatibility policy
+
+- Documented CLI commands, flags, exit codes, and JSON result/report fields are
+  the supported public interface. Additive JSON fields may be introduced;
+  breaking changes require explicit versioning and documentation.
+- `config.json` and `providers.json` are strictly parsed versioned documents.
+  Version 1 keeps its original fields and semantics; version 2 adds trusted
+  named profiles. Unknown fields and unsupported versions are rejected, and
+  `schemas/config.schema.json` defines the supported configuration shapes.
+- Go implementation packages remain under `internal/` and are not an
+  importable public API in this milestone. Extensions are compiled in, wired
+  explicitly, and tested offline rather than loaded dynamically.
+
 ## Honest support status
 
 Supported today: compiled-in Go adapters/integrations, an explicit
 instance-owned backend catalog, the `app.TargetCatalog` contract for
 multi-preparer dispatch, direct composition-root wiring for the CLI GitHub
 target preparer (the CI bridge still prepares PR targets inline), trusted JSON
-configuration, and named review profiles. Deferred:
+configuration, and named review profiles. `internal/app/acceptance_test.go`
+demonstrates an additional backend and a non-GitHub target composed through the
+catalogs with a profile, explicit publication opt-in, and a second
+no-repository material review. Deferred:
 runtime third-party plugin loading, dynamic code/config supplied by targets, an
 externally importable Go SDK/API, and a universal host event or Action
 interface. Keep implementation packages internal and keep contribution paths
