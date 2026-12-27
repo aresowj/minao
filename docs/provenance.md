@@ -33,6 +33,10 @@ All legacy assets below were read from S at `088cc520ed766b6b79384441dba668c5d20
 
 ## Provider and harness pins (from S registry)
 
+These historical pins reproduce the upstream registry at the recorded revision.
+For Minao’s current default (`opencode/deepseek-v4.1-flash`) and fallback
+order, see [built-in providers](configuration.md#built-in-providers).
+
 Registry schema `version: 2`; `defaultProvider: "commandcode"`; `allowCommentModelOverride: false`.
 
 Automatic fallback order (Claude/Anthropic is manual escalation only and absent from this list):

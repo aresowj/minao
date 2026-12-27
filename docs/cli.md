@@ -1,6 +1,6 @@
 # Minao CLI
 
-`cmd/minao` is the standalone v0.1.0 command-line entry point. It composes
+`cmd/minao` is the standalone command-line entry point. It composes
 the input sources, backends, location/publisher adapters, and review engine
 behind one review pipeline. Defaults are read-only, non-publishing, and one
 selected backend. No daemon, database, dynamic plugin loader, or MCP server

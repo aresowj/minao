@@ -8,6 +8,10 @@ This repository carries a frozen behavioral catalog of the legacy on-demand PR r
 
 `internal/parity/baseline.go` embeds and validates these documents; `internal/parity/baseline_test.go` executes the safe parser and scope cases and the expected calls with isolated environments and stubbed executables (the helper test process). All fixtures are offline and use the synthetic repository `example/minao`, synthetic PR `#42`, and synthetic 40-hex commit IDs. No private application source, credentials, transcripts, or third-party skill contents are copied.
 
+The provider names, models, and fallback order in these fixtures and assertions
+describe the historical baseline. Minao now defaults to
+`opencode/deepseek-v4.1-flash`. See [current provider defaults](configuration.md#built-in-providers).
+
 ## Upstream snapshot
 
 - Legacy source revision: `088cc520ed766b6b79384441dba668c5d20eb298`.
@@ -617,6 +621,6 @@ Unskipped legacy tests still record their runtime prerequisites in `prerequisite
 
 ### SCOPE-022 — the registry keeps Claude Opus out of automatic routing and caps each harness
 - Suite: `go:internal/provider` · Platform: `any` · Prerequisites: none
-- `SCOPE-022.a` [`guardrail`] default provider is commandcode and fallback contains no anthropic/claude
+- `SCOPE-022.a` [`guardrail`] legacy default provider was commandcode and fallback excluded anthropic/claude
 - `SCOPE-022.b` [`action_wiring`] reviewLabels exclude generic ai-review and keep manual anthropic escalation label
 - `SCOPE-022.c` [`behavior`] OpenCode maxSteps=20, all harness timeouts positive, opencode timeout 1200s, claude reviewArgs declares max-turns

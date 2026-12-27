@@ -46,11 +46,37 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Prerequisites & Auth
 
-The source default is `opencode/deepseek-v4.1-flash`. With npm and Bash,
-install the OpenCode CLI and enter your OpenCode API key when prompted:
+The source default, `opencode/deepseek-v4.1-flash`, needs the OpenCode CLI.
+If `opencode --version` works, skip to the API key. Otherwise choose one of
+[OpenCode’s official CLI installs](https://opencode.ai/docs/#cli):
+
+- **macOS or Linux** — Run `curl -fsSL https://opencode.ai/v2/install | bash`
+  to download and run the installer, or use `brew install anomalyco/tap/opencode-v2`
+  with Homebrew.
+- **Windows** — Download the [standalone CLI](https://opencode.ai/docs/#cli)
+  for your CPU and put `opencode.exe` on your `PATH`.
+
+<details>
+<summary>Alternatively, use npm 12 on macOS or Linux</summary>
+
+To match Minao’s automated install, run:
 
 ```bash
-npm install -g @opencode/cli@2.4.2
+npm install -g --allow-scripts=@opencode/cli --no-audit --no-fund @opencode/cli@2.4.2
+```
+
+`-g` installs the CLI globally. OpenCode’s postinstall script selects the
+native binary for your platform. `--allow-scripts=@opencode/cli` grants that
+permission specifically to the CLI package. The other [npm options](https://docs.npmjs.com/cli/v12/using-npm/config/)
+keep automated installs quiet and limit registry requests. `--no-audit` skips
+the install-time vulnerability check and `--no-fund` hides funding notices.
+Both are optional for a manual install.
+
+</details>
+
+**API key** — In Bash, enter your OpenCode key at the prompt:
+
+```bash
 read -rsp 'OpenCode API key: ' OPENCODE_API_KEY && echo
 export OPENCODE_API_KEY
 ```
