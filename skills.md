@@ -5,10 +5,9 @@ description: Use Minao for an independent code review when the user requests a s
 
 # Review with Minao
 
-Check `minao --version` and run `minao doctor --discovery-only` for local
-diagnostics. Use the project's configured provider unless the user specifies
-one. If setup is missing, report the missing binary or credential by name.
-Keep secret values out of commands and reports.
+Check `minao --version`. Use the project's configured provider unless the
+user specifies one. In that case, pass `--provider <name>` to both the
+dry run and the review. Keep secret values out of commands and reports.
 
 ## Choose the scope
 
@@ -26,10 +25,15 @@ names, and PR numbers with the actual target.
 Check `git status --short` before using `--changes`. If the working tree
 contains unrelated or sensitive material, narrow the input. Preview the
 selected scope with `--dry-run` before sending material to the provider.
-For example, to review staged changes for compatibility issues, run
+Use the provider name shown in the dry run for local diagnostics with
+`minao doctor --discovery-only --provider <name>`. Report any missing
+binary or credential for that provider by name.
+
+For example, if the dry run selects `opencode-go`, run
 
 ```bash
-minao review --staged --dry-run
+minao review --staged --dry-run --focus "Check backward compatibility"
+minao doctor --discovery-only --provider opencode-go
 minao review --staged --format json --focus "Check backward compatibility"
 ```
 
