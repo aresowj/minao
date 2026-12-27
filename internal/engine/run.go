@@ -236,6 +236,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 					key, timeout, durationSeconds(opts.StepBudget)), attempt, &current)
 			}
 		}
+		attemptTimeout := time.Duration(timeout) * time.Second
 		if remaining, ok := remainingRunBudget(parentCtx, hasRunDeadline, runDeadline, e.clock.Now()); ok {
 			if remaining <= 0 {
 				err := review.WrapError(review.ClassTimeout, "engine.Run", context.DeadlineExceeded)
@@ -244,13 +245,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 				return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 			}
 			previous := timeout
-			if capped := secondsFloor(remaining); capped > 0 {
-				if capped < timeout {
-					timeout = capped
-				}
-			} else if timeout > 1 {
-				timeout = 1
-			}
+			timeout, attemptTimeout = attemptBudget(timeout, remaining, true)
 			if timeout < previous && hasRunDeadline {
 				notify("route", fmt.Sprintf("narrowing '%s' to %ds to stay inside the run deadline",
 					key, timeout), attempt, &current)
@@ -275,7 +270,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		}
 
 		notify("attempt", "starting review attempt", attempt, &current)
-		attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 		started := e.clock.Now()
 		// Action completion evidence belongs to the initial prepared Action
 		// invocation. A later failover attempt must execute its own backend

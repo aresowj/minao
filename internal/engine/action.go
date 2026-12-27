@@ -208,17 +208,12 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 			timeout = narrowed
 		}
 	}
+	attemptTimeout := time.Duration(timeout) * time.Second
 	if remaining, ok := remainingRunBudget(parentCtx, hasBudget, budgetEnd, e.clock.Now()); ok {
 		if remaining <= 0 {
 			return nil, review.WrapError(review.ClassTimeout, "engine.PrepareAction", context.DeadlineExceeded)
 		}
-		if capped := secondsFloor(remaining); capped > 0 {
-			if capped < timeout {
-				timeout = capped
-			}
-		} else if timeout > 1 {
-			timeout = 1
-		}
+		timeout, attemptTimeout = attemptBudget(timeout, remaining, true)
 	}
 	route.TimeoutSeconds = timeout
 	execRequest := review.ExecutionRequest{
@@ -231,7 +226,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	if err := execRequest.Validate(); err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.attempt", err)
 	}
-	prepareCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	prepareCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	prepared, prepareErr := e.opts.Action.PrepareAction(prepareCtx, execRequest)
 	prepareCtxErr := prepareCtx.Err()
 	cancel()
@@ -315,6 +310,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 	prepared := inv.Prepared
 	inv.Prepared = nil
 	inv.closed = true
+	attemptTimeout := time.Duration(timeout) * time.Second
 	if remaining, ok := remainingRunBudget(ctx, inv.hasBudget, inv.budgetEnd, e.clock.Now()); ok {
 		if remaining <= 0 {
 			_ = prepared.Close()
@@ -322,15 +318,9 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 			final := failedReviewResult(nil, &inv.material)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 		}
-		if capped := secondsFloor(remaining); capped > 0 {
-			if capped < timeout {
-				timeout = capped
-			}
-		} else if timeout > 1 {
-			timeout = 1
-		}
+		timeout, attemptTimeout = attemptBudget(timeout, remaining, true)
 	}
-	attemptCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	result, execErr := e.opts.Action.ResumeAction(attemptCtx, inv.Execution, prepared, completion)
 	parentErr := ctx.Err()
 	parentCanceled := parentErr != nil

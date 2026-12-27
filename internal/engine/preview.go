@@ -74,6 +74,7 @@ type AttachmentPreview struct {
 
 func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile) Preview {
 	digest := sha256.Sum256([]byte(composed))
+	timeout := previewTimeoutSeconds(route.TimeoutSeconds, profile)
 	preview := Preview{
 		Provider:          route.Selection.Provider,
 		Harness:           route.Selection.Harness,
@@ -81,10 +82,10 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 		Effort:            route.Selection.Effort,
 		Source:            route.Selection.Source,
 		Backend:           route.BackendID,
-		TimeoutSeconds:    route.TimeoutSeconds,
+		TimeoutSeconds:    timeout,
 		Profile:           previewProfileName(profile),
 		Candidates:        e.previewCandidates(route, profile),
-		Limits:            previewLimits(opts, route, profile),
+		Limits:            previewLimits(opts, timeout, profile),
 		AutoFix:           opts.AutoFix,
 		DryRun:            true,
 		PromptFile:        route.Resolved.Harness.PromptFile,
@@ -124,10 +125,18 @@ func previewProfileName(profile *effectiveProfile) string {
 	return safeLabel(profile.name)
 }
 
-func previewLimits(opts RunOptions, route RoutePlan, profile *effectiveProfile) PreviewLimits {
+func previewTimeoutSeconds(routeTimeout int, profile *effectiveProfile) int {
+	if profile != nil && profile.profile.TotalBudgetSeconds > 0 &&
+		routeTimeout > profile.profile.TotalBudgetSeconds {
+		return profile.profile.TotalBudgetSeconds
+	}
+	return routeTimeout
+}
+
+func previewLimits(opts RunOptions, timeoutSeconds int, profile *effectiveProfile) PreviewLimits {
 	limits := PreviewLimits{
 		MaxAttempts:            opts.MaxAttempts,
-		TimeoutSeconds:         route.TimeoutSeconds,
+		TimeoutSeconds:         timeoutSeconds,
 		StepBudgetSeconds:      durationSeconds(opts.StepBudget),
 		TimeoutOverrideSeconds: durationSeconds(opts.TimeoutOverride),
 	}

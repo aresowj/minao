@@ -468,6 +468,92 @@ func TestActionPrepareAndResumeShareEngineProfile(t *testing.T) {
 	_ = inv2.Close()
 }
 
+func TestEnginePreviewProfileNameAndTimeoutRespectProfilePolicy(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	profile := resolvedTestProfile(t, reg, provider.ReviewProfile{
+		Provider:              "deepseek",
+		Model:                 "deepseek/deepseek-flash",
+		AttemptTimeoutSeconds: 30,
+		TotalBudgetSeconds:    20,
+	})
+	engine := mustEngine(t, Options{
+		Registry:    reg,
+		Discovery:   okDiscovery(t),
+		Source:      &fakeSource{context: sampleContext()},
+		Backends:    map[string]review.Backend{"deepseek": &fakeBackend{id: "opencode"}},
+		ProfileName: "stale-engine-name",
+	})
+	if defaults := engine.Defaults(); defaults.ProfileName != "" {
+		t.Fatalf("ProfileName without Profile = %q, want empty", defaults.ProfileName)
+	}
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		DryRun:  true,
+		Profile: &profile,
+	}, nil)
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if outcome.Preview == nil {
+		t.Fatal("missing preview")
+	}
+	if outcome.Preview.Profile != "" {
+		t.Fatalf("preview profile = %q, want empty without matching engine profile", outcome.Preview.Profile)
+	}
+	if outcome.Preview.TimeoutSeconds != 20 || outcome.Preview.Limits.TimeoutSeconds != 20 {
+		t.Fatalf("preview timeout=%d limits timeout=%d, want total budget cap 20",
+			outcome.Preview.TimeoutSeconds, outcome.Preview.Limits.TimeoutSeconds)
+	}
+}
+
+func TestActionResumeBoundsAttemptContextByRemainingBudget(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	profile := resolvedTestProfile(t, reg, provider.ReviewProfile{
+		Provider:           "deepseek",
+		Model:              "deepseek/deepseek-flash",
+		TotalBudgetSeconds: 1,
+	})
+	clock := newFakeClock()
+	var deadlineRemaining time.Duration
+	bridge := &ActionBridge{
+		Prepare: func(context.Context, review.ExecutionRequest) (PreparedAction, error) {
+			return &fakePrep{}, nil
+		},
+		Resume: func(ctx context.Context, _ review.ExecutionRequest, _ PreparedAction, _ ActionCompletion) (review.ExecutionResult, error) {
+			if deadline, ok := ctx.Deadline(); ok {
+				deadlineRemaining = time.Until(deadline)
+			}
+			<-ctx.Done()
+			return review.ExecutionResult{}, nil
+		},
+	}
+	engine := mustEngine(t, Options{
+		Registry:  reg,
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: sampleContext()},
+		Backends:  map[string]review.Backend{"deepseek": &fakeBackend{id: "opencode"}},
+		Action:    bridge,
+		Profile:   &profile,
+		Clock:     clock,
+	})
+	inv, err := engine.PrepareAction(context.Background(), sampleRequest(), RunOptions{}, nil)
+	if err != nil {
+		t.Fatalf("PrepareAction: %v", err)
+	}
+	clock.Advance(850 * time.Millisecond)
+	started := time.Now()
+	_, err = engine.ResumeAction(context.Background(), inv, ActionCompletion{ExitCode: 0}, nil)
+	elapsed := time.Since(started)
+	if err == nil || review.ErrorClassOf(err) != review.ClassTimeout {
+		t.Fatalf("resume err = %v (class %s)", err, review.ErrorClassOf(err))
+	}
+	if deadlineRemaining <= 0 || deadlineRemaining > 500*time.Millisecond {
+		t.Fatalf("resume context deadline remaining = %v, want sub-second remaining budget", deadlineRemaining)
+	}
+	if elapsed >= 800*time.Millisecond {
+		t.Fatalf("resume elapsed = %v, want bounded by remaining budget", elapsed)
+	}
+}
+
 func TestEngineProfileFailoverDoesNotReuseActionCompletion(t *testing.T) {
 	reg := mustDefaultRegistry(t)
 	profile := resolvedTestProfile(t, reg, provider.ReviewProfile{

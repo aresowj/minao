@@ -234,9 +234,6 @@ func (e *Engine) effectiveProfile(runProfile *provider.ResolvedProfile, runName 
 		if name == "" && e.profile != nil && equalResolvedProfiles(e.profile.profile, resolved.profile) {
 			name = e.profile.name
 		}
-		if name == "" && e.profile == nil {
-			name = strings.TrimSpace(e.opts.ProfileName)
-		}
 		resolved.name = name
 		return &resolved, nil
 	}
@@ -328,6 +325,33 @@ func secondsFloor(d time.Duration) int {
 	return int(d / time.Second)
 }
 
+// attemptBudget narrows an integer per-attempt timeout to the remaining run
+// budget and returns both the reported timeout and the context duration. The
+// context duration can be sub-second when less than one second remains.
+func attemptBudget(timeoutSeconds int, remaining time.Duration, hasRemaining bool) (int, time.Duration) {
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 1
+	}
+	if !hasRemaining {
+		return timeoutSeconds, time.Duration(timeoutSeconds) * time.Second
+	}
+	if remaining <= 0 {
+		return timeoutSeconds, 0
+	}
+	if capped := secondsFloor(remaining); capped > 0 {
+		if capped < timeoutSeconds {
+			timeoutSeconds = capped
+		}
+	} else if timeoutSeconds > 1 {
+		timeoutSeconds = 1
+	}
+	budget := time.Duration(timeoutSeconds) * time.Second
+	if remaining < budget {
+		budget = remaining
+	}
+	return timeoutSeconds, budget
+}
+
 // Engine composes injected ports into one review pipeline.
 type Engine struct {
 	registry          *provider.Registry
@@ -396,6 +420,9 @@ func New(opts Options) (*Engine, error) {
 		opts.Run.Profile = &normalized
 	}
 	opts.ProfileName = strings.TrimSpace(opts.ProfileName)
+	if opts.Profile == nil {
+		opts.ProfileName = ""
+	}
 	var engineProfile *effectiveProfile
 	if opts.Profile != nil {
 		resolved, err := resolveEffectiveProfile(reg, *opts.Profile)
