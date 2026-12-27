@@ -1,0 +1,19 @@
+diff --git a/.github/workflows/on-demand-pr-review.yml b/.github/workflows/on-demand-pr-review.yml
+new file mode 100644
+--- /dev/null
++++ b/.github/workflows/on-demand-pr-review.yml
+@@ -0,0 +1,14 @@
++on:
++  pull_request:
++    types: [opened, synchronize, labeled, ready_for_review, closed]
++  issue_comment:
++    types: [created]
++  workflow_dispatch:
++
++jobs:
++  gate:
++    runs-on: self-hosted
++    steps:
++      - id: gate
++        run: echo "should_run=true" >> "$GITHUB_OUTPUT"
++      - run: echo retarget

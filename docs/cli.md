@@ -19,6 +19,8 @@ minao review --pr <number> [flags]
 minao doctor [--discovery-only] [flags]
 minao providers [--json] [flags]
 minao config show [--json] [flags]
+minao eval cases [--corpus <dir>] [--format json|markdown]
+minao eval score --reports <path> [--corpus <dir>] [--thresholds <file>] [--line-tolerance <n>] [--format json|markdown]
 minao --version
 minao --help
 minao help <command>
@@ -107,6 +109,19 @@ Untrusted project configuration is not loaded.
 credential-shaped and secret-named values redacted. JSON is the default;
 `--format markdown` prints a short summary. Sources and registry metadata are
 shown without credential values.
+
+### eval
+
+`minao eval` is the offline review-quality evaluation command. `eval cases`
+validates and lists the embedded labeled corpus (or a custom `--corpus <dir>`).
+`eval score --reports <path>` replays saved report files or directories against
+the corpus and prints deterministic quality metrics, comparisons by provider,
+model, prompt version, mode, and context strategy, and honest missing-data
+fields. Reports may be evaluation envelopes or raw `minao review --format json`
+outputs matched by filename or a `.meta.json` sidecar. `--thresholds <file>`
+applies regression gates and exits `1` on failure; `--json` / `--format json`
+emits the machine-readable result. See [quality evaluation](evaluation.md) for
+the corpus, report schema, metric definitions, and threshold reference.
 
 ### version and help
 
@@ -207,4 +222,5 @@ and attachment review outside Git with fake backends, invalid-combination
 rejection before I/O, exit-code mapping, local temporary Git repository modes
 (`--changes`, `--staged`, `--base`), PR metadata/scope/publication over a local
 HTTP test transport, skip handling, guarded fix snapshot cleanup, doctor,
-providers, redacted config, and explicit command registration.
+providers, redacted config, offline quality evaluation, and explicit command
+registration.

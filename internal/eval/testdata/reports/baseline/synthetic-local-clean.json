@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "case_id": "synthetic-local-clean",
+  "metadata": {
+    "provider": "opencode",
+    "model": "opencode/deepseek-v4.1-flash",
+    "prompt_version": "prompt-v1",
+    "mode": "local",
+    "context_strategy": "diff+workspace",
+    "latency_ms": 800,
+    "tokens": {"input": 1000, "output": 200, "total": 1200},
+    "cost_usd": 0.01,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "pass",
+    "summary": "Safe basename containment; no actionable findings.",
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"}, "status": "completed", "verdict": "pass", "duration_ms": 800}
+    ]
+  }
+}

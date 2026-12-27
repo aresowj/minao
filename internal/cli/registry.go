@@ -118,6 +118,12 @@ func RegisterCommands(r *Registry) error {
 			Usage:   configUsage(),
 			Run:     runConfig,
 		},
+		{
+			Name:    "eval",
+			Summary: "Replay and score saved reports against the labeled quality corpus.",
+			Usage:   evalUsage(),
+			Run:     runEval,
+		},
 	}
 	for _, cmd := range commands {
 		if err := r.Register(cmd); err != nil {

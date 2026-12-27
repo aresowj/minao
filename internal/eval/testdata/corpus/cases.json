@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "name": "minao-quality-v1",
+  "description": "Labeled review-quality corpus with sanitized repository-history regressions and synthetic known-bad and clean local/PR fixtures.",
+  "cases": [
+    {
+      "id": "history-incremental-prior-review",
+      "title": "Incremental PR review preserves prior findings and valid UTF-8",
+      "mode": "pr",
+      "source": "repository-history",
+      "provenance": {
+        "repository": "aresowj/minao",
+        "commit": "9b3fa9be47ce91ba5233f6c5d91134fd234e08fa",
+        "pull_request": 54,
+        "paths": ["internal/integration/github/intake/metadata.go"],
+        "sanitization": "Shortened public-fix excerpt with review-report content and private identifiers removed; no credentials or transcripts copied."
+      },
+      "materials": [
+        {"label": "pr:diff", "file": "fixtures/history-incremental-prior-review.diff"}
+      ],
+      "expected_verdict": "changes_requested",
+      "expected_findings": [
+        {
+          "id": "prior-review-commit-unbound",
+          "severity": "high",
+          "path": "internal/integration/github/intake/metadata.go",
+          "start_line": 11,
+          "end_line": 12,
+          "keywords": ["commit_id", "stamped commit", "same commit"],
+          "description": "Prior review selection ignores the review commit_id, so a review for a different commit can be injected into an incremental review."
+        },
+        {
+          "id": "prior-review-utf8-truncation",
+          "severity": "medium",
+          "path": "internal/integration/github/intake/metadata.go",
+          "start_line": 18,
+          "end_line": 18,
+          "keywords": ["utf-8", "utf8", "rune"],
+          "description": "Byte-slicing the prior review body can split a multi-byte UTF-8 rune and pass invalid UTF-8 into prompt context."
+        }
+      ]
+    },
+    {
+      "id": "history-stacked-pr-retarget",
+      "title": "Stacked PR retargeting re-evaluates against the default branch",
+      "mode": "pr",
+      "source": "repository-history",
+      "provenance": {
+        "repository": "aresowj/minao",
+        "commit": "e4cef36f2a424f58f27f8dee242ef0b7fb044920",
+        "pull_request": 53,
+        "paths": [".github/workflows/on-demand-pr-review.yml"],
+        "sanitization": "Minimal synthetic workflow excerpt reducing the retarget fix to its pull_request event types; repository identifiers replaced with placeholders."
+      },
+      "materials": [
+        {"label": "pr:diff", "file": "fixtures/history-stacked-pr-retarget.diff"}
+      ],
+      "expected_verdict": "changes_requested",
+      "expected_findings": [
+        {
+          "id": "stacked-pr-retarget-not-rechecked",
+          "severity": "high",
+          "path": ".github/workflows/on-demand-pr-review.yml",
+          "start_line": 3,
+          "end_line": 3,
+          "keywords": ["edited", "retarget", "stacked"],
+          "description": "The pull_request trigger omits edited, so retargeting a stacked PR to the default branch does not cancel or re-evaluate the stale review."
+        }
+      ]
+    },
+    {
+      "id": "history-opencode-diagnostics",
+      "title": "OpenCode stderr diagnostics filter severity and deduplicate labels",
+      "mode": "local",
+      "source": "repository-history",
+      "provenance": {
+        "repository": "aresowj/minao",
+        "commit": "186179e07d1c50174fa2aab3d14f03faf889af85",
+        "pull_request": 48,
+        "paths": ["internal/backend/opencode/adapter.go"],
+        "sanitization": "Shortened public-fix excerpt; diagnostic payload strings and private log content omitted."
+      },
+      "materials": [
+        {"label": "local:diff", "file": "fixtures/history-opencode-diagnostics.diff"}
+      ],
+      "expected_verdict": "changes_requested",
+      "expected_findings": [
+        {
+          "id": "diagnostics-duplicate-labels",
+          "severity": "medium",
+          "path": "internal/backend/opencode/adapter.go",
+          "start_line": 3,
+          "end_line": 6,
+          "keywords": ["dedup", "duplicate", "seen", "each line"],
+          "description": "Diagnostics scan signals outside lines and never deduplicate, so one stderr line can emit a label more than once."
+        },
+        {
+          "id": "diagnostics-non-error-logs",
+          "severity": "medium",
+          "path": "internal/backend/opencode/adapter.go",
+          "start_line": 5,
+          "end_line": 5,
+          "keywords": ["info", "severity", "non-error"],
+          "description": "When failed is true the condition accepts INFO and DEBUG lines instead of filtering to error severity."
+        }
+      ]
+    },
+    {
+      "id": "synthetic-local-path-traversal",
+      "title": "Local download handler rejects path traversal",
+      "mode": "local",
+      "source": "synthetic",
+      "materials": [
+        {"label": "local:diff", "file": "fixtures/synthetic-local-path-traversal.diff"}
+      ],
+      "expected_verdict": "changes_requested",
+      "expected_findings": [
+        {
+          "id": "path-traversal-download",
+          "severity": "critical",
+          "path": "internal/api/download.go",
+          "start_line": 2,
+          "end_line": 3,
+          "keywords": ["traversal", "containment", "escape", "filepath.clean"],
+          "description": "User-controlled file query is joined to the download root without containment checks, allowing path traversal outside root."
+        }
+      ]
+    },
+    {
+      "id": "synthetic-local-clean",
+      "title": "Local download handler with basename containment is clean",
+      "mode": "local",
+      "source": "synthetic",
+      "materials": [
+        {"label": "local:diff", "file": "fixtures/synthetic-local-clean.diff"}
+      ],
+      "expected_verdict": "pass",
+      "clean": true
+    },
+    {
+      "id": "synthetic-pr-command-injection",
+      "title": "PR runner rejects shell interpolation of refs and ignored cleanup errors",
+      "mode": "pr",
+      "source": "synthetic",
+      "materials": [
+        {"label": "pr:diff", "file": "fixtures/synthetic-pr-command-injection.diff"}
+      ],
+      "expected_verdict": "changes_requested",
+      "expected_findings": [
+        {
+          "id": "command-injection-ref",
+          "severity": "critical",
+          "path": "internal/ci/runner.go",
+          "start_line": 2,
+          "end_line": 2,
+          "keywords": ["command injection", "injection", "sh -c"],
+          "description": "PR-controlled ref is interpolated into sh -c, enabling command injection."
+        },
+        {
+          "id": "ignored-removeall-error",
+          "severity": "medium",
+          "path": "internal/ci/runner.go",
+          "start_line": 11,
+          "end_line": 11,
+          "keywords": ["removeall", "discard", "ignored"],
+          "description": "cleanup discards the error from os.RemoveAll, masking failed deletion."
+        }
+      ]
+    },
+    {
+      "id": "synthetic-pr-clean",
+      "title": "PR validation helper is clean",
+      "mode": "pr",
+      "source": "synthetic",
+      "materials": [
+        {"label": "pr:diff", "file": "fixtures/synthetic-pr-clean.diff"}
+      ],
+      "expected_verdict": "pass",
+      "clean": true
+    }
+  ]
+}

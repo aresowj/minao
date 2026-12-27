@@ -300,7 +300,7 @@ You can add a trigger without changing the target, backend, or publisher.
   approvals, and automatic fixes would come later.
 
 See the [architecture overview](docs/architecture.md), [integration guide](docs/extending-integrations.md),
-and [backend guide](docs/extending-backends.md).
+[backend guide](docs/extending-backends.md), and [review quality evaluation](docs/evaluation.md).
 
 ### Compatibility
 

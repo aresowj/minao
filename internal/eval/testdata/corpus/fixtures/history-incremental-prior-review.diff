@@ -1,0 +1,26 @@
+diff --git a/internal/integration/github/intake/metadata.go b/internal/integration/github/intake/metadata.go
+new file mode 100644
+--- /dev/null
++++ b/internal/integration/github/intake/metadata.go
+@@ -0,0 +1,21 @@
++func PriorAIReviewBody(ctx context.Context, client *Client, repository string, number int) (string, error) {
++	var last string
++	err := client.GetPages(ctx, fmt.Sprintf("%s/pulls/%d/reviews", prefix, number), func(resp Response) error {
++		var reviews []struct {
++			User struct {
++				Login string `json:"login"`
++			} `json:"user"`
++			Body string `json:"body"`
++		}
++		for _, review := range reviews {
++			if review.User.Login == ReviewBotLogin && review.Body != "" {
++				last = review.Body
++			}
++		}
++		return nil
++	})
++	if len(last) > MaxPriorReviewBodyBytes {
++		last = last[:MaxPriorReviewBodyBytes]
++	}
++	return last, err
++}

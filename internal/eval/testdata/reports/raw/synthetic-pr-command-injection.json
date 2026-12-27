@@ -1,0 +1,28 @@
+{
+  "status": "completed",
+  "verdict": "changes_requested",
+  "summary": "PR runner has a command injection and ignores a cleanup error.",
+  "findings": [
+    {
+      "severity": "critical",
+      "location": {"path": "internal/ci/runner.go", "start_line": 2, "end_line": 2},
+      "description": "Command injection: PR-controlled ref is interpolated into sh -c, allowing shell commands to execute.",
+      "recommendation": "Pass arguments directly to exec.Command without a shell string."
+    },
+    {
+      "severity": "medium",
+      "location": {"path": "internal/ci/runner.go", "start_line": 11, "end_line": 11},
+      "description": "cleanup discards the error from os.RemoveAll, hiding failed deletion.",
+      "recommendation": "Return and check the RemoveAll error."
+    }
+  ],
+  "attempts": [
+    {
+      "backend": "opencode",
+      "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"},
+      "status": "completed",
+      "verdict": "changes_requested",
+      "duration_ms": 1750
+    }
+  ]
+}
