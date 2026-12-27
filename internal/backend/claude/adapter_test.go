@@ -1283,3 +1283,43 @@ func readCapture(t *testing.T, path string) fakeCapture {
 	}
 	return capture
 }
+
+func TestExplicitlyEmptySourceEnvIgnoresHostEnvironment(t *testing.T) {
+	hostSecrets := map[string]string{
+		"ANTHROPIC_API_KEY":               "host-claude-api-secret",
+		"CLAUDE_CODE_OAUTH_TOKEN":         "host-claude-oauth-secret",
+		"MINAO_CLAUDE_TEST_FORWARD_VALUE": "host-claude-forward-secret",
+	}
+	for name, value := range hostSecrets {
+		t.Setenv(name, value)
+	}
+	adapter, err := New(Options{
+		Binary:     dummyExecutable(t),
+		Home:       t.TempDir(),
+		TempParent: t.TempDir(),
+		SourceEnv:  []string{},
+		ForwardEnv: []string{"ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "MINAO_CLAUDE_TEST_FORWARD_VALUE"},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if source := adapter.sourceEnv(); source == nil || len(source) != 0 {
+		t.Fatalf("sourceEnv() = %#v, want non-nil empty slice", source)
+	}
+	prepared, err := adapter.Prepare(context.Background(), baseRequest())
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	defer prepared.Close()
+	childEnv := prepared.Env.Env()
+	for name, value := range hostSecrets {
+		if got, ok := prepared.Env.Lookup(name); ok && got != "" {
+			t.Errorf("child environment forwarded host %s = %q", name, got)
+		}
+		for _, entry := range childEnv {
+			if strings.Contains(entry, value) {
+				t.Errorf("child environment leaked host credential via %q", entry)
+			}
+		}
+	}
+}

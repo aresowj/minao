@@ -72,7 +72,9 @@ func NewApp(opts Options, registry *Registry) (*App, error) {
 	if env == nil {
 		env = os.Environ()
 	}
-	env = append([]string(nil), env...)
+	envCopy := make([]string, len(env))
+	copy(envCopy, env)
+	env = envCopy
 	workDir := opts.WorkDir
 	if strings.TrimSpace(workDir) == "" {
 		if cwd, err := os.Getwd(); err == nil {
@@ -220,7 +222,11 @@ func (a *App) Stdout() io.Writer { return a.stdout }
 func (a *App) Stderr() io.Writer { return a.stderr }
 
 // Environ returns a copy of the configured environment slice.
-func (a *App) Environ() []string { return append([]string(nil), a.env...) }
+func (a *App) Environ() []string {
+	env := make([]string, len(a.env))
+	copy(env, a.env)
+	return env
+}
 
 // environ returns the internal environment slice for read-only lookups.
 func (a *App) environ() []string { return a.env }

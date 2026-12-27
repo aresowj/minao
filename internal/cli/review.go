@@ -6,20 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
-	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/aresowj/minao/internal/app"
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/material"
 	"github.com/aresowj/minao/internal/integration/github/intake"
-	"github.com/aresowj/minao/internal/integration/github/publish"
+	githubtarget "github.com/aresowj/minao/internal/integration/github/target"
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/provider"
@@ -36,7 +34,7 @@ type runFix struct {
 type preparedReview struct {
 	source    review.InputSource
 	request   review.ReviewRequest
-	publisher *cliPublisher
+	publisher review.Publisher
 	fix       runFix
 	skip      *review.ReviewResult
 	closeFn   func()
@@ -289,156 +287,61 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	}, nil
 }
 
+// preparePullRequest is the compatibility shim from --pr flags to the GitHub
+// change-target adapter. Local material and Git preparation remain CLI-local
+// until their own target adapter lands.
 func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {
 	client, err := a.githubClient()
 	if err != nil {
 		return nil, err
 	}
-	repository, err := a.resolveRepository(ctx, opts.Repo)
-	if err != nil {
-		return nil, err
-	}
-	pr, err := intake.FetchPullRequest(ctx, client, repository, opts.PR)
-	if err != nil {
-		return nil, err
-	}
-	if pr.Fork || !pr.TrustedHead() {
-		return nil, review.WrapError(review.ClassUnsupported, "cli.pr",
-			errors.New("refusing to review a fork or untrusted PR head"))
-	}
-	originURL, _ := gitRemoteOrigin(ctx, a.WorkDir())
-	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
-		SourceDir:           a.WorkDir(),
-		HeadOID:             pr.HeadSHA,
-		BaseOID:             pr.BaseSHA,
-		OriginURL:           safeOriginURL(originURL),
-		PushToken:           strings.TrimSpace(a.firstEnv("MINAO_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")),
-		TempParent:          a.opts.TempParent,
-		ScrubOpenCodeConfig: true,
+	preparer := githubtarget.NewPreparer(githubtarget.Options{
+		Client:        client,
+		Config:        &cfg,
+		Registry:      reg,
+		Discovery:     a.Discovery(),
+		FreshOpenCode: bs.freshOpenCode,
+		RepoDir:       a.WorkDir(),
+		TempParent:    a.opts.TempParent,
+		Environ:       a.environ(),
+		Now:           a.now,
 	})
+	repository, err := preparer.ResolveRepository(ctx, opts.Repo)
 	if err != nil {
 		return nil, err
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = snapshot.Close()
-		}
-	}()
-	fix := runFix{snapshot: snapshot}
-	var extraLimitations []string
-	if opts.Fix {
-		if err := validateExplicitFixBackend(opts); err != nil {
-			return nil, err
-		}
-		selection, err := cfg.Resolve(ctx, provider.Settings{}, a.Discovery(), provider.CheckOptions{FreshOpenCode: bs.freshOpenCode})
-		if err != nil {
-			return nil, review.WrapError(review.ClassUnavailable, "cli.fix", err)
-		}
-		rp, err := reg.ValidateProvider(selection.Provider)
-		if err != nil {
-			return nil, review.WrapError(review.ClassUnavailable, "cli.fix", err)
-		}
-		backendID := rp.HarnessName
-		if err := validateFixBackend(backendID); err != nil {
-			return nil, err
-		}
-		grant, err := workspace.ResolveAutofix(ctx, workspace.AutofixOptions{
-			RepoDir:  snapshot.Dir(),
-			PRNumber: strconv.Itoa(pr.Number),
-			FetchMetadata: func(context.Context) (policy.PullRequestMetadata, error) {
-				return policy.PullRequestMetadata{
-					HeadRefName:       pr.HeadRef,
-					BaseRefName:       pr.BaseRef,
-					HeadRefOID:        pr.HeadSHA,
-					IsCrossRepository: pr.Fork,
-				}, nil
-			},
-		})
-		if err != nil {
-			return nil, err
-		}
-		if grant.AllowFix {
-			grant, err = snapshot.EnableFix(ctx, workspace.FixRequest{
-				Requested:  true,
-				Authorized: true,
-				BackendID:  backendID,
-				Grant:      grant,
-			})
-			if err != nil {
-				return nil, err
-			}
-		}
-		if grant.AllowFix && snapshot.FixEnabled() {
-			fix.state = fixState{enabled: true, grant: grant}
-		} else {
-			reason := strings.TrimSpace(snapshot.DenyReason())
-			if reason == "" {
-				if strings.TrimSpace(grant.DenyReason) != "" {
-					reason = grant.DenyReason
-				} else if grant.Reason != "" {
-					reason = string(grant.Reason)
-				} else {
-					reason = "auto-fix was not authorized for this target"
-				}
-			}
-			extraLimitations = append(extraLimitations, "auto-fix disabled: "+reason)
-		}
+	prepareOptions := app.PrepareOptions{
+		RequestID: preparer.NewRequestID(),
+		Publish:   opts.Publish,
+		Fix:       opts.Fix,
+		Reviewers: append([]string(nil), opts.Reviewers...),
 	}
-	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{})
+	if opts.InstructionsSet {
+		prepareOptions.Instructions = strings.TrimSpace(opts.Instructions)
+	}
+	prepared, err := preparer.Prepare(ctx, app.TargetSpec{
+		Kind: app.TargetKindChange,
+		Change: &app.ChangeTarget{
+			IntegrationID: githubtarget.IntegrationID,
+			Host:          githubtarget.DefaultHost,
+			Project:       repository,
+			ChangeID:      strconv.Itoa(opts.PR),
+		},
+	}, prepareOptions)
 	if err != nil {
 		return nil, err
 	}
-	scope, err := resolver.Resolve(ctx, gitinput.ScopeRequest{
-		HeadSHA:  pr.HeadSHA,
-		BaseSHA:  pr.BaseSHA,
-		BaseName: pr.BaseRef,
-		Event:    gitinput.EventManual,
-	})
-	if err != nil {
-		return nil, err
+	fix := runFix{snapshot: prepared.Snapshot}
+	if prepared.FixEnabled() {
+		fix.state = fixState{enabled: true, grant: prepared.FixGrant}
 	}
-	if scope.Skip {
-		ok = true
-		_ = snapshot.Close()
-		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: scope.Reason}
-		return &preparedReview{skip: &skip, closeFn: func() {}}, nil
-	}
-	source := review.InputSource(scopeSource{
-		scope:       scope,
-		workspace:   snapshot.Dir(),
-		limitations: extraLimitations,
-	})
-	subject := fmt.Sprintf("pull request #%d", pr.Number)
-	request, err := a.buildRequest(opts, repository, pr.Title, subject, map[string]string{
-		"input_mode": "pr",
-		"pr_number":  strconv.Itoa(pr.Number),
-	})
-	if err != nil {
-		return nil, err
-	}
-	var pub *cliPublisher
-	if opts.Publish {
-		pub, err = newCLIPublisher(publish.PublisherOptions{
-			Client:          client,
-			Repository:      pr.Repository,
-			PRNumber:        pr.Number,
-			ExpectedHeadSHA: pr.HeadSHA,
-			Reviewers:       append([]string(nil), opts.Reviewers...),
-			Trigger:         "manual",
-			Actor:           a.Getenv("GITHUB_ACTOR"),
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	ok = true
 	return &preparedReview{
-		source:    source,
-		request:   request,
-		publisher: pub,
+		source:    prepared.Source,
+		request:   prepared.Request,
+		publisher: prepared.Publisher,
 		fix:       fix,
-		closeFn:   func() { _ = snapshot.Close() },
+		skip:      prepared.Skip,
+		closeFn:   func() { _ = prepared.Close() },
 	}, nil
 }
 
@@ -525,93 +428,6 @@ func (a *App) githubClient() (*intake.Client, error) {
 	return client, nil
 }
 
-func (a *App) resolveRepository(ctx context.Context, explicit string) (string, error) {
-	if strings.TrimSpace(explicit) != "" {
-		if _, err := intake.RepositoryPath(explicit); err != nil {
-			return "", review.WrapError(review.ClassInvalidRequest, "cli.github", err)
-		}
-		return strings.TrimSpace(explicit), nil
-	}
-	if envRepo := strings.TrimSpace(a.Getenv("GITHUB_REPOSITORY")); envRepo != "" {
-		if _, err := intake.RepositoryPath(envRepo); err != nil {
-			return "", review.WrapError(review.ClassInvalidRequest, "cli.github", err)
-		}
-		return envRepo, nil
-	}
-	remote, err := gitRemoteOrigin(ctx, a.WorkDir())
-	if err == nil {
-		if repo, ok := repositoryFromRemote(remote); ok {
-			return repo, nil
-		}
-	}
-	return "", review.WrapError(review.ClassInvalidRequest, "cli.github",
-		errors.New("--pr requires --repo, GITHUB_REPOSITORY, or a GitHub origin remote"))
-}
-
-func gitRemoteOrigin(ctx context.Context, repoDir string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "remote", "get-url", "origin")
-	env := rt.BaseEnvironment(os.Environ())
-	cmd.Env = append(env, "GIT_TERMINAL_PROMPT=0")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-func safeOriginURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.ContainsAny(trimmed, "\x00\r\n") {
-		return ""
-	}
-	if strings.Contains(trimmed, "://") {
-		parsed, err := url.Parse(trimmed)
-		if err != nil || parsed.User != nil || parsed.Scheme == "" || parsed.Host == "" {
-			return ""
-		}
-	}
-	return trimmed
-}
-
-func repositoryFromRemote(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", false
-	}
-	var path string
-	if strings.Contains(trimmed, "://") {
-		parsed, err := url.Parse(trimmed)
-		if err != nil || parsed.User != nil {
-			return "", false
-		}
-		path = strings.Trim(parsed.Path, "/")
-		if parsed.Hostname() != "github.com" {
-			return "", false
-		}
-	} else if idx := strings.IndexByte(trimmed, ':'); idx > 0 && strings.Contains(trimmed[:idx], "github.com") {
-		hostPart := trimmed[:idx]
-		if at := strings.LastIndexByte(hostPart, '@'); at >= 0 {
-			hostPart = hostPart[at+1:]
-		}
-		if hostPart != "github.com" {
-			return "", false
-		}
-		path = strings.Trim(trimmed[idx+1:], "/")
-	} else {
-		return "", false
-	}
-	path = strings.TrimSuffix(path, ".git")
-	parts := strings.Split(path, "/")
-	if len(parts) < 2 {
-		return "", false
-	}
-	repo := parts[len(parts)-2] + "/" + parts[len(parts)-1]
-	if _, err := intake.RepositoryPath(repo); err != nil {
-		return "", false
-	}
-	return repo, true
-}
-
 type workspaceSource struct {
 	base      review.InputSource
 	workspace string
@@ -656,92 +472,6 @@ func (s attachmentSource) Collect(ctx context.Context, request review.ReviewRequ
 		return review.ReviewContext{}, review.WrapError(review.ClassInvalidRequest, "cli.attach", err)
 	}
 	return collected, nil
-}
-
-type scopeSource struct {
-	scope       gitinput.ScopeResult
-	workspace   string
-	limitations []string
-}
-
-func (s scopeSource) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
-	if err := ctx.Err(); err != nil {
-		return review.ReviewContext{}, sourceContextError("cli.scope", err)
-	}
-	collected := changesContext(s.scope.Changes)
-	collected.Workspace = s.workspace
-	collected.Git = &review.GitScope{
-		BaseSHA: s.scope.BaseSHA,
-		HeadSHA: s.scope.HeadSHA,
-	}
-	collected.Limitations = append(collected.Limitations, s.limitations...)
-	if err := collected.Validate(); err != nil {
-		return review.ReviewContext{}, err
-	}
-	return collected, nil
-}
-
-func changesContext(changes gitinput.ChangeSet) review.ReviewContext {
-	files := "(no reviewable changes)"
-	if len(changes.Files) > 0 {
-		files = strings.Join(changes.Files, "\n")
-	}
-	collected := review.ReviewContext{}
-	collected.Text = append(collected.Text, review.LabeledText{Label: "git:changed-files", Text: files})
-	if changes.Stat != "" {
-		collected.Text = append(collected.Text, review.LabeledText{Label: "git:stat", Text: changes.Stat})
-	}
-	if changes.Diff != "" {
-		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: changes.Diff})
-	}
-	return collected
-}
-
-func sourceContextError(op string, err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return review.WrapError(review.ClassTimeout, op, err)
-	}
-	return review.WrapError(review.ClassCanceled, op, err)
-}
-
-type cliPublisher struct {
-	pub       *publish.Publisher
-	outcome   publish.PublishOutcome
-	published bool
-}
-
-func newCLIPublisher(opts publish.PublisherOptions) (*cliPublisher, error) {
-	pub, err := publish.NewPublisher(opts)
-	if err != nil {
-		return nil, review.WrapError(review.ClassInvalidRequest, "cli.publish", err)
-	}
-	return &cliPublisher{pub: pub}, nil
-}
-
-func (p *cliPublisher) Publish(ctx context.Context, request review.ReviewRequest, result review.ReviewResult) error {
-	p.pub.SetMetadata(metadataForResult(result))
-	outcome, err := p.pub.PublishWithOutcome(ctx, request, result)
-	p.outcome = outcome
-	p.published = outcome.ReviewSubmitted || outcome.StatusUpdated
-	return err
-}
-
-func metadataForResult(result review.ReviewResult) publish.RunMetadata {
-	var meta publish.RunMetadata
-	for i := len(result.Attempts) - 1; i >= 0; i-- {
-		attempt := result.Attempts[i]
-		if attempt.Backend == "" && attempt.Model.ID == "" && attempt.Model.Provider == "" && attempt.Model.Effort == "" {
-			continue
-		}
-		meta = publish.RunMetadata{
-			Provider: attempt.Model.Provider,
-			Harness:  attempt.Backend,
-			Model:    attempt.Model.ID,
-			Effort:   attempt.Model.Effort,
-		}
-		break
-	}
-	return meta
 }
 
 type progressObserver struct {

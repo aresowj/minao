@@ -448,6 +448,18 @@ var safeEnvNames = map[string]bool{
 	"TZ":         true,
 }
 
+// CloneEnv returns a copy of source while preserving the distinction between a
+// nil slice and an explicitly empty one. Callers use a non-nil empty source to
+// disable host environment fallback.
+func CloneEnv(source []string) []string {
+	if source == nil {
+		return nil
+	}
+	cloned := make([]string, len(source))
+	copy(cloned, source)
+	return cloned
+}
+
 // BaseEnvironment returns a minimal allowlisted environment from source with
 // no credentials, profile paths, or executable settings.
 func BaseEnvironment(source []string) []string {

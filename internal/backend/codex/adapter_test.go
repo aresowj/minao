@@ -1411,3 +1411,44 @@ func main() {
 	os.Exit(rec.Exit)
 }
 `
+
+func TestExplicitlyEmptySourceIgnoresHostEnvironment(t *testing.T) {
+	hostSecrets := map[string]string{
+		"OPENAI_API_KEY":   "host-codex-openai-secret",
+		"CODEX_API_KEY":    "host-codex-key-secret",
+		"DEEPSEEK_API_KEY": "host-codex-deepseek-secret",
+	}
+	for name, value := range hostSecrets {
+		t.Setenv(name, value)
+	}
+	backend, err := New(Options{
+		Source:     []string{},
+		Home:       t.TempDir(),
+		TempParent: t.TempDir(),
+		Auth: AuthOptions{
+			EnvNames: []string{"OPENAI_API_KEY", "CODEX_API_KEY", "DEEPSEEK_API_KEY"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if backend.source == nil || len(backend.source) != 0 {
+		t.Fatalf("source = %#v, want non-nil empty slice", backend.source)
+	}
+	env, err := backend.buildBaseEnvironment()
+	if err != nil {
+		t.Fatalf("buildBaseEnvironment: %v", err)
+	}
+	defer env.Close()
+	childEnv := env.Env()
+	for name, value := range hostSecrets {
+		if got, ok := env.Lookup(name); ok && got != "" {
+			t.Errorf("child environment forwarded host %s = %q", name, got)
+		}
+		for _, entry := range childEnv {
+			if strings.Contains(entry, value) {
+				t.Errorf("child environment leaked host credential via %q", entry)
+			}
+		}
+	}
+}

@@ -98,7 +98,7 @@ func NewRunner(opts Options) *Runner {
 	if opts.Environ == nil {
 		opts.Environ = os.Environ()
 	} else {
-		opts.Environ = append([]string(nil), opts.Environ...)
+		opts.Environ = rt.CloneEnv(opts.Environ)
 	}
 	if opts.Stdout == nil {
 		opts.Stdout = io.Discard

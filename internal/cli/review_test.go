@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -406,6 +408,18 @@ type prTransportRecord struct {
 	Body   string
 }
 
+type rewriteTransport struct {
+	base   http.RoundTripper
+	target *url.URL
+}
+
+func (t *rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.URL.Scheme = t.target.Scheme
+	clone.URL.Host = t.target.Host
+	return t.base.RoundTrip(clone)
+}
+
 func TestReviewPRTransportPublishAndNonPublishingDefault(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	var mu sync.Mutex
@@ -531,6 +545,71 @@ func TestReviewPRTransportPublishAndNonPublishingDefault(t *testing.T) {
 	}
 }
 
+func TestReviewPRExplicitlyEmptyEnvironmentIgnoresHostGitHubEnv(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	gitCLI(t, repo.dir, "remote", "set-url", "origin", "https://github.com/example/review.git")
+	t.Setenv("GITHUB_REPOSITORY", "host/repo")
+	t.Setenv("GITHUB_TOKEN", "host-secret")
+
+	var mu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls/42") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Empty environment", "user": map[string]any{"login": "octocat"},
+				"head":              map[string]any{"sha": repo.headOID, "ref": "feat/pr", "repo": map[string]any{"full_name": "example/review"}},
+				"base":              map[string]any{"sha": repo.baseOID, "ref": "main", "repo": map[string]any{"full_name": "example/review"}},
+				"isCrossRepository": false,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"unexpected request"}`))
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
+	}
+	reg, err := provider.DefaultRegistry()
+	if err != nil {
+		t.Fatalf("DefaultRegistry: %v", err)
+	}
+	opts := Options{
+		Environ:    []string{},
+		WorkDir:    repo.dir,
+		TempParent: t.TempDir(),
+		Config: &provider.Config{
+			Registry: reg,
+			Settings: provider.Settings{
+				Provider: "commandcode",
+				Model:    "commandcode/deepseek/deepseek-v4.1-flash",
+			},
+		},
+		Discovery:  allAuthDiscovery(t),
+		Backends:   map[string]review.Backend{"commandcode": &testBackend{id: "opencode"}},
+		HTTPClient: &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, target: target}},
+	}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--provider", "commandcode",
+		"--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --pr empty env = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("empty env PR result = %+v", result)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 1 || requests[0] != "GET /repos/example/review/pulls/42" {
+		t.Fatalf("empty env PR requests = %v, want only GET /repos/example/review/pulls/42", requests)
+	}
+}
+
 func headOIDForTest(t *testing.T, dir string) string {
 	t.Helper()
 	return gitCLI(t, dir, "rev-parse", "HEAD")
@@ -631,6 +710,57 @@ func TestReviewPRGuardedFixUsesSnapshotAndCleansUp(t *testing.T) {
 	}
 	if _, err := os.Stat(request.Context.Workspace); !os.IsNotExist(err) {
 		t.Fatalf("guarded fix workspace was not cleaned up: %v", err)
+	}
+}
+
+func TestReviewPRResolvesRepositoryFromGitHubOriginRemote(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	gitCLI(t, repo.dir, "remote", "set-url", "origin", "https://github.com/example/review.git")
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/repos/example/review/pulls/42" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Remote resolved", "user": map[string]any{"login": "octocat"},
+				"head":              map[string]any{"sha": repo.headOID, "ref": "feat/pr", "repo": map[string]any{"full_name": "example/review"}},
+				"base":              map[string]any{"sha": repo.baseOID, "ref": "main", "repo": map[string]any{"full_name": "example/review"}},
+				"isCrossRepository": false,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	}))
+	defer server.Close()
+
+	opts := isolatedOptions(t, "MINAO_GITHUB_API_URL="+server.URL)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --pr remote = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted {
+		t.Fatalf("remote PR result = %+v", result)
+	}
+	request := backend.captured()[0]
+	if request.Context.Git == nil || request.Context.Workspace == "" {
+		t.Fatalf("remote PR context = %+v", request.Context)
+	}
+	if _, err := os.Stat(request.Context.Workspace); !os.IsNotExist(err) {
+		t.Fatalf("remote PR workspace leaked: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if requests != 1 {
+		t.Fatalf("remote PR made %d requests, want 1", requests)
 	}
 }
 

@@ -1604,3 +1604,49 @@ func readInstallMarkerRaw(path string) (installMarker, bool, bool) {
 	}
 	return marker, true, marker.Spec == "@opencode/cli@2.4.2"
 }
+
+func TestExplicitlyEmptySourceIgnoresHostEnvironment(t *testing.T) {
+	hostPath := filepath.Join(t.TempDir(), "host-bin")
+	hostSecrets := map[string]string{
+		"DEEPSEEK_API_KEY":   "host-opencode-deepseek-secret",
+		"OPENCODE_API_KEY":   "host-opencode-key-secret",
+		"OPENROUTER_API_KEY": "host-opencode-openrouter-secret",
+	}
+	for name, value := range hostSecrets {
+		t.Setenv(name, value)
+	}
+	t.Setenv("PATH", hostPath)
+	backend, err := New(Config{
+		Source:     []string{},
+		Forward:    []string{"DEEPSEEK_API_KEY", "OPENCODE_API_KEY", "OPENROUTER_API_KEY"},
+		TempParent: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if source := backend.effectiveSource(); source == nil || len(source) != 0 {
+		t.Fatalf("effectiveSource() = %#v, want non-nil empty slice", source)
+	}
+	if got := backend.effectivePathEnv(); got != "" {
+		t.Fatalf("effectivePathEnv() = %q, want empty for explicit empty source", got)
+	}
+	env, err := backend.buildEnvironment()
+	if err != nil {
+		t.Fatalf("buildEnvironment: %v", err)
+	}
+	defer env.Close()
+	if path, ok := env.Lookup("PATH"); ok && strings.Contains(path, hostPath) {
+		t.Errorf("child environment leaked host PATH via %q", path)
+	}
+	childEnv := env.Env()
+	for name, value := range hostSecrets {
+		if got, ok := env.Lookup(name); ok && got != "" {
+			t.Errorf("child environment forwarded host %s = %q", name, got)
+		}
+		for _, entry := range childEnv {
+			if strings.Contains(entry, value) {
+				t.Errorf("child environment leaked host credential via %q", entry)
+			}
+		}
+	}
+}

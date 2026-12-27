@@ -1600,3 +1600,23 @@ func TestPrepareRejectsCustomReviewLabelMappingBeforeSideEffects(t *testing.T) {
 		t.Fatalf("backend calls = %d, want 0", h.backend.callCount())
 	}
 }
+
+func TestNewRunnerPreservesExplicitlyEmptyEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "host/repo")
+	t.Setenv("GITHUB_TOKEN", "host-secret")
+
+	runner := NewRunner(Options{Environ: []string{}})
+	if runner.opts.Environ == nil || len(runner.opts.Environ) != 0 {
+		t.Fatalf("explicit empty Environ = %#v, want non-nil empty slice", runner.opts.Environ)
+	}
+	if got := runner.env("GITHUB_REPOSITORY"); got != "" {
+		t.Fatalf("explicit empty environment read host GITHUB_REPOSITORY = %q", got)
+	}
+	if got := runner.env("GITHUB_TOKEN"); got != "" {
+		t.Fatalf("explicit empty environment read host GITHUB_TOKEN = %q", got)
+	}
+	defaultRunner := NewRunner(Options{})
+	if got := defaultRunner.env("GITHUB_REPOSITORY"); got != "host/repo" {
+		t.Fatalf("nil environment GITHUB_REPOSITORY = %q, want host/repo", got)
+	}
+}

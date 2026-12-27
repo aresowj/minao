@@ -187,6 +187,28 @@ func runCLIWithOptions(t *testing.T, opts Options, args ...string) (int, string,
 	return code, stdout.String(), stderr.String()
 }
 
+func TestNewAppPreservesExplicitlyEmptyEnvironment(t *testing.T) {
+	t.Setenv("GITHUB_REPOSITORY", "host/repo")
+	t.Setenv("GITHUB_TOKEN", "host-secret")
+
+	app, err := NewApp(Options{Environ: []string{}}, nil)
+	if err != nil {
+		t.Fatalf("NewApp: %v", err)
+	}
+	if env := app.Environ(); env == nil || len(env) != 0 {
+		t.Fatalf("Environ() = %#v, want non-nil empty slice", env)
+	}
+	if env := app.environ(); env == nil || len(env) != 0 {
+		t.Fatalf("environ() = %#v, want non-nil empty slice", env)
+	}
+	if got := app.Getenv("GITHUB_REPOSITORY"); got != "" {
+		t.Fatalf("Getenv(GITHUB_REPOSITORY) = %q, want empty", got)
+	}
+	if got := app.Getenv("GITHUB_TOKEN"); got != "" {
+		t.Fatalf("Getenv(GITHUB_TOKEN) = %q, want empty", got)
+	}
+}
+
 func TestRootHelpVersionAndUnknownCommand(t *testing.T) {
 	opts := isolatedOptions(t)
 	code, stdout, stderr := runCLIWithOptions(t, opts, "--help")
