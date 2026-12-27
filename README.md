@@ -149,6 +149,16 @@ Trusted [review profiles](docs/configuration.md#profile-opt-in-and-compatibility
 can select models, fallbacks, focus, criteria, and limits. Review material
 and forge events cannot supply executable code, credentials, or policy.
 
+## Coding agents
+
+Give your agent [skills.md](skills.md) to run independent Minao reviews and
+verify findings. For agents that load skills from a directory, copy it to
+`minao/SKILL.md` under the agent’s skills directory. The agent needs access
+to the [installed CLI](#install) and a [configured provider](#prerequisites--auth).
+
+Try asking “Use Minao to review only my staged changes. Verify each finding
+against the code and report it without editing or publishing.”
+
 ## GitHub Actions
 
 Both workflows download Minao without checking out its source. Public
