@@ -24,7 +24,12 @@ func TestReferenceWorkflowCompatibility(t *testing.T) {
 	checks := []string{
 		`run-name: "On-Demand PR Review · PR #${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}"`,
 		"issue_comment:\n    types: [created]",
-		"pull_request:\n    types: [opened, synchronize, labeled, ready_for_review, closed]",
+		"pull_request:\n    types: [opened, synchronize, labeled, ready_for_review, edited, closed]",
+		"github.event.changes.base.ref.from != null",
+		"vars.PR_REVIEW_BASE_BRANCH || github.event.repository.default_branch",
+		`base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.base.ref')`,
+		`if [[ "$base" != "$REVIEW_BASE" ]]; then`,
+		`jq '.action = "opened"' "$GITHUB_EVENT_PATH"`,
 		"workflow_dispatch:",
 		"pr_number:",
 		"provider:",

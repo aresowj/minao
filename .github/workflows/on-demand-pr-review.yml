@@ -7,7 +7,7 @@ on:
   issue_comment:
     types: [created]
   pull_request:
-    types: [opened, synchronize, labeled, ready_for_review, closed]
+    types: [opened, synchronize, labeled, ready_for_review, edited, closed]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -50,7 +50,7 @@ jobs:
     # already in flight or started within the window. A review of a different
     # commit never suppresses the new commit's review.
     name: Debounce synchronize reviews
-    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == (vars.PR_REVIEW_BASE_BRANCH || github.event.repository.default_branch) && !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux]
     timeout-minutes: 5
     concurrency:
@@ -127,6 +127,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && github.event.action == 'closed') ||
       (
+        (github.event.action != 'edited' || github.event.changes.base.ref.from != null) &&
         (github.event_name != 'pull_request' || (github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) &&
         (github.event_name != 'issue_comment' || (github.event.issue.pull_request != null && github.event.issue.user.login != 'dependabot[bot]' && github.event.comment.user.type != 'Bot' && !endsWith(github.actor, '[bot]') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) && startsWith(github.event.comment.body, '/review')))
       )
@@ -134,12 +135,24 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       should_run: ${{ steps.decide.outputs.should_run }}
       concurrency_group: ${{ steps.decide.outputs.concurrency_group }}
     steps:
       - *trusted
       - *install
+
+      # The pinned CLI handles opened events, including the draft check.
+      - &retarget
+        name: Treat a base change as a newly opened PR
+        if: github.event_name == 'pull_request' && github.event.action == 'edited'
+        shell: bash
+        env:
+          TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}
+        run: |
+          jq '.action = "opened"' "$GITHUB_EVENT_PATH" > "$TRUSTED_DIR/retarget.json"
+          echo "REVIEW_EVENT_PATH=$TRUSTED_DIR/retarget.json" >> "$GITHUB_ENV"
 
       - name: Evaluate the review trigger
         id: decide
@@ -148,7 +161,9 @@ jobs:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           EVENT_NAME: ${{ github.event_name }}
           PR_ACTION: ${{ github.event.action }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}
+          REVIEW_BASE: ${{ vars.PR_REVIEW_BASE_BRANCH || github.event.repository.default_branch }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == "pull_request" && "$PR_ACTION" == "closed" ]]; then
@@ -158,7 +173,15 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          "$MINAO_BIN" ci gate --github-output
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 1
+          # Check the live base for every trigger, including comments and dispatch.
+          base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.base.ref')
+          [[ -n "$base" && -n "$REVIEW_BASE" ]] || exit 1
+          if [[ "$base" != "$REVIEW_BASE" ]]; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          "$MINAO_BIN" ci gate --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
 
       - name: Clean up trusted reviewer
         if: always()
@@ -217,6 +240,8 @@ jobs:
       - *trusted
       - *install
 
+      - *retarget
+
       - name: Checkout consumer policy (default branch)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -243,7 +268,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          "$MINAO_BIN" ci gate --resolve-head --github-output
+          "$MINAO_BIN" ci gate --resolve-head --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -302,7 +327,7 @@ jobs:
           PR_REVIEW_INSTALL_SKILLS: "true"
         run: |
           set -euo pipefail
-          "$MINAO_BIN" ci prepare \
+          "$MINAO_BIN" ci prepare --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}" \
             --state-dir "$MINAO_STATE_DIR" \
             --trusted-root "${MINAO_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \

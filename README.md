@@ -170,6 +170,10 @@ before enabling a workflow. Publishing and guarded fixes require explicit opt-in
 - **Advanced on-demand** — Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
   and [configure the version and SHA-256 pins](docs/release.md#configuring-the-advanced-consumer-workflow)
   before enabling it (`MINAO_RELEASE_TOKEN` is only for private forks or mirrors).
+  Automatic reviews, `/review`, and manual dispatch only review PRs targeting
+  the repository default branch. Set the Actions variable `PR_REVIEW_BASE_BRANCH`
+  to choose another branch. Retargeting a non-draft PR to that branch triggers
+  a review.
   See the [Claude composite action](actions/claude/action.yml) for Claude support.
 
 ## Documentation

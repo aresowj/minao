@@ -524,7 +524,7 @@ func TestReferenceWorkflowPreservesWContractAndTrustedComposite(t *testing.T) {
 	for _, want := range []string{
 		`run-name: "On-Demand PR Review · PR #${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}"`,
 		"issue_comment:\n    types: [created]",
-		"pull_request:\n    types: [opened, synchronize, labeled, ready_for_review, closed]",
+		"pull_request:\n    types: [opened, synchronize, labeled, ready_for_review, edited, closed]",
 		"workflow_dispatch:",
 		"\n  debounce:\n",
 		"\n  gate:\n",
