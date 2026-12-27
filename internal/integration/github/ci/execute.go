@@ -102,7 +102,6 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	}
 
 	baseSettings := provider.Settings{
-		Profile:  state.Profile,
 		Provider: state.Provider,
 		Model:    state.Model,
 		Effort:   state.Effort,
@@ -210,9 +209,18 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	wrappedPub := &ciPublisher{pub: pub}
 	observer := r.newObserver()
 
-	profile, err := cfg.ActiveProfile()
-	if err != nil {
-		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".profile", err)
+	var profile *provider.ResolvedProfile
+	if state.Profile != "" {
+		if state.ProfileSnapshot == nil {
+			return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".profile",
+				errors.New("prepared profile snapshot is missing"))
+		}
+		resolved := state.ProfileSnapshot.resolvedProfile()
+		profile = &resolved
+	}
+	profileName := ""
+	if profile != nil {
+		profileName = state.Profile
 	}
 	promptOptions := engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions}
 	if profile != nil {
@@ -227,6 +235,8 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		Publisher:   wrappedPub,
 		Diagnostics: r.opts.Stderr,
 		Observer:    observer,
+		Profile:     profile,
+		ProfileName: profileName,
 		Prompt:      promptOptions,
 	}
 	if actionMode {
@@ -256,6 +266,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	}
 	runOpts := engine.RunOptions{
 		Profile:          profile,
+		ProfileName:      profileName,
 		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
 		StepBudget:       stepBudget,
 		TimeoutOverride:  req.TimeoutOverride,

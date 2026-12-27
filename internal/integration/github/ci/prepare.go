@@ -394,11 +394,17 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	state.AuthMode = authMode
 	var profile *provider.ResolvedProfile
 	if selectedName := strings.TrimSpace(cfg.Settings.Profile); selectedName != "" {
-		profile, err = cfg.ActiveProfile()
-		if err != nil {
-			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.profile", err)
+		active, activeErr := cfg.ActiveProfile()
+		if activeErr != nil {
+			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.profile", activeErr)
 		}
 		state.Profile = selectedName
+		if active != nil {
+			canonical := active.Clone()
+			canonical.Effort = strings.TrimSpace(effort)
+			profile = &canonical
+			state.ProfileSnapshot = snapshotProfile(selectedName, canonical)
+		}
 	}
 	repoProvider, repoModel := cfg.RepoOverride()
 	state.ProfileRoute = profile != nil && repoProvider == "" && repoModel == "" &&
