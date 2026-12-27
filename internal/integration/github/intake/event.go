@@ -44,65 +44,8 @@ var (
 	ErrUnsupportedReviewFlag = errors.New("Unsupported /review flag")
 	ErrLabelNotMapped        = errors.New("Label is not mapped to a provider")
 	ErrUnsupportedEvent      = errors.New("Unsupported event")
+	ErrUnauthorizedComment   = errors.New("Comment is not authorized to trigger a review")
 )
-
-var supportedProviders = []string{
-	"anthropic",
-	"commandcode",
-	"deepseek",
-	"opencode",
-	"opencode-go",
-	"openrouter",
-}
-
-var supportedProviderSet = map[string]bool{
-	"anthropic":   true,
-	"commandcode": true,
-	"deepseek":    true,
-	"opencode":    true,
-	"opencode-go": true,
-	"openrouter":  true,
-}
-
-var reviewLabelProviders = map[string]string{
-	"ai-review:anthropic":   "anthropic",
-	"ai-review:deepseek":    "deepseek",
-	"ai-review:commandcode": "commandcode",
-	"ai-review:opencode":    "opencode",
-	"ai-review:opencode-go": "opencode-go",
-	"ai-review:openrouter":  "openrouter",
-}
-
-// SupportedProviders returns the provider identifiers accepted from trusted
-// trigger configuration. The returned slice is a copy.
-func SupportedProviders() []string {
-	return append([]string(nil), supportedProviders...)
-}
-
-// IsSupportedProvider reports whether provider names an allowed provider.
-func IsSupportedProvider(provider string) bool {
-	return supportedProviderSet[provider]
-}
-
-// ReviewLabelProviders returns a copy of the ai-review:<provider> label map.
-func ReviewLabelProviders() map[string]string {
-	out := make(map[string]string, len(reviewLabelProviders))
-	for label, provider := range reviewLabelProviders {
-		out[label] = provider
-	}
-	return out
-}
-
-// ProviderForReviewLabel maps a trusted PR label to its provider. The generic
-// "ai-review" label returns an empty provider with ok true, meaning the
-// default/repository provider should be used.
-func ProviderForReviewLabel(label string) (provider string, ok bool) {
-	if label == "ai-review" {
-		return "", true
-	}
-	provider, ok = reviewLabelProviders[label]
-	return provider, ok
-}
 
 // Comment carries the normalized issue_comment fields needed by the gate.
 type Comment struct {
@@ -377,13 +320,12 @@ func EvaluateGate(event Event) GateDecision {
 	cancelInFlight := false
 	switch event.Name {
 	case EventIssueComment:
-		associationOK := event.Comment.AuthorAssociation == "OWNER" ||
-			event.Comment.AuthorAssociation == "MEMBER" ||
-			event.Comment.AuthorAssociation == "COLLABORATOR"
+		// Keep this check in sync with TriggerPolicy, which is constrained to
+		// the same fixed gate association set.
 		if event.IssueIsPullRequest &&
 			event.Comment.UserType != "Bot" &&
 			!strings.HasSuffix(event.Actor, "[bot]") &&
-			associationOK &&
+			gateCommentAssociations[event.Comment.AuthorAssociation] &&
 			strings.HasPrefix(event.Comment.Body, "/review") {
 			shouldRun = true
 			groupTrigger = true
@@ -409,7 +351,7 @@ func EvaluateGate(event Event) GateDecision {
 				}
 			}
 		case ActionLabeled:
-			if event.Label == "ai-review" || strings.HasPrefix(event.Label, "ai-review:") {
+			if isGateReviewLabel(event.Label) {
 				shouldRun = true
 				groupTrigger = true
 				trigger = TriggerLabel
@@ -446,16 +388,35 @@ type CommentCommand struct {
 
 var reviewCommandLine = regexp.MustCompile(`(?:^|[ \t\r\f\v])/review(?:[ \t\r\f\v]|$)`)
 
-// ParseComment parses the first /review command line from commentBody. The
-// provider defaults to DefaultProvider and is validated against the known
-// providers. Comment-authored model/effort overrides are ignored but flagged.
+// ParseComment parses the first /review command line from commentBody using
+// the legacy default trigger policy. The provider defaults to DefaultProvider
+// and is validated against the known providers. Comment-authored model/effort
+// overrides are ignored but flagged.
 func ParseComment(commentBody string) (CommentCommand, error) {
-	return ParseCommentWithDefault(commentBody, DefaultProvider)
+	policy, err := legacyDefaultTriggerPolicy()
+	if err != nil {
+		return CommentCommand{}, err
+	}
+	return ParseCommentWithPolicy(commentBody, policy)
 }
 
 // ParseCommentWithDefault parses a /review comment using defaultProvider when
 // the comment does not explicitly select one.
 func ParseCommentWithDefault(commentBody, defaultProvider string) (CommentCommand, error) {
+	policy, err := legacyDefaultTriggerPolicy()
+	if err != nil {
+		return CommentCommand{}, err
+	}
+	policy, err = policy.withDefaultProvider(defaultProvider)
+	if err != nil {
+		return CommentCommand{}, err
+	}
+	return ParseCommentWithPolicy(commentBody, policy)
+}
+
+// ParseCommentWithPolicy parses a /review command using the trusted trigger
+// policy for provider names, aliases, and default selection.
+func ParseCommentWithPolicy(commentBody string, policy TriggerPolicy) (CommentCommand, error) {
 	var reviewLine string
 	found := false
 	for _, line := range strings.Split(commentBody, "\n") {
@@ -515,14 +476,17 @@ func ParseCommentWithDefault(commentBody, defaultProvider string) (CommentComman
 
 	explicitProvider := selectedProvider != ""
 	if selectedProvider == "" {
-		selectedProvider = defaultProvider
+		selectedProvider = policy.DefaultProvider()
 	}
-	selectedProvider = strings.ToLower(selectedProvider)
-	if !IsSupportedProvider(selectedProvider) {
-		return CommentCommand{}, fmt.Errorf("%w '%s'. Supported providers: %s", ErrUnsupportedProvider, selectedProvider, strings.Join(supportedProviders, ", "))
+	if selectedProvider == "" {
+		return CommentCommand{}, policy.unsupportedProviderError(selectedProvider)
+	}
+	canonical, ok := policy.ResolveProvider(selectedProvider)
+	if !ok {
+		return CommentCommand{}, policy.unsupportedProviderError(selectedProvider)
 	}
 	return CommentCommand{
-		Provider:               selectedProvider,
+		Provider:               canonical,
 		ExplicitProvider:       explicitProvider,
 		IgnoredCommentOverride: ignoredOverride,
 		AutoFix:                autoFix,
@@ -544,10 +508,22 @@ type TriggerResolution struct {
 	IgnoredCommentOverride bool   `json:"ignored_comment_override,omitempty"`
 }
 
-// ResolveTrigger applies the workflow's event-to-configuration rules. Labels
-// must map to an allowed provider; comment model/effort overrides stay empty;
-// workflow_dispatch inputs are the only source of operator overrides.
+// ResolveTrigger applies the workflow's event-to-configuration rules using
+// the legacy default trigger policy.
 func ResolveTrigger(event Event) (TriggerResolution, error) {
+	policy, err := legacyDefaultTriggerPolicy()
+	if err != nil {
+		return TriggerResolution{}, err
+	}
+	return ResolveTriggerWithPolicy(event, policy)
+}
+
+// ResolveTriggerWithPolicy applies the workflow's event-to-configuration
+// rules using the trusted policy. Labels must map to an allowed provider;
+// comment model/effort overrides stay empty; workflow_dispatch inputs are the
+// only source of operator overrides. Comments must carry an allowed
+// association and must not be bots before any provider selection is honored.
+func ResolveTriggerWithPolicy(event Event, policy TriggerPolicy) (TriggerResolution, error) {
 	decision := EvaluateGate(event)
 	res := TriggerResolution{
 		PRNumber: event.Number(),
@@ -555,7 +531,10 @@ func ResolveTrigger(event Event) (TriggerResolution, error) {
 	}
 	switch event.Name {
 	case EventIssueComment:
-		cmd, err := ParseComment(event.Comment.Body)
+		if err := authorizeComment(policy, event); err != nil {
+			return res, err
+		}
+		cmd, err := ParseCommentWithPolicy(event.Comment.Body, policy)
 		if err != nil {
 			return res, err
 		}
@@ -570,7 +549,10 @@ func ResolveTrigger(event Event) (TriggerResolution, error) {
 		case ActionReadyForReview, ActionOpened, ActionSynchronize:
 			// Automatic triggers always use repository/default routing.
 		case ActionLabeled:
-			provider, ok := ProviderForReviewLabel(event.Label)
+			if !isGateReviewLabel(event.Label) {
+				return res, fmt.Errorf("%w: %q", ErrLabelNotMapped, event.Label)
+			}
+			provider, ok := policy.ProviderForReviewLabel(event.Label)
 			if !ok {
 				return res, fmt.Errorf("%w: %q", ErrLabelNotMapped, event.Label)
 			}
@@ -586,10 +568,11 @@ func ResolveTrigger(event Event) (TriggerResolution, error) {
 	case EventWorkflowDispatch:
 		provider := strings.ToLower(strings.TrimSpace(event.Dispatch.Provider))
 		if provider != "" {
-			if !IsSupportedProvider(provider) {
-				return res, fmt.Errorf("%w '%s'. Supported providers: %s", ErrUnsupportedProvider, provider, strings.Join(supportedProviders, ", "))
+			canonical, ok := policy.ResolveProvider(provider)
+			if !ok {
+				return res, policy.unsupportedProviderError(provider)
 			}
-			res.Provider = provider
+			res.Provider = canonical
 			res.ExplicitProvider = true
 		}
 		res.ModelOverride = event.Dispatch.ModelOverride
@@ -599,4 +582,17 @@ func ResolveTrigger(event Event) (TriggerResolution, error) {
 		return res, fmt.Errorf("%w '%s'", ErrUnsupportedEvent, event.Name)
 	}
 	return res, nil
+}
+
+func authorizeComment(policy TriggerPolicy, event Event) error {
+	if !event.IssueIsPullRequest {
+		return fmt.Errorf("%w: comment is not on a pull request", ErrUnauthorizedComment)
+	}
+	if event.Comment.UserType == "Bot" || strings.HasSuffix(event.Actor, "[bot]") {
+		return fmt.Errorf("%w: bot comments cannot trigger reviews", ErrUnauthorizedComment)
+	}
+	if !policy.AllowsCommentAssociation(event.Comment.AuthorAssociation) {
+		return fmt.Errorf("%w: association %q is not allowed", ErrUnauthorizedComment, event.Comment.AuthorAssociation)
+	}
+	return nil
 }

@@ -35,7 +35,7 @@ func (r *Runner) loadConfig(ctx context.Context, policyRoot, workspaceDir string
 		if cfg.Registry == nil {
 			return provider.Config{}, errors.New("config registry is nil")
 		}
-		return cfg, nil
+		return cfg.ApplyExplicit(explicit)
 	}
 	cfg, err := provider.Load(provider.LoadOptions{
 		ProjectRoot:        workspaceDir,

@@ -335,28 +335,24 @@ func parseEnvBool(name, raw string) (bool, error) {
 func (a *App) loadConfig(explicit provider.Settings) (provider.Config, error) {
 	if a.opts.Config != nil {
 		cfg := *a.opts.Config
-		if cfg.Registry != nil {
-			cfg.Registry = cfg.Registry.Clone()
-		}
-		cfg.Sources = append([]string(nil), cfg.Sources...)
 		if a.opts.Registry != nil {
 			cfg.Registry = a.opts.Registry.Clone()
+		} else if cfg.Registry != nil {
+			cfg.Registry = cfg.Registry.Clone()
 		}
-		if name := strings.TrimSpace(explicit.Profile); name != "" {
-			_, resolved := cfg.ResolvedProfiles[name]
-			raw, defined := cfg.Profiles[name]
-			if !resolved && !defined {
-				return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config",
-					fmt.Errorf("selected profile %q is not defined", name))
+		if cfg.Registry == nil {
+			reg, err := provider.DefaultRegistry()
+			if err != nil {
+				return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", err)
 			}
-			if !resolved {
-				if _, err := provider.ResolveProfile(cfg.Registry, raw); err != nil {
-					return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", fmt.Errorf("profile %q: %w", name, err))
-				}
-			}
-			cfg.Settings.Profile = name
+			cfg.Registry = reg
 		}
-		return cfg, nil
+		cfg.Sources = append([]string(nil), cfg.Sources...)
+		applied, err := cfg.ApplyExplicit(explicit)
+		if err != nil {
+			return provider.Config{}, review.WrapError(review.ClassInvalidRequest, "cli.config", err)
+		}
+		return applied, nil
 	}
 	if len(explicit.ModelOptions) == 0 {
 		if raw := a.firstEnv("MINAO_MODEL_OPTIONS", "PR_REVIEW_MODEL_OPTIONS"); raw != "" {
@@ -695,19 +691,37 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 		profileView["criteriaConfigured"] = strings.TrimSpace(profile.Criteria) != ""
 	}
 	routing := make([]any, 0, len(policy.FallbackList)+1)
-	if profile != nil && (strings.TrimSpace(profile.Provider) != "" || strings.TrimSpace(profile.Model) != "") {
+	repoProvider, repoModel := cfg.RepoOverride()
+	if repoProvider != "" || repoModel != "" {
+		displayProvider, displayModel := repoProvider, repoModel
+		if displayProvider == "" && displayModel != "" {
+			displayProvider = reg.InferProviderForModel(displayModel)
+		}
+		if displayProvider != "" && displayModel == "" {
+			if rp, validateErr := reg.ValidateProvider(displayProvider); validateErr == nil {
+				displayModel = rp.Provider.Model
+			}
+		}
 		routing = append(routing, map[string]any{
-			"provider": profile.Provider,
-			"model":    profile.Model,
+			"provider": displayProvider,
+			"model":    displayModel,
 			"source":   "primary",
 		})
-	}
-	for _, entry := range policy.FallbackList {
-		routing = append(routing, map[string]any{
-			"provider": entry.Provider,
-			"model":    entry.Model,
-			"source":   "fallback",
-		})
+	} else {
+		if profile != nil && (strings.TrimSpace(profile.Provider) != "" || strings.TrimSpace(profile.Model) != "") {
+			routing = append(routing, map[string]any{
+				"provider": profile.Provider,
+				"model":    profile.Model,
+				"source":   "primary",
+			})
+		}
+		for _, entry := range policy.FallbackList {
+			routing = append(routing, map[string]any{
+				"provider": entry.Provider,
+				"model":    entry.Model,
+				"source":   "fallback",
+			})
+		}
 	}
 	limits := map[string]any{
 		"maxAttempts":           policy.MaxAttempts,

@@ -1316,6 +1316,113 @@ func TestExplicitOptInProviderNeedsTrustedConfig(t *testing.T) {
 	})
 }
 
+func writeTrustedOptInProviderConfig(t *testing.T, h *ciHarness) {
+	t.Helper()
+	writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "config.json"), `{
+	  "version": 2,
+	  "providers": {
+	    "custom-http": {
+	      "displayName": "Custom HTTP",
+	      "harness": "http",
+	      "model": "custom-model",
+	      "baseURL": "http://127.0.0.1:9/v1",
+	      "authEnvVars": ["CUSTOM_HTTP_KEY"]
+	    }
+	  },
+	  "aliases": {"local": "custom-http"}
+	}`)
+}
+
+func writeCommentEvent(t *testing.T, h *ciHarness, association, userType, actor, body string) string {
+	t.Helper()
+	return h.writeEvent("comment", map[string]any{
+		"action":     "created",
+		"repository": map[string]any{"full_name": "example/minao"},
+		"issue": map[string]any{
+			"number":       42,
+			"pull_request": map[string]any{"url": "https://api.github.com/repos/example/minao/pulls/42"},
+		},
+		"comment": map[string]any{
+			"body":               body,
+			"author_association": association,
+			"user": map[string]any{
+				"login": actor,
+				"type":  userType,
+			},
+		},
+		"sender": map[string]any{"login": actor},
+	})
+}
+
+func TestPrepareUsesTrustedTriggerPolicyForCustomProvidersAndAliases(t *testing.T) {
+	t.Run("dispatch accepts configured opt-in alias", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		writeTrustedOptInProviderConfig(t, h)
+		eventPath := h.dispatchEvent(map[string]any{"provider": "local"})
+		prepared, err := h.prepare("workflow_dispatch", eventPath)
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if prepared.AuthMode != AuthModeLocal || prepared.Provider != "custom-http" ||
+			prepared.Harness != "http" || prepared.Model != "custom-model" {
+			t.Fatalf("prepared = %+v", prepared)
+		}
+		if len(h.hub.commentPosts()) != 1 {
+			t.Fatalf("status comments = %d, want 1", len(h.hub.commentPosts()))
+		}
+	})
+
+	t.Run("authorized comment accepts configured opt-in alias", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		writeTrustedOptInProviderConfig(t, h)
+		eventPath := writeCommentEvent(t, h, "OWNER", "User", "octocat",
+			"/review provider=local model=comment-model effort=high")
+		prepared, err := h.prepare("issue_comment", eventPath)
+		if err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if prepared.AuthMode != AuthModeLocal || prepared.Provider != "custom-http" ||
+			prepared.Harness != "http" || prepared.Model != "custom-model" || prepared.Effort != "default" {
+			t.Fatalf("prepared = %+v", prepared)
+		}
+		if len(h.hub.commentPosts()) != 1 {
+			t.Fatalf("status comments = %d, want 1", len(h.hub.commentPosts()))
+		}
+	})
+
+	t.Run("unauthorized comment is rejected before status or model", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		writeTrustedOptInProviderConfig(t, h)
+		eventPath := writeCommentEvent(t, h, "NONE", "User", "octocat", "/review provider=local")
+		if _, err := h.prepare("issue_comment", eventPath); err == nil ||
+			!strings.Contains(err.Error(), "not authorized") || review.ErrorClassOf(err) != review.ClassInvalidRequest {
+			t.Fatalf("Prepare unauthorized comment error = %v, want unauthorized invalid request", err)
+		}
+		if len(h.hub.commentPosts()) != 0 || len(h.hub.commentPatches()) != 0 || len(h.hub.reviewPosts()) != 0 {
+			t.Fatalf("rejected comment wrote to GitHub: %+v", h.hub.writes())
+		}
+		if h.backend.callCount() != 0 {
+			t.Fatalf("backend calls = %d, want 0", h.backend.callCount())
+		}
+	})
+
+	t.Run("unknown comment provider is rejected before status or model", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		writeTrustedOptInProviderConfig(t, h)
+		eventPath := writeCommentEvent(t, h, "OWNER", "User", "octocat", "/review provider=not-configured")
+		if _, err := h.prepare("issue_comment", eventPath); err == nil ||
+			!strings.Contains(err.Error(), "Unsupported provider") || review.ErrorClassOf(err) != review.ClassInvalidRequest {
+			t.Fatalf("Prepare unknown provider error = %v, want unsupported provider invalid request", err)
+		}
+		if len(h.hub.commentPosts()) != 0 || len(h.hub.commentPatches()) != 0 || len(h.hub.reviewPosts()) != 0 {
+			t.Fatalf("rejected comment wrote to GitHub: %+v", h.hub.writes())
+		}
+		if h.backend.callCount() != 0 {
+			t.Fatalf("backend calls = %d, want 0", h.backend.callCount())
+		}
+	})
+}
+
 func TestGateAndDebounceReadEventsAsData(t *testing.T) {
 	h := newCIHarness(t, false)
 	closed := h.prEvent("closed", false)
@@ -1454,5 +1561,42 @@ func TestCIProfileFallbackRebuildsBackendForSelectedRouteModel(t *testing.T) {
 	}
 	if h.backend.callCount() != 2 {
 		t.Fatalf("execute calls = %d, want 2", h.backend.callCount())
+	}
+}
+
+func TestPrepareRejectsCustomReviewLabelMappingBeforeSideEffects(t *testing.T) {
+	h := newCIHarness(t, false)
+	writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "config.json"), `{
+	  "version": 2,
+	  "reviewLabels": {"custom-label": "deepseek"}
+	}`)
+	eventPath := h.writeEvent("pr-labeled-custom", map[string]any{
+		"action":     "labeled",
+		"repository": map[string]any{"full_name": "example/minao"},
+		"pull_request": map[string]any{
+			"number": 42,
+			"title":  "Synthetic PR",
+			"draft":  false,
+			"head": map[string]any{
+				"sha": h.hub.headSHA, "ref": "feat/pr",
+				"repo": map[string]any{"full_name": "example/minao"},
+			},
+			"base": map[string]any{
+				"sha": h.hub.baseSHA, "ref": "main",
+				"repo": map[string]any{"full_name": "example/minao"},
+			},
+		},
+		"label":  map[string]any{"name": "custom-label"},
+		"sender": map[string]any{"login": "octocat"},
+	})
+	if _, err := h.prepare("pull_request", eventPath); err == nil ||
+		review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "reviewLabels") {
+		t.Fatalf("Prepare custom label error = %v, want invalid reviewLabels rejection", err)
+	}
+	if len(h.hub.writes()) != 0 {
+		t.Fatalf("rejected custom label wrote to GitHub: %+v", h.hub.writes())
+	}
+	if h.backend.callCount() != 0 {
+		t.Fatalf("backend calls = %d, want 0", h.backend.callCount())
 	}
 }

@@ -93,20 +93,20 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	event.IssueNumber = 0
 	event.PRNumber = prNumber
 
-	trigger, err := intake.ResolveTrigger(event)
-	if err != nil && eventName == intake.EventWorkflowDispatch && errors.Is(err, intake.ErrUnsupportedProvider) && strings.TrimSpace(event.Dispatch.Provider) != "" {
-		// Operator dispatches may explicitly select an opt-in provider profile
-		// from the trusted policy registry; the registry validates the name.
-		trigger = intake.TriggerResolution{
-			PRNumber:         prNumber,
-			Trigger:          intake.TriggerManual,
-			Provider:         strings.ToLower(strings.TrimSpace(event.Dispatch.Provider)),
-			ExplicitProvider: true,
-			ModelOverride:    event.Dispatch.ModelOverride,
-			EffortOverride:   event.Dispatch.EffortOverride,
-			AutoFix:          event.Dispatch.AutoFix,
-		}
-	} else if err != nil {
+	explicitSettings, err := r.envSettings(provider.Settings{})
+	if err != nil {
+		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
+	}
+	cfg, err := r.loadConfig(ctx, policyRoot, workspaceDir, explicitSettings)
+	if err != nil {
+		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
+	}
+	triggerPolicy, err := intake.NewTriggerPolicy(cfg.Registry)
+	if err != nil {
+		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
+	}
+	trigger, err := intake.ResolveTriggerWithPolicy(event, triggerPolicy)
+	if err != nil {
 		return PrepareResult{}, invalid("ci.prepare", "trigger: %v", err)
 	}
 	reviewers, err := parseDispatchReviewers(eventName, payload)
@@ -244,14 +244,6 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		}, nil
 	}
 
-	explicitSettings, err := r.envSettings(provider.Settings{})
-	if err != nil {
-		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
-	}
-	cfg, err := r.loadConfig(ctx, policyRoot, workspaceDir, explicitSettings)
-	if err != nil {
-		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.config", err)
-	}
 	explicitProvider := ""
 	if trigger.ExplicitProvider {
 		explicitProvider = trigger.Provider
@@ -401,7 +393,9 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		state.Profile = selectedName
 		if active != nil {
 			canonical := active.Clone()
-			canonical.Effort = strings.TrimSpace(effort)
+			if override := strings.TrimSpace(trigger.EffortOverride); override != "" {
+				canonical.Effort = override
+			}
 			profile = &canonical
 			state.ProfileSnapshot = snapshotProfile(selectedName, canonical)
 		}

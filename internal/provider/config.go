@@ -285,6 +285,58 @@ func Load(opts LoadOptions) (Config, error) {
 	return config, nil
 }
 
+// ApplyExplicit applies one explicit settings layer on top of an already
+// loaded configuration using Load's precedence: an explicit profile selection
+// contributes its provider, model, and effort before explicit provider, model,
+// and effort fields, which override that profile pair. It returns a copy and
+// updates the profile-selection marker used by RepoOverride.
+func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
+	out := c
+	out.Sources = append([]string(nil), c.Sources...)
+	if out.Registry == nil {
+		return Config{}, fmt.Errorf("config registry is nil")
+	}
+	merged := out.Settings
+	providerFromProfile := out.providerFromProfile
+	if name := strings.TrimSpace(explicit.Profile); name != "" {
+		profile, err := out.resolveProfileSelection(name)
+		if err != nil {
+			return Config{}, err
+		}
+		if profile != nil {
+			merged = mergeSettings(merged, Settings{
+				Provider: profile.Provider,
+				Model:    profile.Model,
+				Effort:   profile.Effort,
+			})
+			if strings.TrimSpace(profile.Provider) != "" || strings.TrimSpace(profile.Model) != "" {
+				providerFromProfile = true
+			}
+		}
+	}
+	if strings.TrimSpace(explicit.Provider) != "" || strings.TrimSpace(explicit.Model) != "" {
+		providerFromProfile = false
+	}
+	merged = mergeSettings(merged, explicit)
+	if selected := strings.TrimSpace(merged.Profile); selected != "" {
+		if _, ok := out.ResolvedProfiles[selected]; !ok {
+			if _, defined := out.Profiles[selected]; !defined {
+				return Config{}, fmt.Errorf("selected profile %q is not defined", selected)
+			}
+		}
+	}
+	normalized, err := normalizeSettings(merged, out.Registry)
+	if err != nil {
+		return Config{}, err
+	}
+	if hasSettingsValues(explicit) {
+		out.Sources = append(out.Sources, "explicit")
+	}
+	out.Settings = normalized
+	out.providerFromProfile = providerFromProfile
+	return out, nil
+}
+
 // LoadDefault returns the embedded defaults with no personal or project
 // configuration.
 func LoadDefault() (Config, error) {

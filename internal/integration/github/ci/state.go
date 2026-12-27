@@ -23,7 +23,11 @@ import (
 
 const (
 	// StateVersion is the versioned schema of serialized CI phase state.
-	StateVersion = "minao.ci.phase/v1"
+	// v2 requires a profile_snapshot whenever a profile is selected.
+	StateVersion = "minao.ci.phase/v2"
+	// legacyStateVersionV1 is the prior schema, still readable so a prepared
+	// v1 state can be migrated from trusted configuration during execute/resume.
+	legacyStateVersionV1 = "minao.ci.phase/v1"
 
 	// StateFileName and StatusHandleFileName are the two durable files kept
 	// inside a per-run state directory. State contains no credentials.
@@ -279,11 +283,12 @@ func SaveState(path string, state *PhaseState) error {
 	if state == nil {
 		return review.WrapError(review.ClassInvalidRequest, "ci.state", errors.New("state is required"))
 	}
-	if err := validateStateFields(state); err != nil {
-		return err
-	}
 	copied := *state
 	copied.Version = StateVersion
+	copied.Integrity = ""
+	if err := validateStateFields(&copied); err != nil {
+		return err
+	}
 	sum, err := checksumState(&copied)
 	if err != nil {
 		return review.WrapError(review.ClassInternal, "ci.state", err)
@@ -359,7 +364,7 @@ func LoadState(path string) (PhaseState, error) {
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return PhaseState{}, review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: trailing data", ErrStateInvalid))
 	}
-	if state.Version != StateVersion {
+	if state.Version != StateVersion && state.Version != legacyStateVersionV1 {
 		return PhaseState{}, review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: unsupported version %q", ErrStateInvalid, state.Version))
 	}
 	got := state.Integrity
@@ -383,7 +388,17 @@ func validateStateFields(state *PhaseState) error {
 	if state.Version == "" {
 		state.Version = StateVersion
 	}
-	if state.Version != StateVersion {
+	switch state.Version {
+	case StateVersion:
+		// Current v2 schema.
+	case legacyStateVersionV1:
+		// Legacy v1 states predate profile snapshots. They are accepted for
+		// migration during execute/resume; the migrated state is always saved
+		// as the current version.
+		if state.ProfileSnapshot != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: profile_snapshot requires state version %s", ErrStateInvalid, StateVersion))
+		}
+	default:
 		return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: unsupported version %q", ErrStateInvalid, state.Version))
 	}
 	switch state.Phase {
@@ -418,7 +433,10 @@ func validateStateFields(state *PhaseState) error {
 	default:
 		return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: invalid auth_mode %q", ErrStateInvalid, state.AuthMode))
 	}
-	if strings.TrimSpace(state.Profile) == "" {
+	if state.Version == legacyStateVersionV1 {
+		// Legacy v1 states carried only the selected profile name. Execute and
+		// resume reconstruct a fail-closed snapshot from trusted configuration.
+	} else if strings.TrimSpace(state.Profile) == "" {
 		if state.ProfileSnapshot != nil {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: profile_snapshot requires a selected profile", ErrStateInvalid))
 		}
@@ -479,6 +497,31 @@ func validateStateFields(state *PhaseState) error {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: reviewer: %v", ErrStateInvalid, err))
 		}
 	}
+	return nil
+}
+
+// migrateLegacyProfileState upgrades a validated legacy v1 state to the
+// current schema. A legacy selected profile is reconstructed fail-closed from
+// the trusted configuration; an undefined profile aborts execution.
+func migrateLegacyProfileState(state *PhaseState, cfg provider.Config) error {
+	if state == nil {
+		return review.WrapError(review.ClassInvalidRequest, "ci.state", ErrStateInvalid)
+	}
+	if state.Profile != "" {
+		active, err := cfg.ActiveProfile()
+		if err != nil {
+			return err
+		}
+		if active == nil {
+			return fmt.Errorf("legacy v1 selected profile %q is not defined in trusted configuration", state.Profile)
+		}
+		canonical := active.Clone()
+		if override := strings.TrimSpace(state.EffortOverride); override != "" {
+			canonical.Effort = override
+		}
+		state.ProfileSnapshot = snapshotProfile(state.Profile, canonical)
+	}
+	state.Version = StateVersion
 	return nil
 }
 
