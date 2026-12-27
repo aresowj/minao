@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -182,5 +183,102 @@ func TestCLIVerificationModeTopLevelConfigDryRunAndDefaultCompatibility(t *testi
 	}
 	if legacyBackend.callCount() != 1 || strings.Contains(legacyBackend.captured()[0].Instructions, "Finding Verification Mode") {
 		t.Fatalf("legacy calls=%d instructions=%q", legacyBackend.callCount(), legacyBackend.captured()[0].Instructions)
+	}
+}
+
+func TestCLICIActionResumeVerificationModeStructuredEnvelopeApproves(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	server := newCICLIServer(t, repo.headOID, repo.baseOID)
+	opts := isolatedOptions(t,
+		"MINAO_GITHUB_API_URL="+server.server.URL,
+		"GITHUB_REPOSITORY=example/review",
+		"GH_TOKEN=ci-cli-oauth-canary",
+		"CLAUDE_CODE_OAUTH_TOKEN=ci-cli-oauth-token-canary",
+	)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	reg := newCITestRegistry(t)
+	trustedRoot := t.TempDir()
+	writeCLIFile(t, filepath.Join(trustedRoot, "actions", "claude", "action.yml"), "name: bundled\n")
+	policyRoot := t.TempDir()
+	writeCLIFile(t, filepath.Join(policyRoot, ".minao", "config.json"), `{
+	  "version": 2,
+	  "verificationMode": "fast"
+	}`)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	eventPath := writeCIDispatchEvent(t, map[string]any{"provider": "anthropic"})
+	outFile := filepath.Join(t.TempDir(), "github-output")
+
+	code, stdout, stderr := runCLIWithRegistry(t, opts, reg,
+		"ci", "prepare",
+		"--state-dir", stateDir,
+		"--trusted-root", trustedRoot,
+		"--policy-root", policyRoot,
+		"--workspace", repo.dir,
+		"--event-name", "workflow_dispatch",
+		"--event-path", eventPath,
+		"--github-output="+outFile,
+	)
+	if code != ExitSuccess {
+		t.Fatalf("ci prepare action = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	outputs := readGitHubOutputs(t, outFile)
+	if outputs["auth_mode"] != "oauth" || outputs["harness"] != "claude" {
+		t.Fatalf("action prepare outputs = %v", outputs)
+	}
+	actionOutputs, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(actionOutputs), "Finding Verification Mode: fast") ||
+		!strings.Contains(string(actionOutputs), "minao-review") {
+		t.Fatalf("action prompt missing verification guidance: %q", actionOutputs)
+	}
+
+	envelope, err := json.Marshal(map[string]any{"verdict": "pass", "summary": "Structured clean action review."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript, err := json.Marshal([]map[string]any{{
+		"type": "result", "subtype": "success", "is_error": false, "result": string(envelope),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executionFile := filepath.Join(t.TempDir(), "execution.json")
+	writeCLIFile(t, executionFile, string(transcript))
+
+	code, stdout, stderr = runCLIWithRegistry(t, opts, reg,
+		"ci", "resume",
+		"--state-dir", stateDir,
+		"--trusted-root", trustedRoot,
+		"--policy-root", policyRoot,
+		"--workspace", repo.dir,
+		"--execution-file", executionFile,
+		"--action-outcome", "success",
+		"--json",
+	)
+	if code != ExitSuccess {
+		t.Fatalf("ci resume = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var runResult struct {
+		Status    string `json:"status"`
+		Verdict   string `json:"verdict"`
+		Published bool   `json:"published"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &runResult); err != nil {
+		t.Fatalf("resume stdout is not JSON: %v\n%s", err, stdout)
+	}
+	if runResult.Status != "completed" || runResult.Verdict != "pass" || !runResult.Published {
+		t.Fatalf("resume result = %+v", runResult)
+	}
+	posts := server.reviewPosts()
+	if len(posts) != 1 || !strings.Contains(posts[0].Body, "Structured clean action review.") {
+		t.Fatalf("review posts = %+v", posts)
+	}
+	for _, body := range []string{posts[0].Body, stdout, stderr} {
+		if strings.Contains(body, "review verdict missing or ambiguous") {
+			t.Fatalf("structured action approval included missing-verdict limitation: %q", body)
+		}
 	}
 }

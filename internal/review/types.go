@@ -413,6 +413,9 @@ type Finding struct {
 	Confidence         Confidence         `json:"confidence,omitempty"`
 	Remediation        string             `json:"remediation,omitempty"`
 	VerificationStatus VerificationStatus `json:"verification_status,omitempty"`
+	// CandidateID is an optional verifier-only identity echoed from the
+	// candidate list. It is cleared before final results are published.
+	CandidateID string `json:"candidate_id,omitempty"`
 }
 
 // Validate checks that a finding has a severity, location, and description.

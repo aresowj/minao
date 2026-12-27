@@ -425,9 +425,14 @@ and an explicit limitation; `refuted` candidates are omitted only when the
 verifier completes with counterevidence. `uncertain` candidates remain.
 Verification honors context cancellation, total review deadlines, step
 budgets, input limits, and a bounded candidate count, and publication happens
-once after verification. Selected verification modes request the current
-structured envelope with mode-specific trusted guidance, so they do not depend
-on default structured-output changes.
+once after verification. Verifier responses carry an internal `candidate_id`
+identity; missing, duplicate, unknown, or ambiguous identities leave the
+candidate `unverified` instead of applying a decision to the wrong finding.
+Selected verification modes request the current structured envelope with
+mode-specific trusted guidance, so they do not depend on default
+structured-output changes. Claude local execution and Claude Action
+finalization recognize a valid structured envelope verdict without requiring
+a legacy standalone verdict line.
 
 ### Profile opt-in and compatibility
 

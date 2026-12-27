@@ -178,6 +178,7 @@ func CandidateIndices(findings []review.Finding) (targets []int, overflow []int)
 func CandidatesJSON(findings []review.Finding, indices []int) (string, error) {
 	type candidate struct {
 		Index          int                       `json:"index"`
+		CandidateID    string                    `json:"candidate_id"`
 		Severity       review.Severity           `json:"severity"`
 		Location       review.Location           `json:"location"`
 		Description    string                    `json:"description"`
@@ -196,6 +197,7 @@ func CandidatesJSON(findings []review.Finding, indices []int) (string, error) {
 		finding := findings[idx]
 		payload = append(payload, candidate{
 			Index:          idx,
+			CandidateID:    verifierCandidateID(idx),
 			Severity:       finding.Severity,
 			Location:       finding.Location,
 			Description:    finding.Description,
@@ -217,9 +219,13 @@ func CandidatesJSON(findings []review.Finding, indices []int) (string, error) {
 // MergeVerification applies verifier decisions to target candidates. Missing,
 // invalid, or unverified decisions preserve the candidate as unverified and
 // are counted in unresolved so callers can attach an explicit limitation.
+func verifierCandidateID(index int) string {
+	return fmt.Sprintf("candidate-%d", index)
+}
+
 func MergeVerification(all []review.Finding, targets []int, outputs []review.Finding) ([]review.Finding, int, int) {
 	updated := append([]review.Finding(nil), all...)
-	used := make([]bool, len(outputs))
+	matches := matchVerificationTargets(updated, targets, outputs)
 	refuted := 0
 	unresolved := 0
 	for position, target := range targets {
@@ -227,14 +233,14 @@ func MergeVerification(all []review.Finding, targets []int, outputs []review.Fin
 			continue
 		}
 		candidate := updated[target]
-		match := matchVerifierOutput(candidate, outputs, used, position, len(targets))
-		if match < 0 {
+		candidate.CandidateID = ""
+		match := matches[position]
+		if match < 0 || match >= len(outputs) {
 			candidate.VerificationStatus = review.VerificationStatusUnverified
 			updated[target] = candidate
 			unresolved++
 			continue
 		}
-		used[match] = true
 		output := outputs[match]
 		status := review.VerificationStatus(strings.ToLower(strings.TrimSpace(string(output.VerificationStatus))))
 		switch status {
@@ -250,6 +256,7 @@ func MergeVerification(all []review.Finding, targets []int, outputs []review.Fin
 			refuted++
 		case review.VerificationStatusVerified:
 			merged := mergeFinding(candidate, output)
+			merged.CandidateID = ""
 			merged.VerificationStatus = review.VerificationStatusVerified
 			confidence := review.Confidence(strings.ToLower(strings.TrimSpace(string(output.Confidence))))
 			if strings.TrimSpace(output.Evidence) == "" || !validVerifierConfidence(confidence) {
@@ -259,10 +266,12 @@ func MergeVerification(all []review.Finding, targets []int, outputs []review.Fin
 			updated[target] = merged
 		case review.VerificationStatusUncertain:
 			merged := mergeFinding(candidate, output)
+			merged.CandidateID = ""
 			merged.VerificationStatus = review.VerificationStatusUncertain
 			updated[target] = merged
 		default:
 			merged := mergeFinding(candidate, output)
+			merged.CandidateID = ""
 			merged.VerificationStatus = review.VerificationStatusUnverified
 			updated[target] = merged
 			unresolved++
@@ -402,35 +411,79 @@ func sameFinding(a, b review.Finding) bool {
 	return tokenSimilarity(a.Evidence, b.Evidence) >= 0.6 && tokenSimilarity(a.Description, b.Description) >= 0.3
 }
 
-func matchVerifierOutput(candidate review.Finding, outputs []review.Finding, used []bool, position, targetCount int) int {
-	best := -1
-	bestScore := -1.0
+func matchVerificationTargets(findings []review.Finding, targets []int, outputs []review.Finding) []int {
+	matches := make([]int, len(targets))
+	for i := range matches {
+		matches[i] = -1
+	}
+	used := make([]bool, len(outputs))
+	outputsByID := make(map[string][]int)
 	for i, output := range outputs {
-		if i >= len(used) || used[i] {
+		id := strings.TrimSpace(output.CandidateID)
+		if id == "" {
 			continue
 		}
-		if !samePath(candidate.Location.Path, output.Location.Path) {
+		outputsByID[id] = append(outputsByID[id], i)
+		// An explicit ID never falls back to heuristic identity matching.
+		used[i] = true
+	}
+	for position, target := range targets {
+		if id := verifierCandidateID(target); len(outputsByID[id]) == 1 {
+			matches[position] = outputsByID[id][0]
+		}
+	}
+	remainingTargets := make([]int, 0, len(targets))
+	for position := range targets {
+		if matches[position] < 0 {
+			remainingTargets = append(remainingTargets, position)
+		}
+	}
+	targetEdges := make(map[int][]int, len(remainingTargets))
+	outputEdges := make(map[int][]int, len(remainingTargets))
+	for _, position := range remainingTargets {
+		target := targets[position]
+		if target < 0 || target >= len(findings) {
 			continue
 		}
-		if !locationsOverlap(candidate.Location, output.Location) {
+		for outputIndex, output := range outputs {
+			if used[outputIndex] || strings.TrimSpace(output.CandidateID) != "" {
+				continue
+			}
+			if !compatibleVerifierIdentity(findings[target], output) {
+				continue
+			}
+			targetEdges[position] = append(targetEdges[position], outputIndex)
+			outputEdges[outputIndex] = append(outputEdges[outputIndex], position)
+		}
+	}
+	// Accept only unique mutual matches without positional or greedy guesses.
+	for _, position := range remainingTargets {
+		edges := targetEdges[position]
+		if len(edges) != 1 {
 			continue
 		}
-		score := 1.0 + tokenSimilarity(candidate.Description, output.Description)
-		if exactLocation(candidate.Location, output.Location) {
-			score += 1
-		}
-		if score > bestScore {
-			bestScore = score
-			best = i
+		outputIndex := edges[0]
+		reverse := outputEdges[outputIndex]
+		if len(reverse) == 1 && reverse[0] == position {
+			matches[position] = outputIndex
+			used[outputIndex] = true
 		}
 	}
-	if best >= 0 {
-		return best
+	return matches
+}
+
+func compatibleVerifierIdentity(candidate, output review.Finding) bool {
+	if !samePath(candidate.Location.Path, output.Location.Path) {
+		return false
 	}
-	if targetCount == len(outputs) && position >= 0 && position < len(outputs) && !used[position] {
-		return position
+	if !locationsOverlap(candidate.Location, output.Location) {
+		return false
 	}
-	return -1
+	descriptionSimilarity := tokenSimilarity(candidate.Description, output.Description)
+	if descriptionSimilarity >= 0.5 {
+		return true
+	}
+	return descriptionSimilarity >= 0.3 && tokenSimilarity(candidate.Evidence, output.Evidence) >= 0.5
 }
 
 func exactLocation(a, b review.Location) bool {
@@ -511,8 +564,11 @@ func rangeIntersectsLines(start, end int, lines map[int]struct{}) bool {
 	if end < start {
 		end = start
 	}
-	for line := start; line <= end; line++ {
-		if _, ok := lines[line]; ok {
+	// Iterate over the bounded changed-line map rather than over the
+	// model-controlled line range so huge end_line values cannot hang or
+	// overflow the review runner.
+	for line := range lines {
+		if line >= start && line <= end {
 			return true
 		}
 	}

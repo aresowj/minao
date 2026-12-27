@@ -869,3 +869,41 @@ func TestActionResumeRunsIndependentVerificationReadOnlyAndPublishesOnce(t *test
 		t.Fatalf("publisher calls = %d, want 1", publisher.callCount())
 	}
 }
+
+func TestStandardModeVerifierCandidateIDsPreventMisattribution(t *testing.T) {
+	f1 := verificationFinding(2, "nil map write in handler")
+	f2 := verificationFinding(2, "secret leaked in error log")
+	verifiedF2 := f2
+	verifiedF2.CandidateID = "candidate-1"
+	verifiedF2.VerificationStatus = review.VerificationStatusVerified
+	verifiedF2.Evidence = "verifier confirmed secret leak"
+	refutedF1 := f1
+	refutedF1.CandidateID = "candidate-0"
+	refutedF1.VerificationStatus = review.VerificationStatusRefuted
+	refutedF1.Evidence = "handler guards nil map"
+	backend := &fakeBackend{
+		id: "opencode",
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			if callKind(request) == "verify" {
+				// Reordered outputs rely on candidate_id identity, not position.
+				return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Verified.", Findings: []review.Finding{verifiedF2, refutedF1}}), nil
+			}
+			return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidates.", Findings: []review.Finding{f1, f2}}), nil
+		},
+	}
+	engine := verificationEngine(t, backend, verificationMaterial(), nil)
+	outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeStandard), nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(outcome.Result.Findings) != 1 {
+		t.Fatalf("findings = %+v", outcome.Result.Findings)
+	}
+	final := outcome.Result.Findings[0]
+	if final.Description != f2.Description || final.VerificationStatus != review.VerificationStatusVerified || final.CandidateID != "" {
+		t.Fatalf("misattributed final finding = %+v", final)
+	}
+	if strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), "unresolved") {
+		t.Fatalf("unexpected unresolved limitation: %v", outcome.Result.Limitations)
+	}
+}

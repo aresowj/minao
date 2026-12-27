@@ -278,7 +278,132 @@ func TestCandidateSelectionCapAndJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
 		t.Fatalf("candidate JSON invalid: %v\n%s", err, payload)
 	}
-	if len(decoded) != 2 || decoded[0]["index"].(float64) != 0 || decoded[0]["verification_status"] != "candidate" {
+	if len(decoded) != 2 || decoded[0]["index"].(float64) != 0 || decoded[0]["candidate_id"] != "candidate-0" ||
+		decoded[0]["verification_status"] != "candidate" {
 		t.Fatalf("candidate JSON = %s", payload)
 	}
+}
+
+func TestDeterministicValidateHugeLineRangeDoesNotHang(t *testing.T) {
+	maxInt := int(^uint(0) >> 1)
+	inScope := fullFinding("internal/widget/widget.go", 2, "huge but in-scope range")
+	inScope.Location.EndLine = maxInt
+	findings, limitations := DeterministicValidate([]review.Finding{inScope}, diffMaterial())
+	if len(limitations) != 0 || findings[0].VerificationStatus != review.VerificationStatusDeterministic {
+		t.Fatalf("in-scope huge range findings=%+v limitations=%v", findings, limitations)
+	}
+	outOfScope := fullFinding("internal/widget/widget.go", 99, "huge out-of-scope range")
+	outOfScope.Location.EndLine = maxInt
+	findings, limitations = DeterministicValidate([]review.Finding{outOfScope}, diffMaterial())
+	if findings[0].VerificationStatus != review.VerificationStatusUnverified || len(limitations) != 1 ||
+		!strings.Contains(limitations[0], "not in the changed lines") {
+		t.Fatalf("out-of-scope huge range findings=%+v limitations=%v", findings, limitations)
+	}
+}
+
+func TestVerificationIdentityMatchingRequiresUniqueIdentity(t *testing.T) {
+	t.Run("explicit candidate ids match reordered and dropped outputs", func(t *testing.T) {
+		findings := []review.Finding{
+			fullFinding("a.go", 2, "nil map write in handler"),
+			fullFinding("a.go", 2, "secret leaked in error log"),
+			fullFinding("a.go", 2, "resource leak on error path"),
+		}
+		verifiedA := fullFinding("a.go", 2, "nil map write in handler")
+		verifiedA.CandidateID = "candidate-0"
+		verifiedA.VerificationStatus = review.VerificationStatusVerified
+		verifiedA.Evidence = "verifier confirmed candidate 0"
+		refutedC := fullFinding("a.go", 2, "resource leak on error path")
+		refutedC.CandidateID = "candidate-2"
+		refutedC.VerificationStatus = review.VerificationStatusRefuted
+		refutedC.Evidence = "close happens in defer for candidate 2"
+		updated, refuted, unresolved := MergeVerification(findings, []int{0, 1, 2}, []review.Finding{refutedC, verifiedA})
+		if refuted != 1 || unresolved != 1 {
+			t.Fatalf("refuted=%d unresolved=%d", refuted, unresolved)
+		}
+		if updated[0].VerificationStatus != review.VerificationStatusVerified || updated[0].CandidateID != "" {
+			t.Fatalf("candidate 0 = %+v", updated[0])
+		}
+		if updated[1].VerificationStatus != review.VerificationStatusUnverified {
+			t.Fatalf("dropped candidate 1 = %+v", updated[1])
+		}
+		if updated[2].VerificationStatus != review.VerificationStatusRefuted {
+			t.Fatalf("candidate 2 = %+v", updated[2])
+		}
+	})
+
+	t.Run("reordered outputs without ids match distinct descriptions uniquely", func(t *testing.T) {
+		findings := []review.Finding{
+			fullFinding("a.go", 2, "nil map write in handler"),
+			fullFinding("a.go", 2, "secret leaked in error log"),
+		}
+		secretRefuted := fullFinding("a.go", 2, "secret leaked in error log")
+		secretRefuted.VerificationStatus = review.VerificationStatusRefuted
+		secretRefuted.Evidence = "logger redacts secrets"
+		mapVerified := fullFinding("a.go", 2, "nil map write in handler")
+		mapVerified.VerificationStatus = review.VerificationStatusVerified
+		mapVerified.Evidence = "nil map confirmed"
+		updated, refuted, unresolved := MergeVerification(findings, []int{0, 1}, []review.Finding{secretRefuted, mapVerified})
+		if refuted != 1 || unresolved != 0 {
+			t.Fatalf("refuted=%d unresolved=%d", refuted, unresolved)
+		}
+		if updated[0].VerificationStatus != review.VerificationStatusVerified {
+			t.Fatalf("candidate 0 = %+v", updated[0])
+		}
+		if updated[1].VerificationStatus != review.VerificationStatusRefuted {
+			t.Fatalf("candidate 1 = %+v", updated[1])
+		}
+	})
+
+	t.Run("overlapping ambiguous outputs stay unverified", func(t *testing.T) {
+		findings := []review.Finding{
+			fullFinding("a.go", 2, "nil map write in handler"),
+			fullFinding("a.go", 2, "nil map write in handler path"),
+		}
+		ambiguous := fullFinding("a.go", 2, "nil map write in handler")
+		ambiguous.VerificationStatus = review.VerificationStatusRefuted
+		ambiguous.Evidence = "counterevidence that could belong to either candidate"
+		updated, refuted, unresolved := MergeVerification(findings, []int{0, 1}, []review.Finding{ambiguous})
+		if refuted != 0 || unresolved != 2 {
+			t.Fatalf("ambiguous match refuted=%d unresolved=%d", refuted, unresolved)
+		}
+		for i, finding := range updated {
+			if finding.VerificationStatus != review.VerificationStatusUnverified {
+				t.Fatalf("candidate %d = %+v", i, finding)
+			}
+		}
+	})
+
+	t.Run("unknown or duplicate candidate ids never fall back", func(t *testing.T) {
+		findings := []review.Finding{fullFinding("a.go", 2, "nil map write in handler")}
+		wrongID := fullFinding("a.go", 2, "nil map write in handler")
+		wrongID.CandidateID = "candidate-99"
+		wrongID.VerificationStatus = review.VerificationStatusRefuted
+		wrongID.Evidence = "belongs to another candidate"
+		updated, refuted, unresolved := MergeVerification(findings, []int{0}, []review.Finding{wrongID})
+		if refuted != 0 || unresolved != 1 || updated[0].VerificationStatus != review.VerificationStatusUnverified {
+			t.Fatalf("wrong id refuted=%d unresolved=%d finding=%+v", refuted, unresolved, updated[0])
+		}
+		duplicateA := fullFinding("a.go", 2, "nil map write in handler")
+		duplicateA.CandidateID = "candidate-0"
+		duplicateA.VerificationStatus = review.VerificationStatusVerified
+		duplicateA.Evidence = "duplicate a"
+		duplicateB := duplicateA
+		duplicateB.VerificationStatus = review.VerificationStatusRefuted
+		duplicateB.Evidence = "duplicate b"
+		updated, refuted, unresolved = MergeVerification(findings, []int{0}, []review.Finding{duplicateA, duplicateB})
+		if refuted != 0 || unresolved != 1 || updated[0].VerificationStatus != review.VerificationStatusUnverified {
+			t.Fatalf("duplicate id refuted=%d unresolved=%d finding=%+v", refuted, unresolved, updated[0])
+		}
+	})
+
+	t.Run("no positional fallback across paths", func(t *testing.T) {
+		findings := []review.Finding{fullFinding("a.go", 2, "nil map write in handler")}
+		wrongPlace := fullFinding("b.go", 2, "nil map write in handler")
+		wrongPlace.VerificationStatus = review.VerificationStatusRefuted
+		wrongPlace.Evidence = "wrong path counterevidence"
+		updated, refuted, unresolved := MergeVerification(findings, []int{0}, []review.Finding{wrongPlace})
+		if refuted != 0 || unresolved != 1 || updated[0].VerificationStatus != review.VerificationStatusUnverified {
+			t.Fatalf("wrong place refuted=%d unresolved=%d finding=%+v", refuted, unresolved, updated[0])
+		}
+	})
 }

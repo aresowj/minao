@@ -191,6 +191,70 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 	return result, nil
 }
 
+// ParseStructuredVerdict returns the explicit verdict carried by one valid
+// structured envelope (a whole JSON object or one fenced minao-review block).
+// It emits no warnings and returns false for missing, invalid, malformed, or
+// conflicting verdicts so callers can distinguish a real envelope approval
+// from legacy missing-verdict handling.
+func ParseStructuredVerdict(response string) (review.Verdict, bool) {
+	trimmed := strings.TrimSpace(response)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		env, err := decodeEnvelope([]byte(trimmed))
+		if err != nil {
+			return "", false
+		}
+		if err := validateEnvelopeFindings(&env); err != nil {
+			return "", false
+		}
+		explicit := strings.TrimSpace(env.Verdict)
+		if explicit == "" {
+			if strings.TrimSpace(env.Markdown) == "" {
+				return "", false
+			}
+			markdownVerdict := ParseVerdict(env.Markdown)
+			if markdownVerdict.Count == 1 && markdownVerdict.Found {
+				return markdownVerdict.Verdict, true
+			}
+			return "", false
+		}
+		verdict, ok := parseEnvelopeVerdict(explicit)
+		if !ok {
+			return "", false
+		}
+		if markdownVerdict := ParseVerdict(env.Markdown); markdownVerdict.Count > 0 &&
+			(!markdownVerdict.Found || markdownVerdict.Verdict != verdict) {
+			return "", false
+		}
+		return verdict, true
+	}
+	block, found, err := extractStructuredBlock(response)
+	if err != nil || !found {
+		return "", false
+	}
+	env, err := decodeEnvelope([]byte(block))
+	if err != nil {
+		return "", false
+	}
+	if err := validateEnvelopeFindings(&env); err != nil {
+		return "", false
+	}
+	explicit := strings.TrimSpace(env.Verdict)
+	if explicit == "" {
+		return "", false
+	}
+	verdict, ok := parseEnvelopeVerdict(explicit)
+	if !ok {
+		return "", false
+	}
+	if outer := ParseVerdict(response); outer.Count > 0 && (!outer.Found || outer.Verdict != verdict) {
+		return "", false
+	}
+	return verdict, true
+}
+
 func resolveStructuredVerdict(result *review.ExecutionResult, explicit, markdown string) string {
 	md := ParseVerdict(markdown)
 	explicitTrimmed := strings.TrimSpace(explicit)

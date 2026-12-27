@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/runtime"
 )
@@ -1193,6 +1194,12 @@ func (a *Adapter) Finalize(ctx context.Context, input FinalizeInput) (review.Exe
 		}, review.WrapError(review.ClassIncomplete, op, errors.New("claude returned no review output"))
 	}
 	verdict, verdictOK := ParseVerdict(markdown)
+	if !verdictOK {
+		if structuredVerdict, structuredOK := output.ParseStructuredVerdict(markdown); structuredOK {
+			verdict = structuredVerdict
+			verdictOK = true
+		}
+	}
 	if !verdictOK {
 		verdict = review.VerdictComment
 		limitations = append(limitations, "review verdict missing or ambiguous; treated as comment")
