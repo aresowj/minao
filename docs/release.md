@@ -282,6 +282,19 @@ verified archive. Update the version and pins together when upgrading or
 rolling back. Source builds report `dev`.
 GoReleaser injects the release version at link time.
 
+The job `GITHUB_TOKEN` is the default review identity and needs no setup.
+Consumers that need review approvals to count toward required-approving-review
+branch rules, or a REST budget above the `GITHUB_TOKEN` limit of 1,000
+requests per hour per repository, may mint a GitHub App installation token in
+a workflow step and export it as `MINAO_GITHUB_TOKEN`; also pass that token as
+the Claude action's `github-token` input. Keep the app consumer-owned and
+grant it only `contents`, `issues`, and `pull-requests` write on the
+repository. Installation tokens expire after one hour, and every `minao ci`
+step re-reads the environment, so mint one per step rather than once per job.
+Comments posted by a GitHub App can re-trigger workflows; the reference gate
+already ignores bot comments, so preserve that condition when copying the
+workflow.
+
 ## Rollback
 
 Only an authorized release operator should roll back a release.
