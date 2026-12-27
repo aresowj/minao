@@ -1081,18 +1081,11 @@ func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return review.ExecutionResult{
-					Status:         review.StatusCompleted,
-					ResponseFormat: review.ResponseFormatStructured,
-					Verdict:        review.VerdictChangesRequested,
-					Summary:        "Blocking issue.",
-					Findings: []review.Finding{{
-						Severity:    review.SeverityHigh,
-						Location:    review.Location{Path: "fix.txt", StartLine: 1},
-						Description: "Pushed fix addresses the blocking issue.",
-					}},
-					Markdown: "## Review\n\nBlocking issue.\n\nReview verdict: REQUEST_CHANGES\n",
-				}, nil
+				return structuredCIResult(review.VerdictChangesRequested, "Blocking issue.", review.Finding{
+					Severity:    review.SeverityHigh,
+					Location:    review.Location{Path: "fix.txt", StartLine: 1},
+					Description: "Pushed fix addresses the blocking issue.",
+				}), nil
 			},
 		}, nil
 	}

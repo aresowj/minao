@@ -78,11 +78,18 @@ downgrades to a read-only review with a limitation when metadata, protected
 paths, refs, or the target are not authorized. Backends that are not
 fix-capable fail with an unavailable-capability exit.
 
-Normal reviews keep the trusted read-only prompt. Only an explicitly
-authorized fix run receives the guarded auto-fix prompt, which authorizes
-focused workspace edits for verified issues while still forbidding commits,
-pushes, branch changes, comments, and edits to protected paths. The model
-never publishes the fix: the runner owns the complete guarded lifecycle:
+Normal reviews keep the trusted read-only prompt and Markdown-only output
+contract. Only an explicitly authorized fix run receives the guarded auto-fix
+prompt, which authorizes focused workspace edits for verified issues while
+still forbidding commits, pushes, branch changes, comments, and edits to
+protected paths. Authorized fix prompts on CLI, local CI backends, and the
+Claude Action transport also require one fenced `minao-review` JSON envelope
+with validated structured findings (severity, exact path and line location,
+description, recommendation) alongside the Markdown verdict. The runner
+parses that envelope through the normal response parser and fails closed on
+missing or invalid structured evidence; normal read-only Markdown reviews are
+unaffected. The model never publishes the fix: the runner owns the complete
+guarded lifecycle:
 
 1. Revalidate the active fix branch, pinned ancestry, hook isolation, and
    origin remote target.

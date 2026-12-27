@@ -666,8 +666,15 @@ func TestPlanClaudeActionAutoFixPreventsExternalPush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planClaudeAction: %v", err)
 	}
-	if !strings.Contains(plan.Prompt, "Do not commit, push, or change branches") {
-		t.Fatalf("auto-fix action prompt missing runner delivery instruction: %q", plan.Prompt)
+	for _, want := range []string{
+		"Do not commit, push, or change branches",
+		"fenced `minao-review` JSON block",
+		"\"findings\":[",
+		"exact path and line locations",
+	} {
+		if !strings.Contains(plan.Prompt, want) {
+			t.Fatalf("auto-fix action prompt missing %q: %q", want, plan.Prompt)
+		}
 	}
 	tokens, err := claude.SplitShellWords(plan.Args)
 	if err != nil {

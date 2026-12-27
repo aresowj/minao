@@ -300,6 +300,7 @@ func planClaudeAction(in ci.ActionPlanInput) (ci.ActionPlan, error) {
 		// The external Claude Action may edit the checkout, but commits and
 		// pushes are runner-controlled after guarded verification.
 		prompt += " Do not commit, push, or change branches; leave your edits in the workspace for runner verification and delivery."
+		prompt += " After the review Markdown, include exactly one fenced `minao-review` JSON block: {\"verdict\":\"pass|comment|changes_requested\",\"summary\":\"...\",\"findings\":[{\"severity\":\"critical|high|medium|low\",\"location\":{\"path\":\"exact/path\",\"start_line\":1,\"end_line\":2},\"description\":\"...\",\"recommendation\":\"...\"}],\"limitations\":[]}. List every verified issue you fixed with exact path and line locations; an empty findings array when files changed is rejected. The envelope verdict must match the standalone Review verdict line."
 		args = strings.Replace(args, " 'Bash(git push)'", "", 1)
 		args = strings.Replace(args, "--disallowedTools ", "--disallowedTools 'Bash(git push)' ", 1)
 	}

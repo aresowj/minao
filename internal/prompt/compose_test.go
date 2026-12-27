@@ -262,6 +262,10 @@ func TestComposeAuthorizedFixExplicitWhileDefaultReadOnly(t *testing.T) {
 		"Do not commit, amend commits, push",
 		"The runner validates",
 		"Guarded fix mode",
+		"fenced JSON code block tagged 'minao-review'",
+		"\"verdict\":\"pass|comment|changes_requested\"",
+		"\"findings\":[",
+		"fails closed when",
 	} {
 		if !strings.Contains(authorized, want) {
 			t.Fatalf("authorized fix prompt missing %q", want)

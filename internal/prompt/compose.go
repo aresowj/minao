@@ -93,9 +93,19 @@ const fixOutputContract = `## Output Contract
   REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking
   findings or incomplete evidence.
 - Do not add a second standalone verdict line anywhere in the output.
-- Return the review as Markdown only. Do not include a fenced minao-review JSON
-  block or any other structured data unless the trusted instructions explicitly
-  ask for one.
+- This authorized guarded fix run requires validated structured findings in
+  addition to the Markdown review. After the Markdown review, include exactly
+  one fenced JSON code block tagged 'minao-review' with this envelope shape:
+  {"verdict":"pass|comment|changes_requested","summary":"...","findings":[{"severity":"critical|high|medium|low","location":{"path":"exact/path","start_line":1,"end_line":2},"description":"...","recommendation":"..."}],"limitations":[]}.
+- Every verified issue you selected and fixed must appear in the findings array with
+  its exact path and line location and a concrete description. Use an empty
+  findings array only when there are no actionable issues. The envelope
+  verdict must agree with the standalone Review verdict line. If you cannot
+  produce validated structured findings, do not modify the workspace and
+  report the limitation instead.
+- Preserve the full Markdown review outside the 'minao-review' block; the
+  runner parses the block as structured findings and fails closed when
+  structured evidence is missing or invalid.
 - Guarded fix mode: edits inside the review workspace are authorized only as
   described in the trusted Guarded Auto-Fix Review Instructions. Make only the
   minimal edits needed to fix verified issues. Do not commit, push, change

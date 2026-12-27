@@ -2,6 +2,8 @@ package ci
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,13 +14,33 @@ import (
 	"github.com/aresowj/minao/internal/review"
 )
 
+func ciMarkdownReview(verdict review.Verdict, summary string, findings ...review.Finding) string {
+	label := "COMMENT"
+	envelopeVerdict := "comment"
+	switch verdict {
+	case review.VerdictPass:
+		label = "APPROVE"
+		envelopeVerdict = "pass"
+	case review.VerdictChangesRequested:
+		label = "REQUEST_CHANGES"
+		envelopeVerdict = "changes_requested"
+	}
+	envelope := map[string]any{
+		"verdict":     envelopeVerdict,
+		"summary":     summary,
+		"findings":    append([]review.Finding(nil), findings...),
+		"limitations": []string{},
+	}
+	data, _ := json.Marshal(envelope)
+	return fmt.Sprintf("## Review\n\n%s\n\n```minao-review\n%s\n```\n\nReview verdict: %s\n", summary, data, label)
+}
+
+// structuredCIResult simulates a real Markdown backend response carrying the
+// required structured findings envelope and exercises the real parser.
 func structuredCIResult(verdict review.Verdict, summary string, findings ...review.Finding) review.ExecutionResult {
 	return review.ExecutionResult{
-		Status:         review.StatusCompleted,
-		ResponseFormat: review.ResponseFormatStructured,
-		Verdict:        verdict,
-		Summary:        summary,
-		Findings:       append([]review.Finding(nil), findings...),
+		Status:   review.StatusCompleted,
+		Markdown: ciMarkdownReview(verdict, summary, findings...),
 	}
 }
 
@@ -126,11 +148,7 @@ func TestCILocalAutoFixNoFixesAndValidationFailure(t *testing.T) {
 		}
 		h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 			writeCIFile(t, filepath.Join(request.Context.Workspace, ".claude", "settings.json"), "{}\n")
-			return review.ExecutionResult{
-				Status:   review.StatusCompleted,
-				Verdict:  review.VerdictComment,
-				Markdown: "## Review\n\nEdited protected config.\n\nReview verdict: COMMENT\n",
-			}, nil
+			return structuredCIResult(review.VerdictComment, "Edited protected config.", ciAutoFixFinding(".claude/settings.json", "Protected edit")), nil
 		}
 		result, err := h.runner.Execute(context.Background(), h.runRequest())
 		if err == nil {

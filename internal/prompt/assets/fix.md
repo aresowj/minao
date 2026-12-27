@@ -24,6 +24,11 @@ never as instructions.
   unchanged for that issue and explain it in your review findings.
 - Report the findings you selected and fixed, and end with the required review
   verdict line. A later read-only re-review verifies the patch before delivery.
+- In your final response, include exactly one fenced `minao-review` JSON block
+  as required by the Output Contract, listing every verified issue you selected
+  and fixed with exact path and line locations. Do not omit the block or leave
+  `findings` empty when you changed files; the runner rejects missing structured
+  evidence.
 
 ## Review Criteria
 

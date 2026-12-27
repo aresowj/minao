@@ -59,13 +59,33 @@ func runCLIFixReview(t *testing.T, opts Options) (int, string, string) {
 		"--format", "json")
 }
 
+func cliMarkdownReview(verdict review.Verdict, summary string, findings ...review.Finding) string {
+	label := "COMMENT"
+	envelopeVerdict := "comment"
+	switch verdict {
+	case review.VerdictPass:
+		label = "APPROVE"
+		envelopeVerdict = "pass"
+	case review.VerdictChangesRequested:
+		label = "REQUEST_CHANGES"
+		envelopeVerdict = "changes_requested"
+	}
+	envelope := map[string]any{
+		"verdict":     envelopeVerdict,
+		"summary":     summary,
+		"findings":    append([]review.Finding(nil), findings...),
+		"limitations": []string{},
+	}
+	data, _ := json.Marshal(envelope)
+	return fmt.Sprintf("## Review\n\n%s\n\n```minao-review\n%s\n```\n\nReview verdict: %s\n", summary, data, label)
+}
+
+// structuredCLIResult simulates a real Markdown backend response carrying the
+// required structured findings envelope, so tests exercise the real parser.
 func structuredCLIResult(verdict review.Verdict, summary string, findings ...review.Finding) review.ExecutionResult {
 	return review.ExecutionResult{
-		Status:         review.StatusCompleted,
-		ResponseFormat: review.ResponseFormatStructured,
-		Verdict:        verdict,
-		Summary:        summary,
-		Findings:       append([]review.Finding(nil), findings...),
+		Status:   review.StatusCompleted,
+		Markdown: cliMarkdownReview(verdict, summary, findings...),
 	}
 }
 
@@ -109,6 +129,8 @@ func TestReviewPRGuardedFixDeliversDirtyFixAndReReviews(t *testing.T) {
 	captured := backend.captured()
 	if !strings.Contains(captured[0].Instructions, "Guarded Auto-Fix Review Instructions") ||
 		!strings.Contains(captured[0].Instructions, "explicitly authorized") ||
+		!strings.Contains(captured[0].Instructions, "minao-review") ||
+		!strings.Contains(captured[0].Instructions, "fenced JSON code block") ||
 		strings.Contains(captured[0].Instructions, "high-signal, read-only review") ||
 		strings.Contains(captured[0].Instructions, "Do not modify files") {
 		t.Fatalf("fix prompt did not explicitly authorize edits: %q", captured[0].Instructions)
@@ -120,6 +142,10 @@ func TestReviewPRGuardedFixDeliversDirtyFixAndReReviews(t *testing.T) {
 	result := parseReviewJSON(t, stdout)
 	if result.Status != review.StatusCompleted || result.AutoFix == nil {
 		t.Fatalf("result = %+v", result)
+	}
+	if len(result.Findings) != 1 || result.Findings[0].Location.Path != "f.txt" ||
+		result.Findings[0].Description != "Verified defective line" {
+		t.Fatalf("raw Markdown response findings were not parsed: %+v", result.Findings)
 	}
 	outcome := result.AutoFix
 	if outcome.Status != review.FixStatusDelivered || outcome.RemoteSHA == "" || outcome.CommitSHA == "" ||
@@ -251,7 +277,7 @@ func TestReviewPRGuardedFixFailsVerificationBeforeDelivery(t *testing.T) {
 				backend := &testBackend{id: "opencode"}
 				backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 					writeCLIFile(t, filepath.Join(request.Context.Workspace, ".claude", "settings.json"), "{}\n")
-					return review.ExecutionResult{Status: review.StatusCompleted, Verdict: review.VerdictComment, Markdown: "## Review\n\nChanged config.\n\nReview verdict: COMMENT\n"}, nil
+					return structuredCLIResult(review.VerdictComment, "Changed config.", cliFinding(".claude/settings.json", "Protected edit")), nil
 				}
 				return backend, func() {}
 			},
@@ -264,7 +290,7 @@ func TestReviewPRGuardedFixFailsVerificationBeforeDelivery(t *testing.T) {
 				backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 					writeCLIFile(t, filepath.Join(request.Context.Workspace, "f.txt"), "fixed\n")
 					gitCLI(t, request.Context.Workspace, "checkout", "-qb", "other")
-					return review.ExecutionResult{Status: review.StatusCompleted, Verdict: review.VerdictComment, Markdown: "## Review\n\nChanged branch.\n\nReview verdict: COMMENT\n"}, nil
+					return structuredCLIResult(review.VerdictComment, "Changed branch.", cliFinding("f.txt", "Fix needed")), nil
 				}
 				return backend, func() {}
 			},
@@ -552,5 +578,34 @@ func TestReviewPRGuardedFixRunsOnlyStaticChecks(t *testing.T) {
 		if _, err := os.Stat(marker); !os.IsNotExist(err) {
 			t.Fatalf("repository-controlled check executed and created %s: %v", marker, err)
 		}
+	}
+}
+
+func TestReviewPRGuardedFixRejectsMissingStructuredEvidence(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	server := newCLIFixServer(t, repo)
+	backend := &testBackend{id: "opencode"}
+	backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		writeCLIFile(t, filepath.Join(request.Context.Workspace, "f.txt"), "fixed\n")
+		return review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Markdown: "## Review\n\nFixed the issue.\n\nReview verdict: COMMENT\n",
+		}, nil
+	}
+	opts := cliFixOptions(t, repo, server, backend)
+	code, stdout, stderr := runCLIFixReview(t, opts)
+	if code != ExitExecution {
+		t.Fatalf("missing evidence exit = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusFailedVerification ||
+		result.AutoFix.ReasonCode != "unrelated_patch" || result.AutoFix.RemoteSHA != "" {
+		t.Fatalf("auto_fix = %+v", result.AutoFix)
+	}
+	if backend.callCount() != 1 {
+		t.Fatalf("re-review ran without structured evidence: calls=%d", backend.callCount())
+	}
+	if remote := gitCLI(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != repo.headOID {
+		t.Fatalf("missing evidence changed remote: %s != %s", remote, repo.headOID)
 	}
 }
