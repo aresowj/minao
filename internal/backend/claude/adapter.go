@@ -1211,7 +1211,7 @@ func (a *Adapter) Finalize(ctx context.Context, input FinalizeInput) (review.Exe
 		parsed.Verdict = review.VerdictComment
 		parsed.Limitations = append(parsed.Limitations, "approval withheld because limitations were reported")
 	}
-	parsed.Markdown = output.CanonicalMarkdown(parsed.Verdict, parsed.Summary, parsed.Findings, parsed.Limitations)
+	parsed.Markdown = output.CanonicalReviewMarkdown(parsed.Verdict, parsed.Summary, parsed.Findings, parsed.PreviousFindings, parsed.Limitations)
 	return parsed, nil
 }
 

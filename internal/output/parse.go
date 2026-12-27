@@ -23,10 +23,15 @@ const (
 	conflictWarning = "Conflicting review verdicts; submitting as COMMENT."
 	// DowngradeWarning is the stable diagnostic added when a pass verdict is
 	// downgraded because structured findings or limitations were reported.
-	DowngradeWarning      = "Pass verdict downgraded to comment because findings or limitations were reported."
-	downgradeWarning      = DowngradeWarning
-	legacyApprovalWarning = "Legacy Markdown review verdict cannot approve; submitting as COMMENT."
-	legacyResponseWarning = "Legacy Markdown review response lacks a validated structured minao-review result; findings and limitations were not machine-validated."
+	DowngradeWarning = "Pass verdict downgraded to comment because findings or limitations were reported."
+	// PreviousUnresolvedWarning is the stable diagnostic added when a pass
+	// verdict is downgraded because structured previous findings remain
+	// unresolved.
+	PreviousUnresolvedWarning = "Pass verdict downgraded to comment because previous findings remain unresolved."
+	downgradeWarning          = DowngradeWarning
+	previousUnresolvedWarning = PreviousUnresolvedWarning
+	legacyApprovalWarning     = "Legacy Markdown review verdict cannot approve; submitting as COMMENT."
+	legacyResponseWarning     = "Legacy Markdown review response lacks a validated structured minao-review result; findings and limitations were not machine-validated."
 )
 
 // VerdictParse is the result of porting the legacy review_event_from_file
@@ -251,15 +256,30 @@ func parseStructuredEnvelope(env Envelope, outerProse string, opts ParseOptions)
 	if warning != "" {
 		applyWarning(&result, warning, opts.Diagnostics)
 	}
-	if result.Verdict == review.VerdictPass && (len(result.Findings) > 0 || len(result.Limitations) > 0) {
-		result.Verdict = review.VerdictComment
-		applyWarning(&result, downgradeWarning, opts.Diagnostics)
+	if result.Verdict == review.VerdictPass {
+		unresolved := hasUnresolvedPrevious(result.PreviousFindings)
+		if len(result.Findings) > 0 || len(result.Limitations) > 0 {
+			result.Verdict = review.VerdictComment
+			applyWarning(&result, downgradeWarning, opts.Diagnostics)
+		} else if unresolved {
+			result.Verdict = review.VerdictComment
+			applyWarning(&result, previousUnresolvedWarning, opts.Diagnostics)
+		}
 	}
 	if !result.Verdict.Valid() {
 		result.Verdict = review.VerdictComment
 	}
 	result.Markdown = canonicalExecutionMarkdown(result)
 	return result, nil
+}
+
+func hasUnresolvedPrevious(findings []review.PreviousFinding) bool {
+	for _, finding := range findings {
+		if finding.Status != review.PreviousFindingAddressed {
+			return true
+		}
+	}
+	return false
 }
 
 func canonicalExecutionMarkdown(result review.ExecutionResult) string {

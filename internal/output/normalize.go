@@ -90,9 +90,15 @@ func normalizeStructuredResult(result review.ExecutionResult) (review.ExecutionR
 		return review.ExecutionResult{}, review.WrapError(review.ClassIncomplete, "output.NormalizeExecutionResult",
 			errors.New("completed review response has no content"))
 	}
-	if out.Verdict == review.VerdictPass && (len(out.Findings) > 0 || len(out.Limitations) > 0) {
-		out.Verdict = review.VerdictComment
-		out.Limitations = appendUniqueString(out.Limitations, downgradeWarning)
+	if out.Verdict == review.VerdictPass {
+		unresolved := hasUnresolvedPrevious(out.PreviousFindings)
+		if len(out.Findings) > 0 || len(out.Limitations) > 0 {
+			out.Verdict = review.VerdictComment
+			out.Limitations = appendUniqueString(out.Limitations, downgradeWarning)
+		} else if unresolved {
+			out.Verdict = review.VerdictComment
+			out.Limitations = appendUniqueString(out.Limitations, previousUnresolvedWarning)
+		}
 	}
 	out.ResponseFormat = review.ResponseFormatStructured
 	out.Markdown = CanonicalReviewMarkdown(out.Verdict, out.Summary, out.Findings, out.PreviousFindings, out.Limitations)

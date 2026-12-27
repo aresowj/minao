@@ -1,6 +1,7 @@
 package output
 
 import (
+	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
@@ -502,11 +503,57 @@ type previousScope struct {
 }
 
 var (
-	previousLocationPattern = regexp.MustCompile(`([A-Za-z0-9_.\-/]+):([0-9]+)(?:-([0-9]+))?`)
-	previousPathToken       = regexp.MustCompile(`[A-Za-z0-9_.\-/]*[A-Za-z0-9_.\-]/[A-Za-z0-9_.\-/]*|[A-Za-z0-9_.\-]+\.[A-Za-z0-9]+`)
-	previousJSONPath        = regexp.MustCompile(`"path"[ \t]*:[ \t]*"([^"]+)"`)
-	previousBacktick        = regexp.MustCompile("`([^`\\n]+)`")
+	previousCanonicalBullet = regexp.MustCompile("(?m)^\\s*-\\s*\\*\\*\\[[A-Za-z]+\\]\\*\\*\\s+`([^`\n]+)`")
+	previousBacktick        = regexp.MustCompile("`([^`\n]+)`")
+	previousLocationSuffix  = regexp.MustCompile(`^(.*):([0-9]+)(?:-([0-9]+))?$`)
+	previousJSONPath        = regexp.MustCompile(`"path"[ \t]*:[ \t]*("(?:[^"\\]|\\.)*")`)
 )
+
+func (s *previousScope) addLocation(raw string, start, end int) {
+	value := strings.TrimSpace(raw)
+	if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
+		if unquoted, err := strconv.Unquote(value); err == nil {
+			value = unquoted
+		} else {
+			value = strings.Trim(value, `"`)
+		}
+	}
+	normalized, ok := normalizeReviewPath(value)
+	if !ok {
+		return
+	}
+	s.paths[normalized] = true
+	if start > 0 {
+		if end < start {
+			end = start
+		}
+		s.ranges[normalized] = append(s.ranges[normalized], lineHunk{start: start, count: end - start + 1})
+	}
+}
+
+func (s *previousScope) addBacktickLocation(token string) {
+	value := strings.TrimSpace(token)
+	if value == "" {
+		return
+	}
+	if match := previousLocationSuffix.FindStringSubmatch(value); match != nil && match[1] != "" {
+		start, startErr := strconv.Atoi(match[2])
+		if startErr != nil {
+			return
+		}
+		end := start
+		if match[3] != "" {
+			if parsed, err := strconv.Atoi(match[3]); err == nil && parsed >= start {
+				end = parsed
+			}
+		}
+		s.addLocation(match[1], start, end)
+		return
+	}
+	if looksLikePath(value) {
+		s.addLocation(value, 0, 0)
+	}
+}
 
 func buildPreviousScope(material review.ReviewContext) (previousScope, bool) {
 	scope := previousScope{paths: make(map[string]bool), ranges: make(map[string][]lineHunk)}
@@ -517,44 +564,20 @@ func buildPreviousScope(material review.ReviewContext) (previousScope, bool) {
 		}
 		found = true
 		text := block.Text
-		for _, match := range previousLocationPattern.FindAllStringSubmatch(text, -1) {
-			normalized, ok := normalizeReviewPath(match[1])
-			if !ok {
-				continue
-			}
-			scope.paths[normalized] = true
-			start, err := strconv.Atoi(match[2])
-			if err != nil || start <= 0 {
-				continue
-			}
-			end := start
-			if match[3] != "" {
-				if parsed, parseErr := strconv.Atoi(match[3]); parseErr == nil && parsed >= start {
-					end = parsed
-				}
-			}
-			scope.ranges[normalized] = append(scope.ranges[normalized], lineHunk{start: start, count: end - start + 1})
+		// Canonical Markdown locations are wrapped in backticks and may contain
+		// spaces, Unicode, or quotes in the full path before the line suffix.
+		for _, match := range previousCanonicalBullet.FindAllStringSubmatch(text, -1) {
+			scope.addBacktickLocation(match[1])
 		}
 		for _, match := range previousBacktick.FindAllStringSubmatch(text, -1) {
-			value := strings.TrimSpace(match[1])
-			if strings.ContainsAny(value, " \t") {
-				continue
-			}
-			normalized, ok := normalizeReviewPath(value)
-			if ok && looksLikePath(normalized) {
-				scope.paths[normalized] = true
-			}
+			scope.addBacktickLocation(match[1])
 		}
 		for _, match := range previousJSONPath.FindAllStringSubmatch(text, -1) {
-			value := strings.ReplaceAll(match[1], `\/`, "/")
-			if normalized, ok := normalizeReviewPath(value); ok {
-				scope.paths[normalized] = true
+			var decoded string
+			if err := json.Unmarshal([]byte(match[1]), &decoded); err != nil {
+				continue
 			}
-		}
-		for _, match := range previousPathToken.FindAllString(text, -1) {
-			if normalized, ok := normalizeReviewPath(match); ok {
-				scope.paths[normalized] = true
-			}
+			scope.addLocation(decoded, 0, 0)
 		}
 	}
 	return scope, found
@@ -572,32 +595,37 @@ func validatePreviousFindingLocation(finding review.PreviousFinding, scope previ
 	if finding.Location.StartLine == 0 && finding.Location.EndLine > 0 {
 		return fmt.Errorf("location %s has end_line without start_line", finding.Location.String())
 	}
-	matched := ""
+	var candidates []string
 	if scope.paths[target] {
-		matched = target
+		candidates = append(candidates, target)
 	} else {
 		for candidate := range scope.paths {
 			if pathMatches(candidate, target) {
-				matched = candidate
-				break
+				candidates = append(candidates, candidate)
 			}
 		}
+		sort.Strings(candidates)
 	}
-	if matched == "" {
+	if len(candidates) == 0 {
 		return fmt.Errorf("location.path %q is not anchored to the previous review context", finding.Location.Path)
 	}
 	if finding.Location.StartLine <= 0 {
 		return nil
 	}
-	if ranges := scope.ranges[matched]; len(ranges) > 0 {
-		start := finding.Location.StartLine
-		end := finding.Location.EndLine
-		if end == 0 {
-			end = start
+	start := finding.Location.StartLine
+	end := finding.Location.EndLine
+	if end == 0 {
+		end = start
+	}
+	var firstErr error
+	for _, matched := range candidates {
+		ranges := scope.ranges[matched]
+		if len(ranges) == 0 || containsLines(ranges, start, end) {
+			return nil
 		}
-		if !containsLines(ranges, start, end) {
-			return fmt.Errorf("location %s is outside the previous-review context ranges for %q", finding.Location.String(), matched)
+		if firstErr == nil {
+			firstErr = fmt.Errorf("location %s is outside the previous-review context ranges for %q", finding.Location.String(), matched)
 		}
 	}
-	return nil
+	return firstErr
 }

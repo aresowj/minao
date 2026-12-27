@@ -273,3 +273,81 @@ func TestValidateLocationsPreviousReviewContext(t *testing.T) {
 		t.Fatal("previous finding without previous review context was accepted")
 	}
 }
+
+func TestValidateLocationsPreviousContextCanonicalPaths(t *testing.T) {
+	material := review.ReviewContext{
+		Text: []review.LabeledText{{
+			Label: "pr:previous-review",
+			Text: "Last reviewed commit: abcdef\n" +
+				"- **[HIGH]** `My file.go:10-12` — Path with space.\n" +
+				"- **[MEDIUM]** `é.go:4-6` — Unicode path.\n" +
+				"- **[LOW]** `dir/quoted \"file\".go:7` — Quoted path.\n" +
+				"- **[LOW]** `only/README` — Path only.\n" +
+				`{"path":"json dir/é file.go","start_line":2,"end_line":3}` + "\n" +
+				"Review verdict: REQUEST_CHANGES\n",
+		}},
+	}
+	for _, location := range []review.Location{
+		{Path: "My file.go", StartLine: 10, EndLine: 12},
+		{Path: "é.go", StartLine: 6},
+		{Path: `dir/quoted "file".go`, StartLine: 7},
+		{Path: "only/README"},
+		{Path: "json dir/é file.go", StartLine: 2, EndLine: 3},
+	} {
+		previous := review.PreviousFinding{
+			Severity:    review.SeverityHigh,
+			Location:    location,
+			Description: "Tracked.",
+			Status:      review.PreviousFindingNotAddressed,
+		}
+		if err := ValidateLocations(review.ExecutionResult{PreviousFindings: []review.PreviousFinding{previous}}, material); err != nil {
+			t.Errorf("ValidateLocations(previous %+v) = %v, want nil", location, err)
+		}
+	}
+	for _, location := range []review.Location{
+		{Path: "file.go", StartLine: 10},
+		{Path: "go", StartLine: 4},
+		{Path: "My file.go", StartLine: 20},
+	} {
+		previous := review.PreviousFinding{
+			Severity:    review.SeverityHigh,
+			Location:    location,
+			Description: "Tracked.",
+			Status:      review.PreviousFindingNotAddressed,
+		}
+		if err := ValidateLocations(review.ExecutionResult{PreviousFindings: []review.PreviousFinding{previous}}, material); err == nil {
+			t.Errorf("fragment/out-of-range previous location %+v was accepted", location)
+		}
+	}
+}
+
+func TestValidateLocationsPreviousSharedSuffixDeterministic(t *testing.T) {
+	material := review.ReviewContext{
+		Text: []review.LabeledText{{
+			Label: "pr:previous-review",
+			Text: "- **[HIGH]** `a/util.go:10-20` — First.\n" +
+				"- **[HIGH]** `b/util.go:30-40` — Second.\n",
+		}},
+	}
+	for i := 0; i < 20; i++ {
+		previous := review.PreviousFinding{
+			Severity:    review.SeverityHigh,
+			Location:    review.Location{Path: "util.go", StartLine: 35, EndLine: 36},
+			Description: "Second range.",
+			Status:      review.PreviousFindingNotAddressed,
+		}
+		if err := ValidateLocations(review.ExecutionResult{PreviousFindings: []review.PreviousFinding{previous}}, material); err != nil {
+			t.Fatalf("iteration %d: shared suffix range rejected: %v", i, err)
+		}
+	}
+	outside := review.PreviousFinding{
+		Severity:    review.SeverityHigh,
+		Location:    review.Location{Path: "util.go", StartLine: 50},
+		Description: "Outside all ranges.",
+		Status:      review.PreviousFindingNotAddressed,
+	}
+	err := ValidateLocations(review.ExecutionResult{PreviousFindings: []review.PreviousFinding{outside}}, material)
+	if err == nil || !strings.Contains(err.Error(), "a/util.go") {
+		t.Fatalf("deterministic failure = %v", err)
+	}
+}

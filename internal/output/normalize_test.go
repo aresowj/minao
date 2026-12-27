@@ -301,3 +301,30 @@ func TestNormalizeExecutionResultNonCompletedPassesThrough(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+func TestNormalizeExecutionResultPassWithUnresolvedPreviousFindingsDowngrades(t *testing.T) {
+	result, err := NormalizeExecutionResult(review.ExecutionResult{
+		Status:         review.StatusCompleted,
+		ResponseFormat: review.ResponseFormatStructured,
+		Verdict:        review.VerdictPass,
+		Summary:        "Looks fine.",
+		PreviousFindings: []review.PreviousFinding{{
+			Severity:    review.SeverityHigh,
+			Location:    review.Location{Path: "old/widget.go", StartLine: 10},
+			Description: "Old issue.",
+			Status:      review.PreviousFindingNotAddressed,
+		}},
+	}, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment {
+		t.Fatalf("verdict = %q, want comment", result.Verdict)
+	}
+	if !containsString(result.Limitations, previousUnresolvedWarning) {
+		t.Fatalf("limitations = %v", result.Limitations)
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") || !strings.Contains(result.Markdown, "## Previous Findings") {
+		t.Fatalf("unsafe canonical Markdown: %q", result.Markdown)
+	}
+}

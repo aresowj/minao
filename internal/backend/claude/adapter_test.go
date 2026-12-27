@@ -1463,3 +1463,30 @@ func TestPrepareNativeReviewShellModesLocal(t *testing.T) {
 		}
 	})
 }
+
+func TestFinalizeStructuredPreviousFindingsCanonicalAndDowngrade(t *testing.T) {
+	adapter, err := New(Options{SourceEnv: []string{}, Credentials: map[string]string{"ANTHROPIC_API_KEY": "secret-token-value"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := `{"type":"result","subtype":"success","is_error":false,"result":"~~~minao-review\n{\"version\":1,\"verdict\":\"pass\",\"summary\":\"Looks fine.\",\"previous_findings\":[{\"severity\":\"high\",\"location\":{\"path\":\"old/widget.go\",\"start_line\":10},\"description\":\"Old issue.\",\"status\":\"not_addressed\",\"evidence\":\"Still present.\"}]}\n~~~"}`
+	path := filepath.Join(t.TempDir(), "execution.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := adapter.Finalize(context.Background(), FinalizeInput{Request: baseRequest(), ExecutionFile: path})
+	if err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	if result.Verdict != review.VerdictComment {
+		t.Fatalf("verdict = %q, want comment", result.Verdict)
+	}
+	if len(result.PreviousFindings) != 1 || result.PreviousFindings[0].Status != review.PreviousFindingNotAddressed {
+		t.Fatalf("previous findings = %+v", result.PreviousFindings)
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") ||
+		!strings.Contains(result.Markdown, "## Previous Findings") ||
+		!strings.Contains(result.Markdown, "**Status:** Not addressed") {
+		t.Fatalf("Markdown = %q", result.Markdown)
+	}
+}

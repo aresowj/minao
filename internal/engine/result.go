@@ -143,7 +143,7 @@ func incompleteLimitationCount(limitations []string) int {
 	count := 0
 	for _, limitation := range limitations {
 		trimmed := strings.TrimSpace(limitation)
-		if trimmed == "" || trimmed == output.DowngradeWarning {
+		if trimmed == "" || trimmed == output.DowngradeWarning || trimmed == output.PreviousUnresolvedWarning {
 			continue
 		}
 		count++

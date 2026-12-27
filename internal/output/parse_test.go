@@ -617,3 +617,29 @@ func TestParseResponseStructuredPreviousFindings(t *testing.T) {
 		}
 	}
 }
+
+func TestParseResponsePassWithUnresolvedPreviousFindingsDowngrades(t *testing.T) {
+	input := "```minao-review\n" +
+		`{"version":1,"verdict":"pass","summary":"Looks fine.","previous_findings":[{"severity":"high","location":{"path":"old/widget.go","start_line":10},"description":"Old issue.","status":"not_addressed","evidence":"Still present."}]}` +
+		"\n```\n"
+	var diagnostics bytes.Buffer
+	result, err := ParseResponse(input, ParseOptions{Diagnostics: &diagnostics})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment {
+		t.Fatalf("verdict = %q, want comment", result.Verdict)
+	}
+	if !containsString(result.Limitations, previousUnresolvedWarning) {
+		t.Fatalf("limitations = %v, want %q", result.Limitations, previousUnresolvedWarning)
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") || !strings.Contains(result.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("unsafe canonical Markdown: %q", result.Markdown)
+	}
+	if !strings.Contains(result.Markdown, "## Previous Findings") || !strings.Contains(result.Markdown, "**Status:** Not addressed") {
+		t.Fatalf("canonical Markdown missing previous findings: %q", result.Markdown)
+	}
+	if !strings.Contains(diagnostics.String(), previousUnresolvedWarning) {
+		t.Fatalf("diagnostics = %q", diagnostics.String())
+	}
+}
