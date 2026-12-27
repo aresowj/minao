@@ -169,11 +169,13 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	if runErr == nil && !opts.DryRun && outcome.Result.Status == review.StatusCompleted {
 		switch {
 		case prepared.fix.snapshot != nil && prepared.fix.state.enabled:
+			original := autofix.OriginalReviewFromResult(outcome.Result)
 			delivery := autofix.Deliver(ctx, autofix.Options{
-				Snapshot: prepared.fix.snapshot,
-				Grant:    prepared.fix.state.grant,
-				ReReview: func(reviewCtx context.Context, patch workspace.FixPatch) (review.ReviewResult, error) {
-					return app.reReviewFixPatch(reviewCtx, cfg, reg, opts, bs, profile, profileName, promptOptions, prepared.request, prepared.fix.snapshot.Dir(), patch, observer)
+				Snapshot:       prepared.fix.snapshot,
+				Grant:          prepared.fix.state.grant,
+				OriginalReview: original,
+				ReReview: func(reviewCtx context.Context, patch workspace.FixPatch, original *autofix.OriginalReview) (review.ReviewResult, error) {
+					return app.reReviewFixPatch(reviewCtx, cfg, reg, opts, bs, profile, profileName, promptOptions, prepared.request, prepared.fix.snapshot.Dir(), patch, original, observer)
 				},
 			})
 			outcome.Result.AutoFix = &delivery.Outcome
@@ -193,6 +195,20 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	exit := exitForOutcome(outcome, runErr)
 	if fixErr != nil {
 		exit = exitForError(fixErr)
+		if opts.Publish && prepared.publisher != nil {
+			type autoFixFailureFinalizer interface {
+				FinalizeAutoFixFailure(context.Context, review.ReviewResult, int, string) error
+			}
+			if finalizer, ok := prepared.publisher.(autoFixFailureFinalizer); ok {
+				updateCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				updateErr := finalizer.FinalizeAutoFixFailure(updateCtx, outcome.Result, exit, fixErr.Error())
+				cancel()
+				if updateErr != nil {
+					fixErr = errors.Join(fixErr, review.WrapError(review.ClassPublish, "cli.fix.status", updateErr))
+					exit = exitForError(fixErr)
+				}
+			}
+		}
 	}
 	if outcome.Result.Status == review.StatusCompleted || outcome.Result.Status == review.StatusSkipped {
 		if err := renderReviewResult(app.Stdout(), outcome.Result, opts.Format); err != nil {
@@ -211,7 +227,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	return exit
 }
 
-func (a *App) reReviewFixPatch(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, baseRequest review.ReviewRequest, workspaceDir string, patch workspace.FixPatch, observer review.Observer) (review.ReviewResult, error) {
+func (a *App) reReviewFixPatch(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, baseRequest review.ReviewRequest, workspaceDir string, patch workspace.FixPatch, original *autofix.OriginalReview, observer review.Observer) (review.ReviewResult, error) {
 	selection := backendSelection{
 		Provider:         cfg.Settings.Provider,
 		Model:            cfg.Settings.Model,
@@ -220,7 +236,7 @@ func (a *App) reReviewFixPatch(ctx context.Context, cfg provider.Config, reg *pr
 	eng, err := engine.New(engine.Options{
 		Registry:    reg,
 		Discovery:   a.Discovery(),
-		Source:      autofix.StaticSource{Context: autofix.PatchContext(workspaceDir, patch)},
+		Source:      autofix.StaticSource{Context: autofix.PatchContext(workspaceDir, patch, original)},
 		BackendFor:  a.backendFactory(cfg, reg, selection, fixState{}, bs),
 		Diagnostics: a.Stderr(),
 		Observer:    observer,

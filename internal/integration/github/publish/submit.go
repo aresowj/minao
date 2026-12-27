@@ -464,6 +464,43 @@ func (p *Publisher) Cancel(ctx context.Context) error {
 	return p.Finalize(ctx, StatusReport{Kind: StatusCancelled}, "")
 }
 
+// AutoFixNotes renders bounded status-comment notes for a guarded auto-fix
+// outcome. It never includes raw check output.
+func AutoFixNotes(autoFix *review.FixOutcome) []string {
+	if autoFix == nil {
+		return nil
+	}
+	line := "- **Auto-Fix:** " + string(autoFix.Status)
+	if autoFix.ReasonCode != "" {
+		line += " (`" + autoFix.ReasonCode + "`)"
+	}
+	if autoFix.Status != review.FixStatusFailedVerification && strings.TrimSpace(autoFix.Reason) != "" {
+		line += " — " + strings.TrimSpace(autoFix.Reason)
+	}
+	notes := []string{line}
+	if len(autoFix.ChangedFiles) > 0 {
+		listed := make([]string, 0, len(autoFix.ChangedFiles))
+		for i, file := range autoFix.ChangedFiles {
+			if i >= 10 {
+				break
+			}
+			listed = append(listed, "`"+strings.ReplaceAll(strings.ReplaceAll(file, "`", "_"), "\n", " ")+"`")
+		}
+		suffix := ""
+		if len(autoFix.ChangedFiles) > len(listed) {
+			suffix = fmt.Sprintf(" (and %d more)", len(autoFix.ChangedFiles)-len(listed))
+		}
+		notes = append(notes, "- **Auto-Fix Files:** "+strings.Join(listed, ", ")+suffix)
+	}
+	if autoFix.CommitSHA != "" {
+		notes = append(notes, "- **Auto-Fix Commit:** `"+autoFix.CommitSHA+"`")
+	}
+	if autoFix.RemoteSHA != "" {
+		notes = append(notes, "- **Auto-Fix Remote:** `"+autoFix.RemoteSHA+"`")
+	}
+	return notes
+}
+
 func renderReviewMarkdown(result review.ReviewResult) string {
 	if strings.TrimSpace(result.Markdown) != "" {
 		return result.Markdown
@@ -526,7 +563,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		if reason == "" {
 			reason = "review did not complete"
 		}
-		if err := p.Finalize(ctx, StatusReport{Kind: kind, Reason: reason}, ""); err != nil {
+		if err := p.Finalize(ctx, StatusReport{Kind: kind, Reason: reason, Notes: AutoFixNotes(normalized.AutoFix)}, ""); err != nil {
 			return outcome, newPartialError(StageStatus, err)
 		}
 		outcome.StatusUpdated = true
@@ -570,6 +607,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 			Verdict:        verdictLabel,
 			SubmittedEvent: submittedLabel,
 			Reason:         reason,
+			Notes:          AutoFixNotes(normalized.AutoFix),
 		}, "")
 		outcome.StatusUpdated = statusErr == nil
 		var failures []Failure
@@ -590,12 +628,23 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		}
 	}
 
+	statusKind := StatusCompleted
+	statusReason := ""
+	if normalized.AutoFix != nil && normalized.AutoFix.Status == review.FixStatusFailedVerification {
+		statusKind = StatusFailed
+		statusReason = strings.TrimSpace(normalized.AutoFix.Reason)
+		if statusReason == "" {
+			statusReason = "auto-fix verification failed"
+		}
+	}
 	statusErr := p.Finalize(ctx, StatusReport{
-		Kind:            StatusCompleted,
+		Kind:            statusKind,
 		Verdict:         verdictLabel,
 		SubmittedEvent:  submittedLabel,
 		Dismissed:       outcome.Dismissed,
 		DismissalFailed: outcome.DismissalFailed,
+		Reason:          statusReason,
+		Notes:           AutoFixNotes(normalized.AutoFix),
 	}, p.expectedHeadSHA)
 	if statusErr != nil {
 		failures := []Failure{newFailureWithRedactor(p.redactor, "status", "finalize completed status", statusErr)}

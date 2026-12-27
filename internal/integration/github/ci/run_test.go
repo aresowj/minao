@@ -1075,6 +1075,27 @@ func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
 	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
 	h.hub.setHead(fixedHead)
 
+	h.runner.opts.ActionFor = func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider) (*engine.ActionBridge, error) {
+		return &engine.ActionBridge{
+			Prepare: func(ctx context.Context, request review.ExecutionRequest) (engine.PreparedAction, error) {
+				return fakeActionPrepared{}, nil
+			},
+			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
+				return review.ExecutionResult{
+					Status:         review.StatusCompleted,
+					ResponseFormat: review.ResponseFormatStructured,
+					Verdict:        review.VerdictChangesRequested,
+					Summary:        "Blocking issue.",
+					Findings: []review.Finding{{
+						Severity:    review.SeverityHigh,
+						Location:    review.Location{Path: "fix.txt", StartLine: 1},
+						Description: "Pushed fix addresses the blocking issue.",
+					}},
+					Markdown: "## Review\n\nBlocking issue.\n\nReview verdict: REQUEST_CHANGES\n",
+				}, nil
+			},
+		}, nil
+	}
 	execFile := filepath.Join(t.TempDir(), "execution.json")
 	writeCIFile(t, execFile, "success")
 	req := h.runRequest()

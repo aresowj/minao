@@ -255,15 +255,22 @@ func (r *Runner) updateStatusTerminal(ctx context.Context, stateDir string, stat
 }
 
 func (r *Runner) statusNotes(state *PhaseState) []string {
-	if state == nil || !state.AutoFixRequested || state.AutoFix {
+	if state == nil {
 		return nil
 	}
-	reason := strings.TrimSpace(state.AutoFixDeniedReason)
-	if reason == "" {
-		reason = "auto-fix was not authorized for this target"
+	var notes []string
+	if state.AutoFixRequested && !state.AutoFix {
+		reason := strings.TrimSpace(state.AutoFixDeniedReason)
+		if reason == "" {
+			reason = "auto-fix was not authorized for this target"
+		}
+		reason = safeMessage(errors.New(reason), r.secretValues())
+		notes = append(notes, fmt.Sprintf("- **Auto-Fix:** skipped (`--fix` is unavailable: %s). This was a read-only review.", reason))
 	}
-	reason = safeMessage(errors.New(reason), r.secretValues())
-	return []string{fmt.Sprintf("- **Auto-Fix:** skipped (`--fix` is unavailable: %s). This was a read-only review.", reason)}
+	if state.Result != nil && state.Result.AutoFix != nil {
+		notes = append(notes, publish.AutoFixNotes(state.Result.AutoFix)...)
+	}
+	return notes
 }
 
 func (r *Runner) saveCheckedState(stateDir string, state *PhaseState, _ *intake.Client) error {

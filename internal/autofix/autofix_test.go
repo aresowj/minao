@@ -24,41 +24,40 @@ func writeAutofixFile(t *testing.T, path, body string) {
 	}
 }
 
-func TestSelectChecksIsRelevantAndRunnerOwned(t *testing.T) {
-	t.Run("go module", func(t *testing.T) {
-		dir := t.TempDir()
-		writeAutofixFile(t, filepath.Join(dir, "go.mod"), "module example.test/fixture\n")
-		checks, err := SelectChecks(dir, []string{"internal/app/main.go"})
-		if err != nil {
-			t.Fatalf("SelectChecks: %v", err)
+func TestSelectChecksIsStaticAndRunnerOwned(t *testing.T) {
+	dir := t.TempDir()
+	goFile := filepath.Join(dir, "internal", "app", "main.go")
+	writeAutofixFile(t, goFile, "package app\n")
+	checks, err := SelectChecks(dir, []string{"internal/app/main.go"})
+	if err != nil {
+		t.Fatalf("SelectChecks: %v", err)
+	}
+	if len(checks) != 1 || checks[0].Name != "gofmt" || !checks[0].RejectOutput ||
+		len(checks[0].Argv) != 3 || checks[0].Argv[0] != "gofmt" || checks[0].Argv[1] != "-l" || checks[0].Argv[2] != goFile {
+		t.Fatalf("go checks = %+v", checks)
+	}
+	for _, file := range []string{"README.md", "internal/app/main.ts", "package.json", "removed.go"} {
+		unrelated, err := SelectChecks(dir, []string{file})
+		if err != nil || len(unrelated) != 0 {
+			t.Fatalf("unrelated %q checks = %+v err=%v", file, unrelated, err)
 		}
-		if len(checks) != 1 || checks[0].Name != "go-test" || strings.Join(checks[0].Argv, " ") != "go test -count=1 ./..." {
-			t.Fatalf("go checks = %+v", checks)
-		}
-		for _, file := range []string{"README.md", "internal/app/main.ts"} {
-			unrelated, err := SelectChecks(dir, []string{file})
-			if err != nil || len(unrelated) != 0 {
-				t.Fatalf("unrelated %q checks = %+v err=%v", file, unrelated, err)
-			}
-		}
-	})
-	t.Run("node package", func(t *testing.T) {
-		dir := t.TempDir()
-		writeAutofixFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"test":"node --test"}}`+"\n")
-		checks, err := SelectChecks(dir, []string{"src/index.ts"})
-		if err != nil {
-			t.Fatalf("SelectChecks: %v", err)
-		}
-		if len(checks) != 1 || checks[0].Name != "npm-test" || strings.Join(checks[0].Argv, " ") != "npm test --if-present" {
-			t.Fatalf("node checks = %+v", checks)
-		}
-	})
-	t.Run("manifest required", func(t *testing.T) {
-		checks, err := SelectChecks(t.TempDir(), []string{"main.go", "index.ts"})
+	}
+	// Repository manifests and scripts never select executable checks.
+	writeAutofixFile(t, filepath.Join(dir, "go.mod"), "module example.test/fixture\n")
+	writeAutofixFile(t, filepath.Join(dir, "package.json"), `{"scripts":{"test":"touch should-not-run"}}`+"\n")
+	for _, file := range []string{"package.json", "index.ts"} {
+		checks, err := SelectChecks(dir, []string{file})
 		if err != nil || len(checks) != 0 {
-			t.Fatalf("checks without manifests = %+v err=%v", checks, err)
+			t.Fatalf("manifest %q selected checks = %+v err=%v", file, checks, err)
 		}
-	})
+	}
+	patchChecks, err := ChecksForPatch(dir, "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", []string{"internal/app/main.go"})
+	if err != nil {
+		t.Fatalf("ChecksForPatch: %v", err)
+	}
+	if len(patchChecks) != 2 || patchChecks[0].Name != "git-diff-check" || patchChecks[1].Name != "gofmt" {
+		t.Fatalf("patch checks = %+v", patchChecks)
+	}
 }
 
 func TestPatchContextAndReReviewRequest(t *testing.T) {
@@ -69,14 +68,27 @@ func TestPatchContextAndReReviewRequest(t *testing.T) {
 		Stat:    " a.go | 1 +\n",
 		Diff:    "+fixed\n",
 	}
-	ctx := PatchContext("/tmp/work", patch)
+	original := &OriginalReview{
+		Summary: "Found a verified issue.",
+		Verdict: review.VerdictChangesRequested,
+		Findings: []review.Finding{{
+			Severity:    review.SeverityMedium,
+			Location:    review.Location{Path: "a.go", StartLine: 1},
+			Description: "Verified issue in a.go",
+		}},
+	}
+	ctx := PatchContext("/tmp/work", patch, original)
 	if err := ctx.Validate(); err != nil {
 		t.Fatalf("PatchContext invalid: %v", err)
 	}
 	if ctx.Workspace != "/tmp/work" || ctx.Git == nil || ctx.Git.BaseSHA != patch.BaseSHA || ctx.Git.HeadSHA != patch.HeadSHA {
 		t.Fatalf("PatchContext = %+v", ctx)
 	}
-	if len(ctx.Text) != 3 || ctx.Text[0].Label != "git:changed-files" || !strings.Contains(ctx.Text[2].Text, "+fixed") {
+	if len(ctx.Text) != 4 || ctx.Text[0].Label != "git:changed-files" ||
+		ctx.Text[1].Label != "review:original-findings" ||
+		!strings.Contains(ctx.Text[1].Text, "a.go") ||
+		!strings.Contains(ctx.Text[1].Text, "Verified issue") ||
+		!strings.Contains(ctx.Text[3].Text, "+fixed") {
 		t.Fatalf("PatchContext text = %+v", ctx.Text)
 	}
 	base := review.ReviewRequest{
@@ -94,10 +106,19 @@ func TestPatchContextAndReReviewRequest(t *testing.T) {
 	if request.ID != "review-1-fix-rereview" || request.Metadata["input_mode"] != "auto-fix-re-review" {
 		t.Fatalf("ReReviewRequest metadata = %+v", request)
 	}
-	for _, want := range []string{"Re-review the guarded auto-fix patch", patch.BaseSHA, patch.HeadSHA, "read-only verification review"} {
+	for _, want := range []string{"Re-review the guarded auto-fix patch", patch.BaseSHA, patch.HeadSHA, "review:original-findings", "Reject unrelated", "read-only verification review"} {
 		if !strings.Contains(request.Instructions, want) {
 			t.Fatalf("ReReviewRequest instructions missing %q", want)
 		}
+	}
+	if rejection := UnrelatedPatchRejection([]string{"a.go", "a_test.go"}, original); rejection != "" {
+		t.Fatalf("related patch rejected: %q", rejection)
+	}
+	if rejection := UnrelatedPatchRejection([]string{"unrelated.go"}, original); rejection == "" || !strings.Contains(rejection, "unrelated.go") {
+		t.Fatalf("unrelated patch rejection = %q", rejection)
+	}
+	if rejection := UnrelatedPatchRejection([]string{"a.go"}, &OriginalReview{}); rejection == "" {
+		t.Fatal("patch without original findings was accepted")
 	}
 }
 
@@ -174,7 +195,7 @@ func TestDeliverSurfacesChangesErrors(t *testing.T) {
 	result := Deliver(context.Background(), Options{
 		Snapshot: snapshot,
 		Grant:    grant,
-		ReReview: func(context.Context, workspace.FixPatch) (review.ReviewResult, error) {
+		ReReview: func(context.Context, workspace.FixPatch, *OriginalReview) (review.ReviewResult, error) {
 			reReviewCalled = true
 			return review.ReviewResult{}, nil
 		},

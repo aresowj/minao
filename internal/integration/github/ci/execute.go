@@ -153,12 +153,14 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	}
 	defer func() { _ = snapshot.Close() }()
 
-	// Validate any action-mode fix checkout target before running.
+	// Validate any action-mode fix checkout target before running. Local
+	// commits or working-tree edits are accepted only on the vetted branch and
+	// descended from the pinned head; delivery still routes through runner
+	// validation, checks, re-review, commit, and verified push.
 	if actionMode && state.AutoFix {
-		head, headErr := r.gitOutput(ctx, state.Workspace, nil, "rev-parse", "HEAD")
-		if headErr != nil || !strings.EqualFold(head, expectedHeadSHA) {
+		if err := r.validateActionWorkspace(ctx, stateDir, &state); err != nil {
 			return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci.resume.fix",
-				errors.New("auto-fix workspace is not at the vetted PR head"))
+				fmt.Errorf("auto-fix workspace is not a valid guarded target: %w", err))
 		}
 	}
 
@@ -304,7 +306,8 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if runErr == nil && outcome.Result.Status == review.StatusCompleted {
 		switch {
 		case !actionMode && state.AutoFix && snapshot.FixEnabled() && fixAuth.Authorized:
-			delivery := r.deliverLocalFix(ctx, &state, cfg, reg, profile, profileName, promptOptions, snapshot, fixAuth, observer)
+			original := autofix.OriginalReviewFromResult(outcome.Result)
+			delivery := r.deliverLocalFix(ctx, &state, cfg, reg, profile, profileName, promptOptions, snapshot, fixAuth, original, observer)
 			fixOutcome = &delivery.Outcome
 			outcome.Result.AutoFix = fixOutcome
 			if delivery.Err != nil {
@@ -319,7 +322,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			}
 			outcome.Result.AutoFix = fixOutcome
 		case actionMode && state.AutoFixRequested && state.AutoFix:
-			actionOutcome, actionErr := r.actionFixOutcome(ctx, &state, live.HeadSHA)
+			actionOutcome, actionErr := r.actionFixOutcome(ctx, stateDir, &state, live.HeadSHA, cfg, reg, profile, profileName, promptOptions, snapshot, fixAuth, outcome.Result, observer)
 			fixOutcome = actionOutcome
 			outcome.Result.AutoFix = fixOutcome
 			if actionErr != nil {
@@ -363,7 +366,29 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		reason = "review did not complete"
 	}
 	runResult.Reason = reason
+	deliveryFailed := fixOutcome != nil && fixOutcome.Status == review.FixStatusFailedVerification
+	if deliveryFailed {
+		// The review may already have been published as completed; terminalize
+		// the durable status as failed and include the auto-fix failure outcome.
+		state.Result = &ResultState{
+			Status:   string(review.StatusFailed),
+			Verdict:  string(outcome.Result.Verdict),
+			ExitCode: engine.ExitCodeFor(runErr),
+			Reason:   reason,
+			AutoFix:  fixOutcome,
+		}
+	}
 	finalized := wrappedPub.statusUpdated()
+	if deliveryFailed && state.StatusHandleWritten {
+		updateCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		kind := publish.StatusFailed
+		if ctx.Err() != nil || errors.Is(runErr, context.Canceled) || review.ErrorClassOf(runErr) == review.ClassCanceled {
+			kind = publish.StatusCancelled
+		}
+		updateErr := r.updateStatusTerminal(updateCtx, stateDir, &state, kind, reason, engine.ExitCodeFor(runErr))
+		cancel()
+		finalized = updateErr == nil
+	}
 	if ctx.Err() != nil || errors.Is(runErr, context.Canceled) || review.ErrorClassOf(runErr) == review.ClassCanceled {
 		if !finalized {
 			r.markFinish(stateDir, &state, PhaseCanceled, &ResultState{

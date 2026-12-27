@@ -86,17 +86,23 @@ never publishes the fix: the runner owns the complete guarded lifecycle:
 
 1. Revalidate the active fix branch, pinned ancestry, hook isolation, and
    origin remote target.
-2. Reject any candidate patch that edits protected paths or touches no files.
+2. Reject any candidate patch that edits protected paths, touches no files, or
+   changes files unrelated to the verified findings reported by the original
+   review (adjacent matching test files are allowed).
 3. Commit uncommitted candidate edits (or accept a candidate commit already
    created on the validated branch) as a runner-owned commit.
-4. Run relevant runner-selected trusted checks in the isolated snapshot
-   environment without credentials: `go test -count=1 ./...` for changed Go
-   files in a Go module, and `npm test --if-present` for changed JavaScript or
-   TypeScript files when `package.json` exists. Checks are bounded, have no
-   elevated privileges or secrets, and must leave the worktree clean.
+4. Run relevant runner-selected **static** checks in the isolated snapshot
+   environment without credentials: `git diff --check` for patch whitespace
+   and `gofmt -l` on changed existing Go source files. These checks fail closed
+   on tool errors and never execute repository-controlled test suites, npm
+   scripts, lifecycle hooks, or build scripts. Check output is bounded and the
+   checks must leave the worktree clean.
 5. Re-review the committed patch with a separate read-only review before
-   delivery. The re-review must complete without requesting changes, reporting
-   medium-or-higher findings, or reporting limitations.
+   delivery. The original verified findings are supplied as a delimited
+   untrusted evidence block (`review:original-findings`), and the re-review
+   must verify the patch against those issues, reject unrelated changes, and
+   complete without requesting changes, reporting medium-or-higher findings,
+   or reporting limitations.
 6. Push only the validated fix branch with hook isolation and transient auth,
    then verify the remote branch SHA matches the delivered commit.
 
@@ -104,6 +110,14 @@ Any validation, check, re-review, stale-branch, push, or remote-verification
 failure stops delivery, leaves the remote unchanged, reports the failure, and
 exits with an execution failure. The source checkout is never modified
 directly and the isolated snapshot is always cleaned up.
+
+CI Action-mode auto-fix no longer grants `git push` to the external action or
+instructs it to commit; user edits are staged into an isolated snapshot and
+delivered through the same runner-owned lifecycle. If a legacy externally
+pushed action commit advances the head, the runner validates the full
+`state.HeadSHA..liveHead` diff for protected paths and related verified issues,
+runs the same static checks, and requires read-only re-review before reporting
+`delivered`; failures are reported as `failed_verification`.
 
 Machine output distinguishes guarded fix outcomes through an additive
 `auto_fix` object in JSON review results (and an Auto-Fix section in Markdown):
@@ -125,8 +139,10 @@ Machine output distinguishes guarded fix outcomes through an additive
 CI local execution uses the same lifecycle and checks as CLI `--pr --fix`.
 On CLI `--fix` verification failures the JSON/Markdown result still reports
 the completed review alongside `failed_verification`, while the process exits
-with the execution failure code. Changes inspection errors are surfaced as
-verification failures instead of being ignored.
+with the execution failure code. If the review was already published, the
+durable status comment is explicitly terminalized as failed with the
+`auto_fix` outcome notes instead of remaining completed. Changes inspection
+errors are surfaced as verification failures instead of being ignored.
 
 Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use

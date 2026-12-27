@@ -7,8 +7,28 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aresowj/minao/internal/engine"
+	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
+
+func structuredCIResult(verdict review.Verdict, summary string, findings ...review.Finding) review.ExecutionResult {
+	return review.ExecutionResult{
+		Status:         review.StatusCompleted,
+		ResponseFormat: review.ResponseFormatStructured,
+		Verdict:        verdict,
+		Summary:        summary,
+		Findings:       append([]review.Finding(nil), findings...),
+	}
+}
+
+func ciAutoFixFinding(path, description string) review.Finding {
+	return review.Finding{
+		Severity:    review.SeverityMedium,
+		Location:    review.Location{Path: path, StartLine: 1},
+		Description: description,
+	}
+}
 
 func TestCILocalAutoFixDeliversDirtyFixAndReReviews(t *testing.T) {
 	repo := newCIRepo(t, false)
@@ -32,17 +52,9 @@ func TestCILocalAutoFixDeliversDirtyFixAndReReviews(t *testing.T) {
 		if call == 1 {
 			workspace = request.Context.Workspace
 			writeCIFile(t, filepath.Join(workspace, "f.txt"), "fixed by ci\n")
-			return review.ExecutionResult{
-				Status:   review.StatusCompleted,
-				Verdict:  review.VerdictComment,
-				Markdown: "## Review\n\nFixed it.\n\nReview verdict: COMMENT\n",
-			}, nil
+			return structuredCIResult(review.VerdictComment, "Fixed it.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 		}
-		return review.ExecutionResult{
-			Status:   review.StatusCompleted,
-			Verdict:  review.VerdictPass,
-			Markdown: "## Review\n\nPatch verified.\n\nReview verdict: APPROVE\n",
-		}, nil
+		return structuredCIResult(review.VerdictPass, "Patch verified."), nil
 	}
 	result, err := h.runner.Execute(context.Background(), h.runRequest())
 	if err != nil {
@@ -134,6 +146,23 @@ func TestCILocalAutoFixNoFixesAndValidationFailure(t *testing.T) {
 		if remote := ciGit(t, h.repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != h.repo.headOID {
 			t.Fatalf("invalid fix changed remote: %s != %s", remote, h.repo.headOID)
 		}
+		patches := h.hub.commentPatches()
+		if len(patches) == 0 {
+			t.Fatal("delivery failure did not update durable status comment")
+		}
+		last := patches[len(patches)-1].Body
+		for _, want := range []string{"AI PR Review Failed", "Auto-Fix", "protected_path"} {
+			if !strings.Contains(last, want) {
+				t.Fatalf("failed status patch missing %q: %s", want, last)
+			}
+		}
+		state, err := LoadState(StateFilePath(h.stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Phase != PhaseFailed || !state.Finalized {
+			t.Fatalf("failed delivery state phase=%s finalized=%v", state.Phase, state.Finalized)
+		}
 	})
 }
 
@@ -161,17 +190,9 @@ func TestCILocalAutoFixStaleRemoteRefusesPush(t *testing.T) {
 			ciGit(t, advance, "commit", "-qam", "remote advance")
 			ciGit(t, advance, "push", "-q", "origin", "feat/pr")
 			advancedSHA = ciGit(t, advance, "rev-parse", "HEAD")
-			return review.ExecutionResult{
-				Status:   review.StatusCompleted,
-				Verdict:  review.VerdictComment,
-				Markdown: "## Review\n\nFixed.\n\nReview verdict: COMMENT\n",
-			}, nil
+			return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 		}
-		return review.ExecutionResult{
-			Status:   review.StatusCompleted,
-			Verdict:  review.VerdictPass,
-			Markdown: "## Review\n\nPatch verified.\n\nReview verdict: APPROVE\n",
-		}, nil
+		return structuredCIResult(review.VerdictPass, "Patch verified."), nil
 	}
 	result, err := h.runner.Execute(context.Background(), h.runRequest())
 	if err == nil {
@@ -186,7 +207,7 @@ func TestCILocalAutoFixStaleRemoteRefusesPush(t *testing.T) {
 	}
 }
 
-func TestActionAutoFixUncommittedEditsAreFailedVerification(t *testing.T) {
+func TestActionAutoFixDirtyEditsRouteThroughRunnerDelivery(t *testing.T) {
 	repo := newCIRepo(t, false)
 	h := newCIHarnessWithRepo(t, repo)
 	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
@@ -197,9 +218,74 @@ func TestActionAutoFixUncommittedEditsAreFailedVerification(t *testing.T) {
 	if prepared.AuthMode != AuthModeOAuth || !prepared.AutoFix {
 		t.Fatalf("prepared = %+v", prepared)
 	}
-	// Simulate a Claude action that edits the workspace but leaves the change
-	// uncommitted and unpushed.
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "uncommitted\n")
+	h.runner.opts.ActionFor = func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider) (*engine.ActionBridge, error) {
+		return &engine.ActionBridge{
+			Prepare: func(ctx context.Context, request review.ExecutionRequest) (engine.PreparedAction, error) {
+				return fakeActionPrepared{}, nil
+			},
+			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
+				return structuredCIResult(review.VerdictChangesRequested, "Found and fixed an issue.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+			},
+		}, nil
+	}
+	// Simulate a Claude action that edits the workspace but does not commit or
+	// push; the runner must validate, re-review, commit, and push it.
+	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	execFile := filepath.Join(t.TempDir(), "execution.json")
+	writeCIFile(t, execFile, "success")
+	req := h.runRequest()
+	req.ExecutionFile = execFile
+	req.ActionOutcome = "success"
+	result, err := h.runner.Resume(context.Background(), req)
+	if err != nil {
+		t.Fatalf("Resume dirty action fix: %v", err)
+	}
+	if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusDelivered ||
+		result.AutoFix.CommitSHA == "" || result.AutoFix.RemoteSHA != result.AutoFix.CommitSHA {
+		t.Fatalf("auto_fix = %+v", result.AutoFix)
+	}
+	if result.AutoFix.CommitSHA == repo.headOID {
+		t.Fatalf("runner did not create a new fix commit: %+v", result.AutoFix)
+	}
+	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != result.AutoFix.CommitSHA {
+		t.Fatalf("runner push did not update remote: %s != %s", remote, result.AutoFix.CommitSHA)
+	}
+	if fixed := ciGit(t, repo.origin, "show", "refs/heads/feat/pr:fix.txt"); fixed != "action fix" {
+		t.Fatalf("remote fix content = %q", fixed)
+	}
+	if h.backend.callCount() != 1 {
+		t.Fatalf("re-review backend calls = %d, want 1", h.backend.callCount())
+	}
+	if !strings.Contains(h.backend.instructions[0], "review:original-findings") {
+		t.Fatalf("re-review prompt missing original findings gate: %q", h.backend.instructions[0])
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "success",
+	}); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+}
+
+func TestActionAutoFixPushedProtectedPathFailsVerificationAndStatus(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+	prepared, err := h.prepare("workflow_dispatch", eventPath)
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if prepared.AuthMode != AuthModeOAuth || !prepared.AutoFix {
+		t.Fatalf("prepared = %+v", prepared)
+	}
+	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, ".claude", "settings.json"), "{}\n")
+	ciGit(t, repo.dir, "add", "-A")
+	ciGit(t, repo.dir, "commit", "-qm", "action protected fix")
+	fixedHead := ciGit(t, repo.dir, "rev-parse", "HEAD")
+	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
+	h.hub.setHead(fixedHead)
 	execFile := filepath.Join(t.TempDir(), "execution.json")
 	writeCIFile(t, execFile, "success")
 	req := h.runRequest()
@@ -207,20 +293,18 @@ func TestActionAutoFixUncommittedEditsAreFailedVerification(t *testing.T) {
 	req.ActionOutcome = "success"
 	result, err := h.runner.Resume(context.Background(), req)
 	if err == nil {
-		t.Fatal("Resume accepted uncommitted auto-fix edits")
+		t.Fatal("Resume delivered an action push touching a protected path")
 	}
 	if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusFailedVerification ||
-		result.AutoFix.ReasonCode != "patch_invalid" || result.AutoFix.RemoteSHA != "" {
+		result.AutoFix.ReasonCode != "protected_path" || result.AutoFix.RemoteSHA != "" {
 		t.Fatalf("auto_fix = %+v", result.AutoFix)
 	}
-	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != repo.headOID {
-		t.Fatalf("uncommitted action fix changed remote: %s != %s", remote, repo.headOID)
+	if h.backend.callCount() != 0 {
+		t.Fatalf("re-review backend ran for protected action patch: calls=%d", h.backend.callCount())
 	}
-	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
-		StateDir:  h.stateDir,
-		Workspace: repo.dir,
-		JobStatus: "failure",
-	}); err != nil {
-		t.Fatalf("Finalize: %v", err)
+	patches := h.hub.commentPatches()
+	if len(patches) == 0 || !strings.Contains(patches[len(patches)-1].Body, "protected_path") ||
+		!strings.Contains(patches[len(patches)-1].Body, "Auto-Fix") {
+		t.Fatalf("failed status patch missing auto-fix failure: %+v", patches)
 	}
 }

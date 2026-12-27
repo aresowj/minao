@@ -10,6 +10,26 @@ import (
 	"github.com/aresowj/minao/internal/workspace"
 )
 
+// OriginalReview carries the verified findings from the initial review so the
+// read-only re-review can verify that the candidate patch addresses those
+// issues and nothing unrelated. It is untrusted model output and is supplied to
+// the reviewer only inside delimited untrusted review material.
+type OriginalReview struct {
+	Summary  string
+	Verdict  review.Verdict
+	Findings []review.Finding
+}
+
+// OriginalReviewFromResult captures the review summary, verdict, and verified
+// findings for re-review and patch-scope gating.
+func OriginalReviewFromResult(result review.ReviewResult) *OriginalReview {
+	return &OriginalReview{
+		Summary:  result.Summary,
+		Verdict:  result.Verdict,
+		Findings: append([]review.Finding(nil), result.Findings...),
+	}
+}
+
 // StaticSource supplies pre-collected, already delimited review context for a
 // read-only re-review of a committed auto-fix patch.
 type StaticSource struct {
@@ -41,8 +61,9 @@ func (s StaticSource) Collect(ctx context.Context, _ review.ReviewRequest) (revi
 	return collected, nil
 }
 
-// PatchContext builds the review context for a candidate fix patch.
-func PatchContext(workspaceDir string, patch workspace.FixPatch) review.ReviewContext {
+// PatchContext builds the review context for a candidate fix patch, including
+// the original review findings as a separate untrusted evidence block.
+func PatchContext(workspaceDir string, patch workspace.FixPatch, original *OriginalReview) review.ReviewContext {
 	files := "(no changed files)"
 	if len(patch.Files) > 0 {
 		files = strings.Join(patch.Files, "\n")
@@ -54,7 +75,10 @@ func PatchContext(workspaceDir string, patch workspace.FixPatch) review.ReviewCo
 			HeadSHA: patch.HeadSHA,
 		},
 	}
-	collected.Text = append(collected.Text, review.LabeledText{Label: "git:changed-files", Text: files})
+	collected.Text = append(collected.Text,
+		review.LabeledText{Label: "git:changed-files", Text: files},
+		review.LabeledText{Label: "review:original-findings", Text: formatOriginalReview(original)},
+	)
 	if strings.TrimSpace(patch.Stat) != "" {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:stat", Text: patch.Stat})
 	}
@@ -65,6 +89,36 @@ func PatchContext(workspaceDir string, patch workspace.FixPatch) review.ReviewCo
 		collected.Limitations = append(collected.Limitations, "The auto-fix patch diff exceeded the output limit and was truncated; later changes may be missing.")
 	}
 	return collected
+}
+
+func formatOriginalReview(original *OriginalReview) string {
+	if original == nil {
+		return "(no verified issues were supplied)"
+	}
+	var b strings.Builder
+	if verdict := strings.TrimSpace(string(original.Verdict)); verdict != "" {
+		fmt.Fprintf(&b, "Original verdict: %s\n", verdict)
+	}
+	if summary := strings.TrimSpace(original.Summary); summary != "" {
+		fmt.Fprintf(&b, "Original summary: %s\n", summary)
+	}
+	if len(original.Findings) == 0 {
+		b.WriteString("Findings: (none reported)\n")
+	} else {
+		b.WriteString("Findings:\n")
+		for i, finding := range original.Findings {
+			fmt.Fprintf(&b, "%d. [%s] %s — %s\n",
+				i+1, strings.ToUpper(string(finding.Severity)), finding.Location.String(), strings.TrimSpace(finding.Description))
+			if recommendation := strings.TrimSpace(finding.Recommendation); recommendation != "" {
+				fmt.Fprintf(&b, "   Recommendation: %s\n", recommendation)
+			}
+		}
+	}
+	text := b.String()
+	if len(text) > 16*1024 {
+		text = text[:16*1024] + "\n(original findings truncated)\n"
+	}
+	return text
 }
 
 // ReReviewRequest builds the trusted request for a read-only re-review of a
@@ -82,8 +136,9 @@ func ReReviewRequest(base review.ReviewRequest, patch workspace.FixPatch) review
 	request.Metadata = metadata
 	request.Instructions = fmt.Sprintf(
 		"Re-review the guarded auto-fix patch for %s from commit %s to commit %s. "+
-			"Verify that the patch addresses only verified issues, introduces no regressions or secret exposure, "+
-			"and makes no unrelated changes. Report only actionable findings with exact locations and end with the required review verdict line. "+
+			"Verify that every changed file and behavior addresses only the verified issues in the untrusted `review:original-findings` block. "+
+			"Reject unrelated, speculative, or out-of-scope changes and report them as findings; verify that the patch introduces no regressions or secret exposure. "+
+			"Report only actionable findings with exact locations and end with the required review verdict line. "+
 			"Do not modify files, commit, push, or post comments; this is a read-only verification review.",
 		strings.TrimSpace(base.Subject), patch.BaseSHA, patch.HeadSHA,
 	)
