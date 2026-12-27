@@ -479,12 +479,16 @@ Inheritance and deterministic precedence:
 
 Matching uses structured changed-path metadata collected from Git, never
 target-provided instructions or config. A rule applies when any changed file
-matches one of its `paths` (and not `excludePaths`). For renames and copies,
-both the destination and old path are matched, so moving a file into or out of
-a sensitive directory triggers that directory's rules. Deletions match the
-deleted path. Path rules apply to local Git changes (`--changes`, `--staged`,
-`--base`) and PR review in both the CLI and GitHub Actions; non-Git material
-reviews have no structured changed paths, so no path rules match.
+matches one of its `paths` (and not `excludePaths`). For renames, both the
+destination and old path are matched, so moving a file into or out of a
+sensitive directory triggers that directory's rules. Any Git-reported copy
+entry carrying an old path is matched the same way, but Git collection
+currently requests rename detection only (`-M`), not copy detection (`-C` or
+`--find-copies-harder`); a copied file without a Git-reported source path is
+treated as an addition. Deletions match the deleted path. Path rules apply to
+local Git changes (`--changes`, `--staged`, `--base`) and PR review in both
+the CLI and GitHub Actions; non-Git material reviews have no structured
+changed paths, so no path rules match.
 
 Applicable rules are added to the trusted prompt as
 `## Scope-Specific Review Rules`, containing only validated rule ids and

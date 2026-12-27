@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -143,6 +144,104 @@ func TestEnginePathRulesAbsentWithoutChangesAndInvalidRejected(t *testing.T) {
 		},
 	}); err == nil || review.ErrorClassOf(err) != review.ClassInvalidRequest {
 		t.Fatalf("invalid Prompt pathRules error = %v", err)
+	}
+}
+
+func pathRuleSet(prefix string, count int, paths ...string) []rules.Rule {
+	if len(paths) == 0 {
+		paths = []string{"services/payments/**"}
+	}
+	out := make([]rules.Rule, count)
+	for i := range out {
+		out[i] = rules.Rule{
+			ID:           fmt.Sprintf("%s-%02d", prefix, i),
+			Paths:        append([]string(nil), paths...),
+			Instructions: fmt.Sprintf("%s instruction %d", prefix, i),
+		}
+	}
+	return out
+}
+
+func TestEngineNewAcceptsMergedEffectivePathRulesUpTo64(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	merged40, err := rules.Merge(pathRuleSet("personal", 20), pathRuleSet("project", 20))
+	if err != nil {
+		t.Fatalf("merge 40 rules: %v", err)
+	}
+	if len(merged40) != 40 {
+		t.Fatalf("merged40 len = %d", len(merged40))
+	}
+	if _, err := New(Options{Registry: reg, Prompt: PromptOptions{PathRules: merged40}}); err != nil {
+		t.Fatalf("New rejected valid 40-rule merged settings: %v", err)
+	}
+
+	merged64, err := rules.Merge(pathRuleSet("layer", 32), pathRuleSet("policy", 32))
+	if err != nil {
+		t.Fatalf("merge 64 rules: %v", err)
+	}
+	if _, err := New(Options{Registry: reg, Prompt: PromptOptions{PathRules: merged64}}); err != nil {
+		t.Fatalf("New rejected valid 64-rule effective settings: %v", err)
+	}
+
+	overflow := pathRuleSet("overflow", rules.MaxEffectiveRules+1)
+	if _, err := New(Options{Registry: reg, Prompt: PromptOptions{PathRules: overflow}}); err == nil ||
+		review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("New overflow error = %v, want effective limit", err)
+	}
+}
+
+func TestEnginePathRulesMatched64AfterProfileInheritance(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	base := pathRuleSet("base", rules.MaxRulesPerList)
+	profileRules := pathRuleSet("profile", rules.MaxRulesPerList)
+	profile := resolvedTestProfile(t, reg, provider.ReviewProfile{
+		Provider:     "deepseek",
+		Model:        "deepseek/deepseek-flash",
+		FallbackList: []provider.FallbackEntry{},
+		PathRules:    profileRules,
+	})
+	material := sampleContext()
+	material.Changes = []review.ChangedFile{{Status: "M", Path: "services/payments/charge.go"}}
+	backend := &fakeBackend{id: "opencode"}
+	engine := mustEngine(t, Options{
+		Registry:  reg,
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: material},
+		Backends:  map[string]review.Backend{"deepseek": backend},
+		Profile:   &profile,
+		Prompt:    PromptOptions{PathRules: base},
+	})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{DryRun: true}, nil)
+	if err != nil {
+		t.Fatalf("dry run with 64 inherited matched rules: %v", err)
+	}
+	if outcome.Preview == nil || len(outcome.Preview.PathRules) != rules.MaxEffectiveRules {
+		t.Fatalf("preview matched rules = %+v", outcome.Preview)
+	}
+
+	// A base effective set at the 64-rule cap cannot inherit an additional
+	// distinct profile rule.
+	base64, err := rules.Merge(pathRuleSet("layer", 32), pathRuleSet("policy", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	overflowProfile := resolvedTestProfile(t, reg, provider.ReviewProfile{
+		Provider:     "deepseek",
+		Model:        "deepseek/deepseek-flash",
+		FallbackList: []provider.FallbackEntry{},
+		PathRules:    pathRuleSet("extra", 1),
+	})
+	overflowEngine := mustEngine(t, Options{
+		Registry:  reg,
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: material},
+		Backends:  map[string]review.Backend{"deepseek": backend},
+		Profile:   &overflowProfile,
+		Prompt:    PromptOptions{PathRules: base64},
+	})
+	if _, err := overflowEngine.Run(context.Background(), sampleRequest(), RunOptions{DryRun: true}, nil); err == nil ||
+		review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("overflow inherited rules error = %v, want effective limit", err)
 	}
 }
 

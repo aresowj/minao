@@ -146,7 +146,8 @@ const (
 
 // ChangedFile is one structured changed-path entry collected from the review
 // target. It is untrusted metadata used only for matching trusted review
-// rules; it never carries instructions or policy.
+// rules; it never carries instructions or policy. OldPath is populated for
+// renames and any Git-reported copy entry.
 type ChangedFile struct {
 	Status  string `json:"status,omitempty"`
 	Path    string `json:"path"`

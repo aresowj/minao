@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,6 +95,49 @@ func TestLoadPathRulesTrustLayersAndProfileInheritanceData(t *testing.T) {
 	}
 	if len(localTrusted.PathRules) != 1 || localTrusted.PathRules[0].ID != "sensitive" {
 		t.Fatalf("local trusted root path rules = %+v", localTrusted.PathRules)
+	}
+}
+
+func pathRuleJSON(prefix string, count int) string {
+	var b strings.Builder
+	b.WriteString(`{"version":2,"pathRules":[`)
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"id":"%s-%02d","paths":["services/payments/**"],"instructions":"%s instruction %d"}`, prefix, i, prefix, i)
+	}
+	b.WriteString(`]}`)
+	return b.String()
+}
+
+func TestLoadMergedPathRulesAllowsEffective64AndBoundsLayers(t *testing.T) {
+	temp := t.TempDir()
+	personalDir := filepath.Join(temp, "personal")
+	projectRoot := filepath.Join(temp, "project")
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), pathRuleJSON("personal", 20))
+	writeTestFile(t, projectConfigPath(projectRoot), pathRuleJSON("project", 20))
+	cfg, err := Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot, TrustProjectConfig: true})
+	if err != nil {
+		t.Fatalf("Load 40 merged rules: %v", err)
+	}
+	if len(cfg.PathRules) != 40 {
+		t.Fatalf("merged 40 rules len = %d", len(cfg.PathRules))
+	}
+
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), pathRuleJSON("personal", 32))
+	writeTestFile(t, projectConfigPath(projectRoot), pathRuleJSON("project", 32))
+	cfg, err = Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot, TrustProjectConfig: true})
+	if err != nil {
+		t.Fatalf("Load 64 merged rules: %v", err)
+	}
+	if len(cfg.PathRules) != rules.MaxEffectiveRules {
+		t.Fatalf("merged 64 rules len = %d", len(cfg.PathRules))
+	}
+
+	writeTestFile(t, filepath.Join(projectRoot, ".minao", "config.json"), pathRuleJSON("project", 33))
+	if _, err := Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot, TrustProjectConfig: true}); err == nil || !strings.Contains(err.Error(), "at most 32") {
+		t.Fatalf("per-layer 33 rules error = %v", err)
 	}
 }
 

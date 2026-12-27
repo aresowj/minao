@@ -250,6 +250,25 @@ func TestMatchIncludeExcludeRenameDeletionAndOrder(t *testing.T) {
 	}
 }
 
+func TestValidateEffectiveAllowsMergedLimitAndRejectsOverflow(t *testing.T) {
+	effective := make([]Rule, MaxEffectiveRules)
+	for i := range effective {
+		effective[i] = validRule(fmt.Sprintf("effective-%d", i), fmt.Sprintf("dir%d/**", i))
+	}
+	if err := ValidateEffective(effective); err != nil {
+		t.Fatalf("ValidateEffective(64) = %v", err)
+	}
+	if err := ValidateEffective(append(effective, validRule("overflow", "overflow/**"))); err == nil || !strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("ValidateEffective(65) = %v, want effective limit error", err)
+	}
+	if err := ValidateEffective([]Rule{validRule("dup"), validRule("dup")}); err == nil || !strings.Contains(err.Error(), "duplicate rule id") {
+		t.Fatalf("ValidateEffective duplicate = %v", err)
+	}
+	if err := ValidateList(effective); err == nil || !strings.Contains(err.Error(), "at most 32") {
+		t.Fatalf("ValidateList(64) = %v, want per-layer limit error", err)
+	}
+}
+
 func TestRenderTrustedMarkdownOnlyUsesTrustedFields(t *testing.T) {
 	matched := []Matched{
 		{

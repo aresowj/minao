@@ -470,7 +470,7 @@ func New(opts Options) (*Engine, error) {
 	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
-	if err := rules.ValidateList(opts.Prompt.PathRules); err != nil {
+	if err := rules.ValidateEffective(opts.Prompt.PathRules); err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("prompt pathRules: %w", err))
 	}
 	opts.Prompt.PathRules = rules.Clone(opts.Prompt.PathRules)

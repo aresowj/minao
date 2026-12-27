@@ -2,6 +2,7 @@ package prompt
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -64,5 +65,33 @@ func TestComposePathRulesOmittedWhenEmptyAndRejectsInvalid(t *testing.T) {
 	in.PathRules = []rules.Rule{{ID: "bad", Paths: []string{"/abs/**"}, Instructions: "x"}}
 	if _, err := Compose(in); err == nil || !errors.Is(err, review.ErrInvalidRequest) {
 		t.Fatalf("invalid path rules error = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestComposePathRulesAcceptsEffective64AndRejects65(t *testing.T) {
+	build := func(count int) []rules.Rule {
+		out := make([]rules.Rule, count)
+		for i := range out {
+			out[i] = rules.Rule{
+				ID:           fmt.Sprintf("rule-%02d", i),
+				Paths:        []string{"services/payments/**"},
+				Instructions: fmt.Sprintf("Trusted instruction %d.", i),
+			}
+		}
+		return out
+	}
+	in := testInput()
+	in.PathRules = build(rules.MaxEffectiveRules)
+	out, err := Compose(in)
+	if err != nil {
+		t.Fatalf("Compose with 64 effective rules: %v", err)
+	}
+	if !strings.Contains(out, "### Rule `rule-63`") || !strings.Contains(out, "Trusted instruction 63.") {
+		t.Fatal("last effective rule missing from prompt")
+	}
+
+	in.PathRules = build(rules.MaxEffectiveRules + 1)
+	if _, err := Compose(in); err == nil || !errors.Is(err, review.ErrInvalidRequest) || !strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("Compose with 65 effective rules error = %v, want effective limit", err)
 	}
 }

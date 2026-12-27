@@ -105,7 +105,7 @@ func ComposeParts(input Input) (Composition, error) {
 		}
 	}
 	if len(input.PathRules) > 0 {
-		if err := rules.ValidateList(input.PathRules); err != nil {
+		if err := rules.ValidateEffective(input.PathRules); err != nil {
 			return Composition{}, review.WrapError(review.ClassInvalidRequest, "prompt.Compose",
 				fmt.Errorf("path rules: %w", err))
 		}

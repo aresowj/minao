@@ -40,8 +40,8 @@ type Rule struct {
 }
 
 // Change is one changed path entry supplied as untrusted target metadata.
-// For renames and copies, OldPath carries the source path. Deletions carry
-// the deleted path in Path.
+// For renames (and any Git-reported copy entry), OldPath carries the source
+// path. Deletions carry the deleted path in Path.
 type Change struct {
 	Status  string
 	Path    string
@@ -75,6 +75,14 @@ func Clone(list []Rule) []Rule {
 // every rule valid. It returns nil for an empty list.
 func ValidateList(list []Rule) error {
 	return validateRuleList(list, MaxRulesPerList, "pathRules")
+}
+
+// ValidateEffective verifies an already-merged effective rule list, such as
+// merged config layers, inherited profile rules, or the matched rules passed
+// to prompt composition. It allows up to MaxEffectiveRules (64) rules while
+// still enforcing valid rules and unique ids.
+func ValidateEffective(list []Rule) error {
+	return validateRuleList(list, MaxEffectiveRules, "effective pathRules")
 }
 
 func validateRuleList(list []Rule, limit int, label string) error {
@@ -218,7 +226,7 @@ func validateInstructions(id, instructions string) error {
 // replaces that base rule in its original slot as a whole; new IDs append in
 // overlay declaration order. Both inputs are validated first.
 func Merge(base, overlay []Rule) ([]Rule, error) {
-	if err := validateRuleList(base, MaxEffectiveRules, "effective pathRules"); err != nil {
+	if err := ValidateEffective(base); err != nil {
 		return nil, err
 	}
 	if err := ValidateList(overlay); err != nil {
