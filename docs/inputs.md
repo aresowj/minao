@@ -111,3 +111,14 @@ and wrap a message naming the path and violated boundary. Empty selections
 `no review material collected`. Malformed, unsupported, empty, or oversized
 attachments fail before any partial context is returned. Context cancellation
 or deadlines return the `canceled` or `timeout` review error classes.
+
+## CLI material reviews
+
+`minao review <file|dir|->` and repeated `--attach <image>` reach the material
+collector through the CLI's local target preparer. Material and attachment
+reviews work in a directory with no `.git`, do not invoke `git` or `gh`, and
+need no GitHub credentials or environment. The same applies to `--dry-run`,
+which renders only a content-free JSON/Markdown preview without a model call or
+publication. Local Git modes (`--changes`, `--staged`, `--base`) are selected
+separately and remain mutually exclusive with material inputs and change-target
+flags (`--pr`, or `--integration` with `--change`).

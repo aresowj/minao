@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,10 +13,6 @@ import (
 	"github.com/aresowj/minao/internal/app"
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/engine"
-	gitinput "github.com/aresowj/minao/internal/input/git"
-	"github.com/aresowj/minao/internal/input/material"
-	"github.com/aresowj/minao/internal/integration/github/intake"
-	githubtarget "github.com/aresowj/minao/internal/integration/github/target"
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/provider"
@@ -49,7 +44,7 @@ func (p *preparedReview) close() {
 func runReview(ctx context.Context, app *App, args []string) int {
 	opts, err := parseReviewArgs(args)
 	if errors.Is(err, errHelpRequested) {
-		fmt.Fprint(app.Stdout(), reviewUsage())
+		fmt.Fprint(app.Stdout(), reviewTargetUsage())
 		return ExitSuccess
 	}
 	if err != nil {
@@ -182,136 +177,16 @@ func runReview(ctx context.Context, app *App, args []string) int {
 }
 
 func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {
-	switch {
-	case opts.PRSet:
-		return a.preparePullRequest(ctx, cfg, reg, opts, bs)
-	case opts.BaseSet:
-		return a.prepareBaseReview(ctx, opts)
-	case opts.Changes:
-		return a.prepareLocalSource(ctx, opts, gitinput.LocalChanges, "local working tree changes")
-	case opts.Staged:
-		return a.prepareLocalSource(ctx, opts, gitinput.LocalStaged, "staged Git changes")
-	default:
-		return a.prepareMaterialReview(ctx, opts)
-	}
-}
-
-func (a *App) prepareMaterialReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
-	source := material.New(material.Options{
-		Inputs:      append([]string(nil), opts.Inputs...),
-		Attachments: append([]string(nil), opts.Attachments...),
-		Stdin:       a.Stdin(),
-		Limits:      material.DefaultLimits(),
-	})
-	subject := "supplied review material"
-	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
-		"input_mode": "material",
-	})
+	target, err := a.targetSpecForReview(ctx, cfg, reg, opts, bs)
 	if err != nil {
 		return nil, err
 	}
-	_ = ctx
-	return &preparedReview{source: source, request: request, closeFn: func() {}}, nil
-}
-
-func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode gitinput.LocalMode, subject string) (*preparedReview, error) {
-	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
-		RepoDir: a.WorkDir(),
-		Mode:    mode,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var wrapped review.InputSource = source
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
-	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
-		"input_mode": string(mode),
-	})
-	if err != nil {
-		return nil, err
-	}
-	_ = ctx
-	return &preparedReview{source: wrapped, request: request, closeFn: func() {}}, nil
-}
-
-func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
-	repoDir := a.WorkDir()
-	headOID, err := gitinput.ResolveCommit(ctx, repoDir, "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	baseOID, err := gitinput.ResolveCommit(ctx, repoDir, opts.Base)
-	if err != nil {
-		return nil, err
-	}
-	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
-		SourceDir:           repoDir,
-		HeadOID:             headOID,
-		BaseOID:             baseOID,
-		TempParent:          a.opts.TempParent,
-		ScrubOpenCodeConfig: true,
-	})
-	if err != nil {
-		return nil, err
-	}
-	ok := false
-	defer func() {
-		if !ok {
-			_ = snapshot.Close()
-		}
-	}()
-	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
-		RepoDir: repoDir,
-		Mode:    gitinput.LocalBranch,
-		Base:    baseOID,
-		Head:    headOID,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
-	subject := fmt.Sprintf("local Git changes from %s", opts.Base)
-	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
-		"input_mode": "base",
-		"base":       opts.Base,
-	})
-	if err != nil {
-		return nil, err
-	}
-	ok = true
-	return &preparedReview{
-		source:  wrapped,
-		request: request,
-		closeFn: func() { _ = snapshot.Close() },
-	}, nil
-}
-
-// preparePullRequest is the compatibility shim from --pr flags to the GitHub
-// change-target adapter. Local material and Git preparation remain CLI-local
-// until their own target adapter lands.
-func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {
-	client, err := a.githubClient()
-	if err != nil {
-		return nil, err
-	}
-	preparer := githubtarget.NewPreparer(githubtarget.Options{
-		Client:        client,
-		Config:        &cfg,
-		Registry:      reg,
-		Discovery:     a.Discovery(),
-		FreshOpenCode: bs.freshOpenCode,
-		RepoDir:       a.WorkDir(),
-		TempParent:    a.opts.TempParent,
-		Environ:       a.environ(),
-		Now:           a.now,
-	})
-	repository, err := preparer.ResolveRepository(ctx, opts.Repo)
+	catalog, err := a.targetCatalog(cfg, reg, bs)
 	if err != nil {
 		return nil, err
 	}
 	prepareOptions := app.PrepareOptions{
-		RequestID: preparer.NewRequestID(),
+		RequestID: a.newRequestID(),
 		Publish:   opts.Publish,
 		Fix:       opts.Fix,
 		Reviewers: append([]string(nil), opts.Reviewers...),
@@ -319,15 +194,7 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 	if opts.InstructionsSet {
 		prepareOptions.Instructions = strings.TrimSpace(opts.Instructions)
 	}
-	prepared, err := preparer.Prepare(ctx, app.TargetSpec{
-		Kind: app.TargetKindChange,
-		Change: &app.ChangeTarget{
-			IntegrationID: githubtarget.IntegrationID,
-			Host:          githubtarget.DefaultHost,
-			Project:       repository,
-			ChangeID:      strconv.Itoa(opts.PR),
-		},
-	}, prepareOptions)
+	prepared, err := catalog.Prepare(ctx, target, prepareOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -364,25 +231,6 @@ func validateFixBackend(backendID string) error {
 	return nil
 }
 
-func (a *App) buildRequest(opts ReviewOptions, repository, title, subject string, metadata map[string]string) (review.ReviewRequest, error) {
-	instructions := strings.TrimSpace(opts.Instructions)
-	if !opts.InstructionsSet {
-		instructions = defaultReviewInstructions(opts, subject)
-	}
-	request := review.ReviewRequest{
-		ID:           fmt.Sprintf("%s-review-%d", brand.Name, a.now().UnixNano()),
-		Repository:   repository,
-		Subject:      subject,
-		Title:        title,
-		Instructions: instructions,
-		Metadata:     metadata,
-	}
-	if err := request.Validate(); err != nil {
-		return review.ReviewRequest{}, review.WrapError(review.ClassInvalidRequest, "cli.request", err)
-	}
-	return request, nil
-}
-
 func combinePromptFocus(profile *provider.ResolvedProfile, cliFocus string) string {
 	var parts []string
 	if profile != nil {
@@ -396,82 +244,11 @@ func combinePromptFocus(profile *provider.ResolvedProfile, cliFocus string) stri
 	return strings.Join(parts, "\n\n")
 }
 
-func defaultReviewInstructions(opts ReviewOptions, subject string) string {
-	switch {
-	case opts.PRSet:
-		return fmt.Sprintf("Review %s for correctness, security vulnerabilities, regressions, and maintainability. Report only actionable findings with exact locations from the reviewed material and end with the required review verdict line.", subject)
-	case opts.Changes || opts.Staged || opts.BaseSet:
-		return fmt.Sprintf("Review %s for correctness, security vulnerabilities, regressions, and maintainability. Focus on the changed lines and their impact, report only actionable findings with exact locations, and end with the required review verdict line.", subject)
-	default:
-		return "Review the supplied material for correctness, security risks, unclear assumptions, and actionable defects. Report only findings supported by the material with exact locations and end with the required review verdict line."
-	}
-}
-
 func (a *App) now() time.Time {
 	if a.opts.Now != nil {
 		return a.opts.Now()
 	}
 	return time.Now()
-}
-
-func (a *App) githubClient() (*intake.Client, error) {
-	baseURL := strings.TrimSpace(a.firstEnv("MINAO_GITHUB_API_URL", "GITHUB_API_URL"))
-	token := strings.TrimSpace(a.firstEnv("MINAO_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"))
-	client, err := intake.NewClient(intake.ClientOptions{
-		BaseURL:    baseURL,
-		Token:      token,
-		HTTPClient: a.opts.HTTPClient,
-	})
-	if err != nil {
-		return nil, review.WrapError(review.ClassInvalidRequest, "cli.github", err)
-	}
-	return client, nil
-}
-
-type workspaceSource struct {
-	base      review.InputSource
-	workspace string
-}
-
-func (s workspaceSource) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
-	collected, err := s.base.Collect(ctx, request)
-	if err != nil {
-		return review.ReviewContext{}, err
-	}
-	collected.Workspace = s.workspace
-	return collected, nil
-}
-
-type attachmentSource struct {
-	base      review.InputSource
-	collector *material.Collector
-}
-
-func wrapAttachments(base review.InputSource, attachments []string) review.InputSource {
-	if len(attachments) == 0 {
-		return base
-	}
-	return attachmentSource{
-		base:      base,
-		collector: material.New(material.Options{Attachments: append([]string(nil), attachments...), Limits: material.DefaultLimits()}),
-	}
-}
-
-func (s attachmentSource) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
-	collected, err := s.base.Collect(ctx, request)
-	if err != nil {
-		return review.ReviewContext{}, err
-	}
-	extra, err := s.collector.Collect(ctx, request)
-	if err != nil {
-		return review.ReviewContext{}, err
-	}
-	collected.Attachments = append(collected.Attachments, extra.Attachments...)
-	collected.Limitations = append(collected.Limitations, extra.Limitations...)
-	if err := collected.Validate(); err != nil {
-		return review.ReviewContext{}, review.WrapError(review.ClassInvalidRequest, "cli.attach", err)
-	}
-	return collected, nil
 }
 
 type progressObserver struct {

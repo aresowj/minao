@@ -97,7 +97,7 @@ func RegisterCommands(r *Registry) error {
 		{
 			Name:    "review",
 			Summary: "Review files, directories, stdin, local Git changes, or a pull request.",
-			Usage:   reviewUsage(),
+			Usage:   reviewTargetUsage(),
 			Run:     runReview,
 		},
 		{
