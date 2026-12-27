@@ -67,8 +67,12 @@ type RouteInput struct {
 	ExplicitModel    string
 	RepoProvider     string
 	RepoModel        string
-	Excludes         []string
-	Check            provider.CheckOptions
+	// Profile is the validated selected review profile, when configured. Its
+	// primary candidate and fallback list are used only when no explicit or
+	// repository override is set.
+	Profile  *provider.ResolvedProfile
+	Excludes []string
+	Check    provider.CheckOptions
 
 	// RequireAuth verifies credential/profile usability before selection.
 	RequireAuth bool
@@ -242,7 +246,26 @@ func (e *Engine) NextRoute(ctx context.Context, input RouteInput) (RoutePlan, er
 }
 
 func (e *Engine) planFallbackRoute(ctx context.Context, input RouteInput) (RoutePlan, error) {
-	if len(e.registry.FallbackList) == 0 {
+	policy := provider.RoutingPolicy{}
+	var primary *provider.FallbackEntry
+	if input.Profile != nil {
+		resolvedPolicy, err := provider.ResolveRouting(e.registry, *input.Profile)
+		if err != nil {
+			return RoutePlan{}, review.WrapError(review.ClassInvalidRequest, "engine.route", err)
+		}
+		policy = resolvedPolicy
+		if strings.TrimSpace(input.Profile.Provider) != "" || strings.TrimSpace(input.Profile.Model) != "" {
+			primary = &provider.FallbackEntry{
+				Provider: strings.TrimSpace(input.Profile.Provider),
+				Model:    strings.TrimSpace(input.Profile.Model),
+			}
+		}
+	}
+	fallbackEntries := e.registry.FallbackList
+	if input.Profile != nil {
+		fallbackEntries = policy.FallbackList
+	}
+	if len(fallbackEntries) == 0 && primary == nil {
 		err := &NoEligibleModelError{Excludes: append([]string(nil), input.Excludes...), Cause: errors.New("fallbackList is empty")}
 		return RoutePlan{}, review.WrapError(review.ClassUnavailable, "engine.route", err)
 	}
@@ -253,12 +276,49 @@ func (e *Engine) planFallbackRoute(ctx context.Context, input RouteInput) (Route
 	}
 	rejections := make([]RouteRejection, 0)
 	var lastErr error
-	limit := len(e.registry.FallbackList) + len(excludes) + 1
-	for i := 0; i < limit; i++ {
+	exhausted := false
+	if primary != nil {
+		primaryKey := routeKey(primary.Provider, primary.Model)
+		if !seen[primaryKey] {
+			sel, err := provider.ResolveProviderWithRouting(ctx, e.registry, provider.ResolveInput{
+				ProfileProvider: primary.Provider,
+				ProfileModel:    primary.Model,
+				Check:           input.Check,
+			}, e.discovery, policy)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return RoutePlan{}, wrapContextError("engine.route", ctxErr)
+				}
+				lastErr = err
+				exhausted = true
+			} else {
+				selKey := routeKey(sel.Provider, sel.Model)
+				if !seen[selKey] {
+					route, planErr := e.planSelection(ctx, sel, input, false)
+					if planErr == nil {
+						return route, nil
+					}
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return RoutePlan{}, wrapContextError("engine.route", ctxErr)
+					}
+					rejections = append(rejections, RouteRejection{
+						Provider: sel.Provider,
+						Harness:  sel.Harness,
+						Model:    sel.Model,
+						Reason:   safeText(errorText(planErr)),
+					})
+					seen[selKey] = true
+					excludes = appendUniqueString(excludes, selKey)
+				}
+			}
+		}
+	}
+	limit := len(fallbackEntries) + len(excludes) + 1
+	for i := 0; i < limit && !exhausted; i++ {
 		if err := ctx.Err(); err != nil {
 			return RoutePlan{}, wrapContextError("engine.route", err)
 		}
-		sel, err := provider.NextProvider(ctx, e.registry, excludes, e.discovery, input.Check)
+		sel, err := provider.NextProviderWithRouting(ctx, e.registry, excludes, e.discovery, input.Check, policy)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return RoutePlan{}, wrapContextError("engine.route", ctxErr)
@@ -312,6 +372,9 @@ func (e *Engine) planSelection(ctx context.Context, sel provider.Selection, inpu
 	if strings.TrimSpace(sel.Effort) == "" {
 		sel.Effort = effectiveProviderEffort(rp.Provider)
 	}
+	if input.Profile != nil && strings.TrimSpace(input.Profile.Effort) != "" {
+		sel.Effort = strings.TrimSpace(input.Profile.Effort)
+	}
 	if err := validateSelectionCompatibility(e.registry, rp, sel); err != nil {
 		return RoutePlan{}, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
@@ -325,7 +388,7 @@ func (e *Engine) planSelection(ctx context.Context, sel provider.Selection, inpu
 				fmt.Errorf("provider %q model %q is not usable: %s", rp.Name, sel.Model, safeText(reason)))
 		}
 	}
-	backend, err := e.backendFor(rp)
+	backend, err := e.backendFor(rp, sel.Model)
 	if err != nil || backend == nil {
 		cause := err
 		if cause == nil {
@@ -410,6 +473,9 @@ func (e *Engine) planSelection(ctx context.Context, sel provider.Selection, inpu
 	}
 	if timeout <= 0 {
 		return RoutePlan{}, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("provider %q has no positive timeout bound", rp.Name))
+	}
+	if input.Profile != nil && input.Profile.AttemptTimeoutSeconds > 0 && input.Profile.AttemptTimeoutSeconds < timeout {
+		timeout = input.Profile.AttemptTimeoutSeconds
 	}
 
 	return RoutePlan{

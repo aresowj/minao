@@ -334,6 +334,26 @@ func TestDoctorJSONReportsAllProvidersWithFakeBackends(t *testing.T) {
 	}
 }
 
+func TestNewAppRejectsInvalidBackendForAtConstruction(t *testing.T) {
+	var nilOneArg func(provider.ResolvedProvider) (review.Backend, error)
+	var nilTwoArg func(provider.ResolvedProvider, string) (review.Backend, error)
+	for name, value := range map[string]any{
+		"typed nil one argument":  nilOneArg,
+		"typed nil two arguments": nilTwoArg,
+		"unsupported type":        "not a resolver",
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := isolatedOptions(t)
+			opts.BackendFor = value
+			if _, err := NewApp(opts, NewRegistry()); err == nil {
+				t.Fatal("NewApp accepted invalid BackendFor")
+			} else if review.ErrorClassOf(err) != review.ClassInvalidRequest {
+				t.Fatalf("error class = %q, err = %v", review.ErrorClassOf(err), err)
+			}
+		})
+	}
+}
+
 func TestRegisterCommandsExplicitCompositionAndCustomCommand(t *testing.T) {
 	reg := NewRegistry()
 	if err := RegisterCommands(reg); err != nil {

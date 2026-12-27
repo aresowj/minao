@@ -20,12 +20,13 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		ctx = context.Background()
 	}
 	opts = cloneRunOptions(opts)
-	if opts.MaxAttempts <= 0 {
-		opts.MaxAttempts = DefaultMaxAttempts
-	}
 	if opts.MaxAttempts < 0 || opts.StepBudget < 0 || opts.TimeoutOverride < 0 {
 		err := review.WrapError(review.ClassInvalidRequest, "engine.Run", errors.New("run limits must not be negative"))
 		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
+	}
+	opts = applyProfileRunLimits(opts)
+	if opts.MaxAttempts == 0 {
+		opts.MaxAttempts = DefaultMaxAttempts
 	}
 	if opts.TimeoutOverride > 0 && opts.TimeoutOverride < time.Second {
 		err := review.WrapError(review.ClassInvalidRequest, "engine.Run", errors.New("timeout override must be at least one second"))
@@ -97,6 +98,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		ExplicitModel:       opts.ExplicitModel,
 		RepoProvider:        opts.RepoProvider,
 		RepoModel:           opts.RepoModel,
+		Profile:             opts.Profile,
 		Excludes:            append([]string(nil), opts.Excludes...),
 		Check:               opts.Check,
 		RequireAuth:         !opts.DryRun,

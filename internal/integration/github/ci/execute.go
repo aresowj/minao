@@ -101,11 +101,18 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		expectedHeadSHA = live.HeadSHA
 	}
 
-	explicitSettings, err := r.envSettings(provider.Settings{
+	baseSettings := provider.Settings{
+		Profile:  state.Profile,
 		Provider: state.Provider,
 		Model:    state.Model,
 		Effort:   state.Effort,
-	})
+	}
+	if state.ProfileRoute {
+		baseSettings.Provider = ""
+		baseSettings.Model = ""
+		baseSettings.Effort = state.EffortOverride
+	}
+	explicitSettings, err := r.envSettings(baseSettings)
 	if err != nil {
 		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".config", err)
 	}
@@ -203,6 +210,15 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	wrappedPub := &ciPublisher{pub: pub}
 	observer := r.newObserver()
 
+	profile, err := cfg.ActiveProfile()
+	if err != nil {
+		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".profile", err)
+	}
+	promptOptions := engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions}
+	if profile != nil {
+		promptOptions.Focus = profile.Focus
+		promptOptions.Criteria = profile.Criteria
+	}
 	engineOpts := engine.Options{
 		Registry:    reg,
 		Discovery:   r.discovery(),
@@ -211,7 +227,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		Publisher:   wrappedPub,
 		Diagnostics: r.opts.Stderr,
 		Observer:    observer,
-		Prompt:      engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions},
+		Prompt:      promptOptions,
 	}
 	if actionMode {
 		if r.opts.ActionFor == nil {
@@ -239,8 +255,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		}
 	}
 	runOpts := engine.RunOptions{
-		ExplicitProvider: state.Provider,
-		ExplicitModel:    state.Model,
+		Profile:          profile,
 		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
 		StepBudget:       stepBudget,
 		TimeoutOverride:  req.TimeoutOverride,
@@ -248,6 +263,10 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		AutoFix:          !actionMode && state.AutoFix && snapshot.FixEnabled(),
 		FixAuthorized:    !actionMode && fixAuth.Authorized,
 		FixGrant:         state.FixGrant,
+	}
+	if !state.ProfileRoute {
+		runOpts.ExplicitProvider = state.Provider
+		runOpts.ExplicitModel = state.Model
 	}
 	if actionMode {
 		completion, compErr := actionCompletion(req)

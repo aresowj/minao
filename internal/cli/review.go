@@ -80,6 +80,11 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return exitForError(err)
 	}
+	profile, err := cfg.ActiveProfile()
+	if err != nil {
+		app.fail(err)
+		return exitForError(err)
+	}
 	reg, err := effectiveRegistry(cfg)
 	if err != nil {
 		app.fail(err)
@@ -104,6 +109,13 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		Model:            cfg.Settings.Model,
 		RequestedBackend: opts.Backend,
 	}
+	promptOptions := engine.PromptOptions{
+		ProjectInstructions: cfg.ProjectInstructions,
+		Focus:               combinePromptFocus(profile, opts.Focus),
+	}
+	if profile != nil {
+		promptOptions.Criteria = profile.Criteria
+	}
 	eng, err := engine.New(engine.Options{
 		Registry:    reg,
 		Discovery:   app.Discovery(),
@@ -112,17 +124,19 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		Publisher:   prepared.publisher,
 		Diagnostics: app.Stderr(),
 		Observer:    observer,
-		Prompt:      engine.PromptOptions{ProjectInstructions: cfg.ProjectInstructions, Focus: strings.TrimSpace(opts.Focus)},
+		Prompt:      promptOptions,
 	})
 	if err != nil {
 		app.fail(err)
 		return exitForError(err)
 	}
+	repoProvider, repoModel := cfg.RepoOverride()
 	runOpts := engine.RunOptions{
 		ExplicitProvider: opts.Provider,
 		ExplicitModel:    opts.Model,
-		RepoProvider:     cfg.Settings.Provider,
-		RepoModel:        cfg.Settings.Model,
+		RepoProvider:     repoProvider,
+		RepoModel:        repoModel,
+		Profile:          profile,
 		DryRun:           opts.DryRun,
 		AuthorizePublish: opts.Publish,
 		AutoFix:          prepared.fix.state.enabled,
@@ -456,6 +470,19 @@ func (a *App) buildRequest(opts ReviewOptions, repository, title, subject string
 		return review.ReviewRequest{}, review.WrapError(review.ClassInvalidRequest, "cli.request", err)
 	}
 	return request, nil
+}
+
+func combinePromptFocus(profile *provider.ResolvedProfile, cliFocus string) string {
+	var parts []string
+	if profile != nil {
+		if focused := strings.TrimSpace(profile.Focus); focused != "" {
+			parts = append(parts, focused)
+		}
+	}
+	if focused := strings.TrimSpace(cliFocus); focused != "" {
+		parts = append(parts, focused)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 func defaultReviewInstructions(opts ReviewOptions, subject string) string {

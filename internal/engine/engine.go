@@ -53,21 +53,61 @@ func (f ParserFunc) Parse(response string, opts output.ParseOptions) (review.Exe
 // PromptComposer composes trusted and untrusted layers into one prompt.
 type PromptComposer func(input prompt.Input) (prompt.Composition, error)
 
+// BackendResolver constructs a backend for a resolved provider and the selected
+// route model.
+type BackendResolver func(provider.ResolvedProvider, string) (review.Backend, error)
+
+// NormalizeBackendResolver validates a BackendFor option value and adapts the
+// supported one- and two-argument resolver signatures into a BackendResolver.
+// A typed nil function or unsupported value is rejected.
+func NormalizeBackendResolver(value any) (BackendResolver, error) {
+	if value == nil {
+		return nil, nil
+	}
+	switch resolve := value.(type) {
+	case BackendResolver:
+		if resolve == nil {
+			return nil, errors.New("backend resolver must not be a nil function")
+		}
+		return resolve, nil
+	case func(provider.ResolvedProvider, string) (review.Backend, error):
+		if resolve == nil {
+			return nil, errors.New("backend resolver must not be a nil function")
+		}
+		return BackendResolver(resolve), nil
+	case func(provider.ResolvedProvider) (review.Backend, error):
+		if resolve == nil {
+			return nil, errors.New("backend resolver must not be a nil function")
+		}
+		return func(rp provider.ResolvedProvider, _ string) (review.Backend, error) {
+			return resolve(rp)
+		}, nil
+	default:
+		return nil, fmt.Errorf("unsupported backend resolver type %T", value)
+	}
+}
+
 // PromptOptions configures the trusted layers supplied to the prompt composer.
 type PromptOptions struct {
 	ProjectInstructions string
 	Focus               string
+	Criteria            string
 	InstructionsFile    *prompt.InstructionsFile
 	BackendGuidance     string
 }
 
 // Options configures an Engine. All external effects are injected ports.
 type Options struct {
-	Registry           *provider.Registry
-	Discovery          provider.Discovery
-	Source             review.InputSource
-	Backends           map[string]review.Backend
-	BackendFor         func(provider.ResolvedProvider) (review.Backend, error)
+	Registry  *provider.Registry
+	Discovery provider.Discovery
+	Source    review.InputSource
+	Backends  map[string]review.Backend
+	// BackendFor overrides backend construction. It accepts either
+	// func(provider.ResolvedProvider) (review.Backend, error) or
+	// func(provider.ResolvedProvider, string) (review.Backend, error), where
+	// the second argument is the selected route model. New validates and
+	// rejects typed nil functions and unsupported values.
+	BackendFor         any
 	Parser             Parser
 	ComposePrompt      PromptComposer
 	Prompt             PromptOptions
@@ -88,6 +128,10 @@ type RunOptions struct {
 	ExplicitModel    string
 	RepoProvider     string
 	RepoModel        string
+	// Profile is the validated selected review profile, when configured. Its
+	// primary candidate and fallback list are used only when no explicit or
+	// repository override is set.
+	Profile          *provider.ResolvedProfile
 	Excludes         []string
 	Check            provider.CheckOptions
 	MaxAttempts      int
@@ -112,6 +156,7 @@ type Engine struct {
 	clock             Clock
 	modelCapabilities ModelCapabilityResolver
 	failover          FailoverClassifier
+	backendResolver   BackendResolver
 	opts              Options
 }
 
@@ -151,6 +196,10 @@ func New(opts Options) (*Engine, error) {
 		}
 		opts.Backends = copied
 	}
+	backendResolver, err := NormalizeBackendResolver(opts.BackendFor)
+	if err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+	}
 	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
@@ -163,6 +212,7 @@ func New(opts Options) (*Engine, error) {
 		clock:             opts.Clock,
 		modelCapabilities: opts.ModelCapabilities,
 		failover:          opts.FailoverClassifier,
+		backendResolver:   backendResolver,
 		opts:              opts,
 	}, nil
 }
@@ -191,9 +241,9 @@ func (e *Engine) Defaults() Options {
 	return copied
 }
 
-func (e *Engine) backendFor(rp provider.ResolvedProvider) (review.Backend, error) {
-	if e.opts.BackendFor != nil {
-		backend, err := e.opts.BackendFor(rp)
+func (e *Engine) backendFor(rp provider.ResolvedProvider, model string) (review.Backend, error) {
+	if e.backendResolver != nil {
+		backend, err := e.backendResolver(rp, model)
 		if err != nil {
 			return nil, err
 		}
@@ -234,11 +284,31 @@ type RunOutcome struct {
 
 func cloneRunOptions(opts RunOptions) RunOptions {
 	opts.Excludes = append([]string(nil), opts.Excludes...)
+	if opts.Profile != nil {
+		profile := opts.Profile.Clone()
+		opts.Profile = &profile
+	}
 	if opts.ActionCompletion != nil {
 		completion := *opts.ActionCompletion
 		completion.Stdout = append([]byte(nil), opts.ActionCompletion.Stdout...)
 		completion.Stderr = append([]byte(nil), opts.ActionCompletion.Stderr...)
 		opts.ActionCompletion = &completion
+	}
+	return opts
+}
+
+func applyProfileRunLimits(opts RunOptions) RunOptions {
+	if opts.Profile == nil {
+		return opts
+	}
+	if opts.MaxAttempts == 0 && opts.Profile.MaxAttempts > 0 {
+		opts.MaxAttempts = opts.Profile.MaxAttempts
+	}
+	if opts.Profile.TotalBudgetSeconds > 0 {
+		budget := time.Duration(opts.Profile.TotalBudgetSeconds) * time.Second
+		if opts.StepBudget == 0 || (opts.StepBudget > 0 && budget < opts.StepBudget) {
+			opts.StepBudget = budget
+		}
 	}
 	return opts
 }

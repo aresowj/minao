@@ -189,19 +189,28 @@ func (a *App) backendSettings() (backendSettings, error) {
 	return bs, nil
 }
 
-func (a *App) backendFactory(cfg provider.Config, reg *provider.Registry, sel backendSelection, fix fixState, bs backendSettings) func(provider.ResolvedProvider) (review.Backend, error) {
-	return func(rp provider.ResolvedProvider) (review.Backend, error) {
+func (a *App) backendFactory(cfg provider.Config, reg *provider.Registry, sel backendSelection, fix fixState, bs backendSettings) func(provider.ResolvedProvider, string) (review.Backend, error) {
+	return func(rp provider.ResolvedProvider, model string) (review.Backend, error) {
+		routeSel := sel
+		if strings.TrimSpace(rp.Name) != "" {
+			routeSel.Provider = rp.Name
+		}
+		if strings.TrimSpace(model) != "" {
+			routeSel.Model = model
+		} else if strings.TrimSpace(rp.Provider.Model) != "" {
+			routeSel.Model = rp.Provider.Model
+		}
 		var (
 			backend review.Backend
 			err     error
 		)
 		switch {
-		case a.opts.BackendFor != nil:
-			backend, err = a.opts.BackendFor(rp)
+		case a.backendResolver != nil:
+			backend, err = a.backendResolver(rp, routeSel.Model)
 		case injectedBackend(a.opts.Backends, rp) != nil:
 			backend = injectedBackend(a.opts.Backends, rp)
 		default:
-			backend, err = a.buildBackend(cfg, reg, rp, sel, fix, bs)
+			backend, err = a.buildBackend(cfg, reg, rp, routeSel, fix, bs)
 		}
 		if err != nil {
 			return nil, err

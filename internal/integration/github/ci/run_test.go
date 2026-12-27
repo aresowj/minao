@@ -308,12 +308,13 @@ func (d *fakeCIDiscovery) Probe(context.Context, provider.ProbeRequest) provider
 }
 
 type fakeCIBackend struct {
-	mu      sync.Mutex
-	id      string
-	caps    review.Capabilities
-	calls   int
-	models  []review.Model
-	execute func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error)
+	mu           sync.Mutex
+	id           string
+	caps         review.Capabilities
+	calls        int
+	models       []review.Model
+	instructions []string
+	execute      func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error)
 }
 
 func (b *fakeCIBackend) ID() string {
@@ -342,6 +343,7 @@ func (b *fakeCIBackend) Execute(ctx context.Context, request review.ExecutionReq
 	b.mu.Lock()
 	b.calls++
 	b.models = append(b.models, request.Model)
+	b.instructions = append(b.instructions, request.Instructions)
 	exec := b.execute
 	b.mu.Unlock()
 	if exec != nil {
@@ -1351,5 +1353,106 @@ func TestGateAndDebounceReadEventsAsData(t *testing.T) {
 	}
 	if debounce.Skip || debounce.Reason == "" {
 		t.Fatalf("debounce = %+v", debounce)
+	}
+}
+
+func TestCIProfileFallbackLimitsAndPromptWireThroughPrepareAndExecute(t *testing.T) {
+	h := newCIHarness(t, false)
+	writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "config.json"), `{
+	  "version": 2,
+	  "profile": "security",
+	  "profiles": {
+	    "security": {
+	      "provider": "openrouter",
+	      "model": "openrouter/deepseek/deepseek-v4.1-flash",
+	      "fallbackList": [
+	        { "provider": "deepseek", "model": "deepseek/deepseek-flash" }
+	      ],
+	      "focus": "ci profile focus",
+	      "criteria": "ci profile criteria",
+	      "maxAttempts": 2,
+	      "attemptTimeoutSeconds": 30
+	    }
+	  }
+	}`)
+	eventPath := h.dispatchEvent(nil)
+	prepared, err := h.prepare("workflow_dispatch", eventPath)
+	if err != nil {
+		t.Fatalf("Prepare profile: %v", err)
+	}
+	if prepared.Provider != "deepseek" || prepared.Model != "deepseek/deepseek-flash" || prepared.Harness != "opencode" {
+		t.Fatalf("prepared profile route = %+v", prepared)
+	}
+	state, err := LoadState(StateFilePath(h.stateDir))
+	if err != nil {
+		t.Fatalf("LoadState profile: %v", err)
+	}
+	if state.Profile != "security" || !state.ProfileRoute {
+		t.Fatalf("profile state = %+v", state)
+	}
+	if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+		t.Fatalf("Execute profile: %v", err)
+	}
+	h.backend.mu.Lock()
+	defer h.backend.mu.Unlock()
+	if h.backend.calls != 1 || len(h.backend.models) != 1 || h.backend.models[0].Provider != "deepseek" {
+		t.Fatalf("profile execute calls=%d models=%+v", h.backend.calls, h.backend.models)
+	}
+	instructions := h.backend.instructions[0]
+	for _, want := range []string{"## Focus", "ci profile focus", "## Additional Review Criteria", "ci profile criteria"} {
+		if !strings.Contains(instructions, want) {
+			t.Fatalf("CI profile instructions missing %q", want)
+		}
+	}
+}
+
+func TestCIProfileFallbackRebuildsBackendForSelectedRouteModel(t *testing.T) {
+	h := newCIHarness(t, false, "OPENROUTER_API_KEY")
+	writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "config.json"), `{
+	  "version": 2,
+	  "profile": "security",
+	  "profiles": {
+	    "security": {
+	      "provider": "openrouter",
+	      "model": "openrouter/primary-model",
+	      "fallbackList": [
+	        { "provider": "openrouter", "model": "openrouter/fallback-model" }
+	      ]
+	    }
+	  }
+	}`)
+	const primary = "openrouter/primary-model"
+	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		if request.Model.ID == primary {
+			return review.ExecutionResult{}, review.WrapError(review.ClassUnavailable, "test.execute", errors.New("quota exhausted"))
+		}
+		return review.ExecutionResult{
+			Status:   review.StatusCompleted,
+			Verdict:  review.VerdictComment,
+			Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+		}, nil
+	}
+	var resolved []string
+	h.runner.opts.BackendFor = func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider, model string, fix FixAuthorization) (review.Backend, error) {
+		resolved = append(resolved, rp.Name+":"+model)
+		return h.backend, nil
+	}
+	eventPath := h.dispatchEvent(nil)
+	prepared, err := h.prepare("workflow_dispatch", eventPath)
+	if err != nil {
+		t.Fatalf("Prepare profile: %v", err)
+	}
+	if prepared.Provider != "openrouter" || prepared.Model != primary {
+		t.Fatalf("prepared = %+v", prepared)
+	}
+	if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+		t.Fatalf("Execute profile fallback: %v", err)
+	}
+	want := []string{"openrouter:" + primary, "openrouter:openrouter/fallback-model"}
+	if strings.Join(resolved, ",") != strings.Join(want, ",") {
+		t.Fatalf("resolved backend models = %v, want %v", resolved, want)
+	}
+	if h.backend.callCount() != 2 {
+		t.Fatalf("execute calls = %d, want 2", h.backend.callCount())
 	}
 }

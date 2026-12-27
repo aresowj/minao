@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/aresowj/minao/main/schemas/config.schema.json",
+  "title": "Minao configuration",
+  "description": "Versioned Minao config.json documents (and the providers/aliases overlay shape used by personal providers.json). Version 1 keeps legacy selection fields; version 2 adds named trusted review profiles. The embedded provider registry is a separate full registry document.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri-reference"
+    },
+    "version": {
+      "type": "integer",
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "provider": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "effort": {
+      "type": "string"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "profiles": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9._-]*$",
+        "maxLength": 128
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/reviewProfile"
+      }
+    },
+    "modelOptions": {
+      "$ref": "#/$defs/modelOptions"
+    },
+    "providers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/providerOverlay"
+      }
+    },
+    "aliases": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "profile": false,
+        "profiles": false
+      }
+    },
+    {
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "const": 2
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "reviewProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "fallbackList": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fallbackEntry"
+          }
+        },
+        "focus": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "criteria": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 16384
+            },
+            {
+              "type": "array",
+              "maxItems": 16,
+              "items": {
+                "type": "string",
+                "maxLength": 1023
+              }
+            }
+          ]
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "attemptTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "totalBudgetSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        }
+      }
+    },
+    "fallbackEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      }
+    },
+    "providerOverlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "harness",
+        "model"
+      ],
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "openWeight": {
+          "type": "boolean"
+        },
+        "manualOnly": {
+          "type": "boolean"
+        },
+        "model": {
+          "type": "string"
+        },
+        "modelNote": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "authEnvVars": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "candidateEnvVars": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "probeEnvVar": {
+          "type": "string"
+        },
+        "profilePaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "profileAuthKey": {
+          "type": "string"
+        },
+        "profileAuthPath": {
+          "type": "string"
+        },
+        "profileAuthFirst": {
+          "type": "boolean"
+        },
+        "profilePresenceFallback": {
+          "type": "boolean"
+        },
+        "authProbe": {
+          "$ref": "#/$defs/authProbe"
+        },
+        "baseURL": {
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        }
+      }
+    },
+    "authProbe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "envVar",
+        "defaultBaseURL",
+        "path",
+        "header"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "envVar": {
+          "type": "string"
+        },
+        "baseURLEnvVar": {
+          "type": "string"
+        },
+        "defaultBaseURL": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "header": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "extraHeaders": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "read_only": {
+          "type": "boolean"
+        },
+        "network_access": {
+          "type": "boolean"
+        },
+        "max_input_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_timeout_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "supported_media_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "modelOptions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/modelConfig"
+        }
+      }
+    },
+    "modelConfig": {
+      "type": "object",
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "settings"
+            ]
+          },
+          {
+            "required": [
+              "headers"
+            ]
+          },
+          {
+            "required": [
+              "body"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "additionalProperties": false,
+        "properties": {
+          "settings": {
+            "type": "object"
+          },
+          "headers": {
+            "type": "object"
+          },
+          "body": {
+            "type": "object"
+          }
+        }
+      },
+      "else": {
+        "description": "Shorthand backend-specific request body object (legacy compatibility)."
+      }
+    }
+  }
+}

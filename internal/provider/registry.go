@@ -916,7 +916,13 @@ type ResolveInput struct {
 	ExplicitModel    string
 	RepoProvider     string
 	RepoModel        string
-	Check            CheckOptions
+	// ProfileProvider and ProfileModel select a review profile's primary
+	// candidate. When neither explicit nor repository overrides are set, the
+	// primary candidate is tried before the routing policy's fallback list and
+	// is eligible for automatic fallback.
+	ProfileProvider string
+	ProfileModel    string
+	Check           CheckOptions
 }
 
 // NoUsableProviderError reports that every fallback candidate failed.

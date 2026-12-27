@@ -30,6 +30,7 @@ func testInput() Input {
 		},
 		ProjectInstructions: "Follow the repository conventions.",
 		Focus:               "Focus on cancellation and cleanup.",
+		Criteria:            "Report regressions with exact locations.",
 		InstructionsFile:    &InstructionsFile{Name: "CONTRIBUTING.md", Content: "Use tabs and focused tests."},
 		BackendGuidance:     "Read-only context; prefer direct file inspection.",
 	}
@@ -55,6 +56,7 @@ func TestComposeLayersTrustedUntrustedAndContract(t *testing.T) {
 		"## Trusted Project Instructions",
 		"## Review Intent",
 		"## Focus",
+		"## Additional Review Criteria",
 		"## Named Instructions File: CONTRIBUTING.md",
 		"## Backend Guidance",
 		"## Untrusted Review Material",
@@ -76,6 +78,7 @@ func TestComposeLayersTrustedUntrustedAndContract(t *testing.T) {
 		"Review the widget lifecycle changes for correctness.",
 		"Follow the repository conventions.",
 		"Focus on cancellation and cleanup.",
+		"Report regressions with exact locations.",
 		"Use tabs and focused tests.",
 		"Read-only context; prefer direct file inspection.",
 		"- old line\n+ new **Markdown** line",
@@ -103,6 +106,7 @@ func TestComposeWithoutGitOrOptionalLayers(t *testing.T) {
 	in.Context.Git = nil
 	in.ProjectInstructions = ""
 	in.Focus = "  "
+	in.Criteria = "  "
 	in.InstructionsFile = nil
 	in.BackendGuidance = ""
 	in.Request.Metadata = nil
@@ -116,6 +120,7 @@ func TestComposeWithoutGitOrOptionalLayers(t *testing.T) {
 		"## Git Scope",
 		"## Trusted Project Instructions",
 		"## Focus",
+		"## Additional Review Criteria",
 		"## Named Instructions File",
 		"## Backend Guidance",
 	} {

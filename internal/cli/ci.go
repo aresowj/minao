@@ -212,7 +212,7 @@ func (a *App) ciRunner() *ci.Runner {
 				fs = fixState{enabled: fix.Authorized && fix.Grant.AllowFix, grant: fix.Grant}
 			}
 			sel := backendSelection{Provider: rp.Name, Model: model}
-			return a.backendFactory(cfg, reg, sel, fs, bs)(rp)
+			return a.backendFactory(cfg, reg, sel, fs, bs)(rp, model)
 		},
 		ActionPlanner: planClaudeAction,
 		ActionFor: func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider) (*engine.ActionBridge, error) {
@@ -275,6 +275,8 @@ func (ciPreparedAction) Close() error { return nil }
 func planClaudeAction(in ci.ActionPlanInput) (ci.ActionPlan, error) {
 	prepared, err := claude.BuildClaudePromptAndArgs(claude.PrepareInput{
 		ProjectInstructions: in.ProjectInstructions,
+		Focus:               in.Focus,
+		Criteria:            in.Criteria,
 		PRNumber:            in.PRNumber,
 		AutoFix:             in.AutoFix,
 		ReviewMode:          in.ReviewMode,

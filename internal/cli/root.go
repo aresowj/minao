@@ -36,13 +36,14 @@ const (
 
 // App owns CLI dependencies and dispatches commands from its Registry.
 type App struct {
-	opts     Options
-	registry *Registry
-	stdin    io.Reader
-	stdout   io.Writer
-	stderr   io.Writer
-	env      []string
-	workDir  string
+	opts            Options
+	registry        *Registry
+	stdin           io.Reader
+	stdout          io.Writer
+	stderr          io.Writer
+	env             []string
+	workDir         string
+	backendResolver engine.BackendResolver
 }
 
 // NewApp constructs an App with explicit dependencies. registry may be nil to
@@ -80,14 +81,19 @@ func NewApp(opts Options, registry *Registry) (*App, error) {
 			workDir = "."
 		}
 	}
+	backendResolver, err := engine.NormalizeBackendResolver(opts.BackendFor)
+	if err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, "cli.options", err)
+	}
 	return &App{
-		opts:     opts,
-		registry: registry,
-		stdin:    stdin,
-		stdout:   stdout,
-		stderr:   stderr,
-		env:      env,
-		workDir:  workDir,
+		opts:            opts,
+		registry:        registry,
+		stdin:           stdin,
+		stdout:          stdout,
+		stderr:          stderr,
+		env:             env,
+		workDir:         workDir,
+		backendResolver: backendResolver,
 	}, nil
 }
 

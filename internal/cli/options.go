@@ -57,8 +57,12 @@ type Options struct {
 	// Backends injects fake or custom backends keyed by provider name,
 	// harness name, or backend ID.
 	Backends map[string]review.Backend
-	// BackendFor overrides backend construction entirely when non-nil.
-	BackendFor func(provider.ResolvedProvider) (review.Backend, error)
+	// BackendFor overrides backend construction entirely when non-nil. It
+	// accepts either func(provider.ResolvedProvider) (review.Backend, error) or
+	// func(provider.ResolvedProvider, string) (review.Backend, error), where the
+	// second argument is the selected route model. NewApp validates and rejects
+	// typed nil functions and unsupported values.
+	BackendFor any
 	// BackendCatalog injects an explicit adapter catalog. Nil uses the
 	// compiled-in app.NewBackendCatalog().
 	BackendCatalog *backend.Catalog
