@@ -15,8 +15,10 @@ trigger normalization, target preparation, model execution, and publication
 stay separately testable. Trusted operator configuration and explicit caller
 options select adapters; target content, commits, prompts, or webhook payloads
 never select executable code, credentials, or policy. Everything is compiled
-into the binary and registered through explicit instance-owned catalogs; there
-is no runtime plugin loader or externally importable Go API.
+into the binary and wired explicitly in the composition root: backends use the
+instance-owned `backend.Catalog`, while current target preparers are
+constructed directly by the CLI/CI paths. There is no runtime plugin loader or
+externally importable Go API.
 
 ## Review targets: `app.TargetPreparer`
 
@@ -60,11 +62,19 @@ Recipe for a new target adapter (for example a forge change target):
    repository mutation. Reject unsupported `Publish`/`Fix`/`Reviewers` intent
    with `review.ClassUnsupported` unless implemented. `PreparedTarget.Close`
    must release owned snapshots and temporary resources on every path.
-3. Register the preparer explicitly with `app.NewTargetCatalog` as a
-   `TargetDefinition{IntegrationID, Kind, Preparer}` in the CLI/CI composition
-   root. The default catalog is compiled in; `cli.Options.TargetCatalog` can
-   inject a replacement catalog in tests or embeddings. There is no global
-   registration. A reserved `local` integration ID is not valid for change
+3. Wire the preparer explicitly in the composition root; there is no global
+   registration. Today the CLI constructs the GitHub preparer directly in
+   `internal/cli/review.go` (`preparePullRequest` calls
+   `githubtarget.NewPreparer` and passes an `app.TargetSpec` and
+   `app.PrepareOptions` to `Prepare`), local material/Git preparation remains
+   CLI-local, and the CI bridge prepares PR targets in
+   `internal/integration/github/ci`. `internal/app` also provides
+   `NewTargetCatalog`/`TargetDefinition` as an explicit instance-owned lookup
+   contract for callers/tests dispatching multiple preparers, but the CLI/CI
+   entry points do not yet wire a target catalog or expose a target-catalog
+   injection option. Construct a new preparer directly in
+   the relevant composition path (or through a catalog once that wiring is
+   adopted). A reserved `local` integration ID is not valid for change
    targets.
 4. Keep adapter validation inside the adapter (host spelling, project identity,
    change/MR ID syntax, reviewer syntax). Generic target types stay opaque so
@@ -89,13 +99,16 @@ Recipe for a new trigger adapter:
    `app.TargetSpec` plus `PrepareOptions`/run options. Host event fields map to
    data values only; never interpolate untrusted text into shell commands,
    binaries, environment variable names, or policy.
-3. Construct the prepared invocation: resolve the selected target preparer
-   through `app.TargetCatalog.Prepare`, use the returned `Request`, `Source`,
-   optional `Publisher`, skip result, and optional guarded fix resources, then
-   invoke `engine.Engine.Run` with explicit `RunOptions` (`AuthorizePublish`,
-   `DryRun`, `AutoFix`/`FixAuthorized`, `FixGrant`, routing/profile settings).
-   The engine owns backend attempt routing, result normalization, and exit
-   mapping; the trigger adapter owns host event semantics.
+3. Construct the prepared invocation: call the selected target preparer's
+   `Prepare` method (today `internal/cli/review.go` calls a directly
+   constructed GitHub preparer; `app.TargetCatalog.Prepare` is available for
+   callers that dispatch multiple preparers), use the returned `Request`,
+   `Source`, optional `Publisher`, skip result, and optional guarded fix
+   resources, then invoke `engine.Engine.Run` with explicit `RunOptions`
+   (`AuthorizePublish`, `DryRun`, `AutoFix`/`FixAuthorized`, `FixGrant`,
+   routing/profile settings). The engine owns backend attempt routing, result
+   normalization, and exit mapping; the trigger adapter owns host event
+   semantics.
 4. Preserve trigger gates and credential-free diagnostics/state. Fork or
    untrusted heads must fail closed before model calls/publication. Keep phase
    state free of credentials and bounded.
@@ -189,9 +202,11 @@ the recipes above without changing core contracts:
 
 ## Honest support status
 
-Supported today: compiled-in Go adapters/integrations, explicit
-instance-owned catalogs, trusted JSON configuration, and named review profiles.
-Deferred: runtime third-party plugin loading, dynamic code/config supplied by
-targets, an externally importable Go SDK/API, and a universal host event or
-Action interface. Keep implementation packages internal and keep contribution
-paths additive and offline-testable.
+Supported today: compiled-in Go adapters/integrations, an explicit
+instance-owned backend catalog, the `app.TargetCatalog` contract for
+multi-preparer dispatch, direct composition-root wiring for current target
+preparers, trusted JSON configuration, and named review profiles. Deferred:
+runtime third-party plugin loading, dynamic code/config supplied by targets, an
+externally importable Go SDK/API, and a universal host event or Action
+interface. Keep implementation packages internal and keep contribution paths
+additive and offline-testable.

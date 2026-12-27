@@ -18,10 +18,10 @@ API. Production dependencies point inward toward shared contracts:
 | Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, response parsing, central result normalization, Markdown/JSON rendering. |
 | Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, normalizes results once at the boundary, and invokes an optional publisher only when explicitly authorized. |
 | Trusted policy and data | `internal/provider` | Embedded provider/harness/skill defaults, JSON configuration merging, versioned review profiles, routing validation. Target content cannot select binaries, endpoints, credentials, or code. |
-| Adaptable contracts and catalogs | `internal/app`, `internal/backend` | Explicit instance-owned `BackendCatalog` and `TargetCatalog`, `TargetPreparer`/`PreparedTarget` contracts, and factories translating trusted resolved providers into concrete adapters. |
+| Adaptable contracts and catalogs | `internal/app`, `internal/backend` | Explicit instance-owned `BackendCatalog` and `TargetCatalog` contracts, `TargetPreparer`/`PreparedTarget` contracts, and factories translating trusted resolved providers into concrete adapters. |
 | Concrete model adapters | `internal/backend/claude`, `codex`, `opencode`, `openai` | Protocol/harness implementations of `review.Backend`. They own argv/env/transcript or HTTP details and stay read-only unless separately reviewed for guarded fix support. |
 | Host integrations | `internal/integration/github/...` | GitHub event intake, trigger policy, target preparation, publisher, status/comment phases, reviewer requests, and Claude Action hosting. |
-| Entry points | `internal/cli`, `cmd/minao` | Flag parsing, explicit compiled-in catalog wiring, engine construction, CI bridge commands, exit codes. No global registration or service locator. |
+| Entry points | `internal/cli`, `cmd/minao` | Flag parsing, explicit compiled-in backend catalog wiring, direct target-preparer construction, engine construction, CI bridge commands, exit codes. No global registration or service locator. |
 
 The architecture test in `internal/architecture/dependencies_test.go` enforces
 that production code in `internal/review`, `internal/engine`, `internal/prompt`,
@@ -49,8 +49,11 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   Publication and fixes require explicit caller gates and adapter-owned
   credential checks. Diagnostics and phase state are credential-free and
   redacted.
-- **Explicit composition.** Catalogs are created by the composition root and
-  injected; there is no global `init` registration, workflow DSL, database,
+- **Explicit composition.** Backends are selected through an instance-owned
+  catalog created and injected by the composition root; current target
+  preparers are constructed directly by the CLI/CI paths, with an explicit
+  instance-owned `TargetCatalog` contract available for multi-preparer
+  dispatch. There is no global `init` registration, workflow DSL, database,
   daemon, or background service. Multiple instances stay independent.
 
 ## Supported extension surface
@@ -59,8 +62,9 @@ Extensions are **compiled-in Go implementations** plus **trusted JSON
 configuration and named review profiles**. There is no runtime plugin loader,
 dynamic code loading, or externally importable Go SDK in this milestone. All
 implementation packages are `internal/`; adding a capability means adding a
-Go package, registering it once in an explicit catalog, and shipping tests and
-documentation with the binary.
+Go package, wiring it explicitly in the composition root (or registering it in
+an explicit catalog where one exists), and shipping tests and documentation
+with the binary.
 
 - Backends: see [extending backends](extending-backends.md). New endpoint or
   provider data for an existing harness is configuration, not code.

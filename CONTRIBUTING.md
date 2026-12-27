@@ -47,7 +47,7 @@ or package boundaries. Key rules:
 - Results are normalized centrally at the engine boundary. Incomplete, empty,
   malformed, or failed execution must never be reported as a successful review.
 - Keep packages internal and avoid adding public API surface; built-in Go
-  extensions are registered in the composition root, and trusted JSON
+  extensions are wired in the composition root, and trusted JSON
   configuration/named profiles are supported.
 
 ## Adding a backend or integration
@@ -62,8 +62,9 @@ or package boundaries. Key rules:
 - Targets, triggers, publishers, and GitLab follow-on work: follow
   [docs/extending-integrations.md](docs/extending-integrations.md). Keep host
   event parsing, authentication, stale-head checks, target preparation, and
-  publication inside the integration package; use `app.TargetCatalog` and
-  `review.Publisher` contracts instead of modifying core orchestration.
+  publication inside the integration package; use the `app.TargetPreparer`
+  and `review.Publisher` contracts (and explicit instance-owned catalogs where
+  applicable) instead of modifying core orchestration.
 - Update relevant docs and `schemas/config.schema.json` when configuration
   fields or contracts change. Keep changes scoped; do not widen the writable
   backend allowlist without a separate guarded-fix review.
