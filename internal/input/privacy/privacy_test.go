@@ -32,6 +32,14 @@ func TestPathClassificationCoversSecretsAndGeneratedPaths(t *testing.T) {
 		{path: "nested/auth.json", reason: "secret file"},
 		{path: "build/out.js", reason: "excluded directory"},
 		{path: "node_modules/pkg/index.js", reason: "excluded directory"},
+		{path: "build"},
+		{path: "target"},
+		{path: "coverage"},
+		{path: ".ssh"},
+		{path: "build", isDir: true, reason: "excluded directory"},
+		{path: "target", isDir: true, reason: "excluded directory"},
+		{path: "coverage", isDir: true, reason: "excluded directory"},
+		{path: ".ssh", isDir: true, reason: "secret directory"},
 		{path: ".git/config", silent: true, reason: "repository metadata"},
 	} {
 		decision := ClassifyPath(tc.path, tc.isDir)
@@ -50,6 +58,65 @@ func TestPathClassificationCoversSecretsAndGeneratedPaths(t *testing.T) {
 	}
 	if decision := ClassifyPath("build/app/notes.txt", false); !decision.Excluded {
 		t.Fatalf("relative generated directory should be excluded: %+v", decision)
+	}
+}
+
+func TestPathClassificationPreservesRawBackslashesAndDotDotComponents(t *testing.T) {
+	for _, path := range []string{
+		`secrets/..\..\notes.txt`,
+		`secrets/../notes.txt`,
+		`secrets/..\nested/notes.txt`,
+	} {
+		decision := ClassifyPath(path, false)
+		if !decision.Excluded || decision.Reason != "secret directory" {
+			t.Errorf("ClassifyPath(%q) = %+v, want secret directory exclusion", path, decision)
+		}
+		if decision := ClassifySensitivePath("/tmp/root/"+path, false); !decision.Excluded || decision.Reason != "secret directory" {
+			t.Errorf("ClassifySensitivePath(%q) = %+v, want secret directory exclusion", path, decision)
+		}
+	}
+	if decision := ClassifyPath(`not-secrets/..\..\notes.txt`, false); decision.Excluded {
+		t.Fatalf("ordinary backslash filename was excluded: %+v", decision)
+	}
+
+	policy, err := NewPolicy([]string{"private/**", "secrets/"})
+	if err != nil {
+		t.Fatalf("NewPolicy: %v", err)
+	}
+	for _, path := range []string{
+		`private/..\..\notes.txt`,
+		`secrets/..\..\notes.txt`,
+	} {
+		if !policy.Excluded(path, false) {
+			t.Errorf("trusted exclusion bypassed by %q", path)
+		}
+	}
+}
+
+func TestParseExclusionLinesPreservesEscapedTrailingSpaces(t *testing.T) {
+	parsed, err := ParseExclusionLines("foo\\ \nbar\n")
+	if err != nil {
+		t.Fatalf("ParseExclusionLines: %v", err)
+	}
+	if len(parsed) != 2 || parsed[0] != "foo\\ " || parsed[1] != "bar" {
+		t.Fatalf("parsed patterns = %q", parsed)
+	}
+	normalized, err := NormalizeExclusions([]string{"foo\\ ", " bar "})
+	if err != nil {
+		t.Fatalf("NormalizeExclusions: %v", err)
+	}
+	if len(normalized) != 2 || normalized[0] != "foo\\ " || normalized[1] != "bar" {
+		t.Fatalf("normalized patterns = %q", normalized)
+	}
+	policy, err := NewPolicy(parsed)
+	if err != nil {
+		t.Fatalf("NewPolicy escaped trailing space: %v", err)
+	}
+	if !policy.Excluded("foo ", false) {
+		t.Fatal("escaped trailing-space pattern did not match literal trailing space")
+	}
+	if policy.Excluded("foo", false) {
+		t.Fatal("escaped trailing-space pattern matched without trailing space")
 	}
 }
 

@@ -141,3 +141,20 @@ func TestMinAignoreCannotBeSymlink(t *testing.T) {
 		t.Fatalf("symlink .minaoignore error = %v", err)
 	}
 }
+
+func TestLoadMinAignoreEscapedTrailingSpace(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, projectConfigPath(root), `{"version":2}`)
+	writeTestFile(t, filepath.Join(root, ".minaoignore"), "foo\\ \n")
+	cfg, err := Load(LoadOptions{
+		ConfigDir:          emptyConfigDir(t),
+		ProjectRoot:        root,
+		TrustProjectConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("Load escaped trailing space: %v", err)
+	}
+	if len(cfg.Exclusions) != 1 || cfg.Exclusions[0] != "foo\\ " {
+		t.Fatalf("exclusions = %q, want escaped trailing-space pattern", cfg.Exclusions)
+	}
+}

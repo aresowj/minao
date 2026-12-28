@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -588,5 +589,45 @@ func TestLocalSourceOnlySecretChangesKeepsLimitationsWithoutApproval(t *testing.
 	if !strings.Contains(strings.Join(collected.Limitations, "\n"), `skipped secret file Git path ".env.local"`) ||
 		strings.Contains(strings.Join(collected.Limitations, "\n"), secret) {
 		t.Fatalf("collected limitations = %q", collected.Limitations)
+	}
+}
+
+func TestLocalSourcePathPolicyHandlesBackslashTraversalAndDirectoryNamedFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("backslash is a path separator on Windows")
+	}
+	ctx := context.Background()
+	const secret = "synthetic-backslash-git-secret-654"
+	repo := newTestRepo(t)
+	repo.commit(map[string]string{"safe.txt": "base\n"}, "base")
+	repo.writeFile(`secrets/..\..\notes.txt`, "API_KEY="+secret+"\n")
+	for _, name := range []string{"build", "target", "coverage", ".ssh"} {
+		repo.writeFile(name, "changed "+name+"\n")
+	}
+	repo.writeFile("safe.txt", "changed\n")
+	repo.run("add", "-A")
+
+	source, err := NewLocalSource(LocalOptions{RepoDir: repo.dir, Mode: LocalStaged})
+	if err != nil {
+		t.Fatalf("NewLocalSource: %v", err)
+	}
+	changes, err := source.Changes(ctx)
+	if err != nil {
+		t.Fatalf("Changes: %v", err)
+	}
+	wantFiles := []string{".ssh", "build", "coverage", "safe.txt", "target"}
+	if got := sortedCopy(changes.Files); !equalStrings(got, wantFiles) {
+		t.Fatalf("Files = %v, want %v", changes.Files, wantFiles)
+	}
+	limitations := strings.Join(changes.Limitations, "\n")
+	if strings.Contains(limitations, secret) ||
+		!strings.Contains(limitations, `skipped secret directory Git path "secrets/..`) ||
+		!strings.Contains(limitations, `notes.txt"`) {
+		t.Fatalf("limitations = %q", limitations)
+	}
+	for _, value := range []string{strings.Join(changes.Files, "\n"), changes.Diff, changes.Stat, limitations} {
+		if strings.Contains(value, secret) {
+			t.Fatalf("Git material leaked secret: %q", value)
+		}
 	}
 }

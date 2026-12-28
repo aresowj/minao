@@ -7,7 +7,6 @@ package privacy
 import (
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -136,20 +135,21 @@ func classifyPath(rel string, isDir, includeExcludedDirs bool) PathDecision {
 		if lower == ".git" {
 			return PathDecision{Excluded: true, Silent: true, Reason: "repository metadata"}
 		}
-		if includeExcludedDirs && excludedDirectoryNames[lower] {
-			return PathDecision{Excluded: true, Reason: "excluded directory"}
-		}
-		if secretDirectoryNames[lower] {
-			return PathDecision{Excluded: true, Reason: "secret directory"}
-		}
-		if i == len(parts)-1 && !isDir {
-			if IsSecretFile(part) {
-				return PathDecision{Excluded: true, Reason: "secret file"}
+		isDirectoryComponent := i < len(parts)-1 || isDir
+		if isDirectoryComponent {
+			if includeExcludedDirs && excludedDirectoryNames[lower] {
+				return PathDecision{Excluded: true, Reason: "excluded directory"}
+			}
+			if secretDirectoryNames[lower] {
+				return PathDecision{Excluded: true, Reason: "secret directory"}
+			}
+			if isSecretComponent(part, false) {
+				return PathDecision{Excluded: true, Reason: "secret directory"}
 			}
 			continue
 		}
-		if isSecretComponent(part, false) {
-			return PathDecision{Excluded: true, Reason: "secret directory"}
+		if IsSecretFile(part) {
+			return PathDecision{Excluded: true, Reason: "secret file"}
 		}
 	}
 	return PathDecision{}
@@ -195,7 +195,9 @@ func NormalizeExclusions(patterns []string) ([]string, error) {
 	seen := make(map[string]bool, len(patterns))
 	out := make([]string, 0, len(patterns))
 	for i, raw := range patterns {
-		pattern := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
+		pattern := strings.TrimSuffix(raw, "\r")
+		pattern = strings.TrimLeft(pattern, " \t")
+		pattern = trimTrailingUnescapedWhitespace(pattern)
 		if pattern == "" {
 			return nil, fmt.Errorf("exclusions[%d] must not be empty", i)
 		}
@@ -237,7 +239,7 @@ func ParseExclusionLines(content string) ([]string, error) {
 	var patterns []string
 	for number, raw := range strings.Split(content, "\n") {
 		line := strings.TrimSuffix(raw, "\r")
-		line = trimTrailingUnescapedSpaces(line)
+		line = trimTrailingUnescapedWhitespace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -326,18 +328,24 @@ func (p *Policy) Excluded(rel string, isDir bool) bool {
 }
 
 func normalizePath(rel string) string {
-	rel = strings.TrimSpace(rel)
 	if rel == "" {
 		return ""
 	}
-	rel = strings.ReplaceAll(rel, "\\", "/")
-	rel = strings.TrimPrefix(rel, "./")
-	cleaned := path.Clean("/" + rel)
-	cleaned = strings.TrimPrefix(cleaned, "/")
-	if cleaned == "." {
+	// Treat untrusted paths as raw slash-separated data. Preserve backslashes
+	// and `..` components literally instead of letting path.Clean collapse them
+	// and hide a sensitive directory traversal.
+	rawParts := strings.Split(rel, "/")
+	parts := make([]string, 0, len(rawParts))
+	for _, part := range rawParts {
+		if part == "" || part == "." {
+			continue
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
 		return ""
 	}
-	return cleaned
+	return strings.Join(parts, "/")
 }
 
 func hasUnescapedTrailingSlash(line string) bool {
@@ -370,8 +378,8 @@ func containsUnescapedSlash(line string) bool {
 	return false
 }
 
-func trimTrailingUnescapedSpaces(line string) string {
-	for len(line) > 0 && line[len(line)-1] == ' ' {
+func trimTrailingUnescapedWhitespace(line string) string {
+	for len(line) > 0 && (line[len(line)-1] == ' ' || line[len(line)-1] == '\t') {
 		backslashes := 0
 		for i := len(line) - 2; i >= 0 && line[i] == '\\'; i-- {
 			backslashes++

@@ -787,3 +787,49 @@ func TestCollectExplicitAbsolutePathAboveGeneratedAncestorsAndTrustedExclusions(
 	})
 	assertInvalidError(t, err, "no review material collected")
 }
+
+func TestCollectPathPolicyHandlesBackslashTraversalAndDirectoryNamedFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("backslash is a path separator on Windows")
+	}
+	const secret = "synthetic-backslash-material-secret-987"
+	root := t.TempDir()
+	t.Chdir(root)
+	writeMaterialFile(t, root, `secrets/..\..\notes.txt`, []byte("API_KEY="+secret+"\n"))
+	for _, name := range []string{"build", "target", "coverage", ".ssh", "safe.txt"} {
+		writeMaterialFile(t, root, name, []byte("safe "+name+"\n"))
+	}
+
+	for _, tc := range []struct {
+		name   string
+		inputs []string
+	}{
+		{name: "explicit", inputs: []string{`secrets/..\..\notes.txt`, "build", "target", "coverage", ".ssh", "safe.txt"}},
+		{name: "walk", inputs: []string{"."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, err := collectMaterial(t, Options{Inputs: tc.inputs})
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			got := labelSet(ctx)
+			for _, name := range []string{"build", "target", "coverage", ".ssh", "safe.txt"} {
+				if got[name] == "" {
+					t.Fatalf("file %q was not collected: %v", name, labelsOf(ctx))
+				}
+			}
+			if len(got) != 5 {
+				t.Fatalf("collected unexpected files: %v", labelsOf(ctx))
+			}
+			for _, text := range got {
+				if strings.Contains(text, secret) {
+					t.Fatalf("collected text leaked secret: %+v", got)
+				}
+			}
+			limitations := strings.Join(ctx.Limitations, "\n")
+			if strings.Contains(limitations, secret) || !strings.Contains(limitations, "skipped secret directory") {
+				t.Fatalf("limitations = %q", limitations)
+			}
+		})
+	}
+}
