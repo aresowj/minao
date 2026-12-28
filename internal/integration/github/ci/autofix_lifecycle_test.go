@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1203,5 +1204,132 @@ func TestActionPrepareSanitizesCredentialOriginURL(t *testing.T) {
 	}
 	if state.OriginURL != "https://example.com/org/repo.git" {
 		t.Fatalf("state origin = %q, want sanitized origin", state.OriginURL)
+	}
+}
+
+func TestActionFinalizeFailsClosedOnOversizedHookBackup(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	hook := filepath.Join(repo.dir, ".git", "hooks", "pre-commit")
+	writeCIFile(t, hook, "#!/bin/sh\necho user-hook\n")
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	backup := filepath.Join(h.stateDir, hooksBackupDirName, "pre-commit")
+	if err := os.Remove(backup); err != nil {
+		t.Fatal(err)
+	}
+	oversized, err := os.OpenFile(backup, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oversized.Truncate(maxPreservedHookBytes + 1); err != nil {
+		_ = oversized.Close()
+		t.Fatal(err)
+	}
+	if err := oversized.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err == nil || !strings.Contains(err.Error(), "exceeds the size limit") {
+		t.Fatalf("Finalize with oversized backup error = %v, want bounded size failure", err)
+	}
+	if _, err := os.Stat(backup); err != nil {
+		t.Fatalf("oversized backup was removed from state: %v", err)
+	}
+	if _, err := os.Stat(StateFilePath(h.stateDir)); err != nil {
+		t.Fatalf("state directory was removed after hook restore failure: %v", err)
+	}
+}
+
+func TestActionFinalizeRetainsHookBackupOnRestoreFailure(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only directory permission failure requires a non-root Unix user")
+	}
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	hook := filepath.Join(repo.dir, ".git", "hooks", "pre-commit")
+	content := "#!/bin/sh\necho user-hook\n"
+	writeCIFile(t, hook, content)
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	// Also break config validation so error precedence cannot mask the hook
+	// restoration failure and cause the backup to be deleted with the state.
+	ciGit(t, repo.dir, "config", "--local", "user.signingkey", "unexpected-key")
+	gitDir := filepath.Join(repo.dir, ".git")
+	if err := os.Chmod(gitDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(gitDir, 0o755) })
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err == nil {
+		t.Fatal("Finalize succeeded despite hook restoration failure")
+	}
+	backup := filepath.Join(h.stateDir, hooksBackupDirName, "pre-commit")
+	body, err := os.ReadFile(backup)
+	if err != nil || string(body) != content {
+		t.Fatalf("hook backup after failed restore = %q err=%v, want preserved content", body, err)
+	}
+	if _, err := os.Stat(StateFilePath(h.stateDir)); err != nil {
+		t.Fatalf("state file was removed after hook restore failure: %v", err)
+	}
+}
+
+func TestActionFinalizeRestoresReadOnlyHookSubdirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX hook directory modes are not represented on Windows")
+	}
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	hooksDir := filepath.Join(repo.dir, ".git", "hooks")
+	subdir := filepath.Join(hooksDir, "helpers")
+	content := "#!/bin/sh\necho nested-hook\n"
+	writeCIFile(t, filepath.Join(subdir, "check"), content)
+	if err := os.Chmod(filepath.Join(subdir, "check"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(subdir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(subdir, 0o755) })
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	restoredHook := filepath.Join(hooksDir, "helpers", "check")
+	body, err := os.ReadFile(restoredHook)
+	if err != nil || string(body) != content {
+		t.Fatalf("restored nested hook = %q err=%v, want preserved", body, err)
+	}
+	if info, err := os.Stat(restoredHook); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("restored nested hook mode = %v err=%v, want 0755", info, err)
+	}
+	if info, err := os.Stat(filepath.Join(hooksDir, "helpers")); err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("restored hook subdirectory mode = %v err=%v, want 0555", info, err)
 	}
 }

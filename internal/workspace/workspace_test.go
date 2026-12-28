@@ -1649,3 +1649,112 @@ func TestPushVerificationRetriesAndTypedFailure(t *testing.T) {
 		}
 	})
 }
+
+type testDeadlineContext struct {
+	done chan struct{}
+	err  error
+}
+
+func (c *testDeadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *testDeadlineContext) Done() <-chan struct{}       { return c.done }
+func (c *testDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+func (c *testDeadlineContext) Value(any) any { return nil }
+
+func TestPushVerificationPreservesContextErrorClass(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell git wrapper fixture")
+	}
+	requireGit(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	for _, tc := range []struct {
+		name     string
+		class    review.ErrorClass
+		deadline bool
+	}{
+		{name: "canceled", class: review.ClassCanceled},
+		{name: "timeout", class: review.ClassTimeout, deadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRepoFixture(t)
+			marker := filepath.Join(t.TempDir(), "ls-remote-started")
+			wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+			script := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"ls-remote\" ]; then\n    echo started > \"" + marker + "\"\n    exec sleep 30\n  fi\ndone\nexec \"" + realGit + "\" \"$@\"\n"
+			if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), func(opts *SnapshotOptions) {
+				opts.GitPath = wrapper
+			})
+			grantIn := cleanGrant(f)
+			if _, err := snapshot.EnableFix(context.Background(), FixRequest{
+				Requested: true, Authorized: true, BackendID: "claude", Grant: grantIn, SkipSetup: true,
+			}); err != nil {
+				t.Fatalf("EnableFix: %v", err)
+			}
+			writeFile(t, filepath.Join(snapshot.Dir(), "fix.txt"), "fix\n")
+			gitCmd(t, snapshot.Dir(), "add", "fix.txt")
+			gitCmd(t, snapshot.Dir(), "commit", "-qm", "fix commit")
+			localFixHead := gitCmd(t, snapshot.Dir(), "rev-parse", "HEAD")
+
+			var (
+				ctx     context.Context
+				trigger func()
+			)
+			if tc.deadline {
+				custom := &testDeadlineContext{done: make(chan struct{}), err: context.DeadlineExceeded}
+				ctx = custom
+				trigger = func() { close(custom.done) }
+			} else {
+				cancelCtx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ctx = cancelCtx
+				trigger = cancel
+			}
+			done := make(chan error, 1)
+			go func() { done <- snapshot.Push(ctx) }()
+			markerDeadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
+				}
+				if time.Now().After(markerDeadline) {
+					t.Fatal("ls-remote verification did not start")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			trigger()
+			var pushErr error
+			select {
+			case pushErr = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Push did not return after context interruption")
+			}
+			if pushErr == nil {
+				t.Fatal("Push succeeded despite interrupted remote verification")
+			}
+			var verification *PushVerificationError
+			if !errors.As(pushErr, &verification) {
+				t.Fatalf("Push error = %T %v, want PushVerificationError", pushErr, pushErr)
+			}
+			if got := review.ErrorClassOf(pushErr); got != tc.class {
+				t.Fatalf("Push error class = %q, want %q (err=%v)", got, tc.class, pushErr)
+			}
+			if verification.CommitSHA != strings.ToLower(localFixHead) {
+				t.Fatalf("PushVerificationError CommitSHA = %q, want %q", verification.CommitSHA, localFixHead)
+			}
+			if tip := gitCmd(t, f.origin, "rev-parse", "refs/heads/feat/clean"); tip != localFixHead {
+				t.Fatalf("remote tip = %s, want pushed %s", tip, localFixHead)
+			}
+		})
+	}
+}

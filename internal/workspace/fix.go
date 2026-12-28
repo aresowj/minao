@@ -659,7 +659,14 @@ func (s *Snapshot) Push(ctx context.Context) error {
 		}
 		verifyErr = fmt.Errorf("remote branch %s does not match pushed commit %s", grant.HeadRef, localHead)
 	}
-	return review.WrapError(review.ClassPublish, op, &PushVerificationError{
+	class := review.ClassPublish
+	switch review.ErrorClassOf(verifyErr) {
+	case review.ClassCanceled:
+		class = review.ClassCanceled
+	case review.ClassTimeout:
+		class = review.ClassTimeout
+	}
+	return review.WrapError(class, op, &PushVerificationError{
 		CommitSHA:         strings.ToLower(localHead),
 		ObservedRemoteSHA: strings.ToLower(observedRemote),
 		Err:               verifyErr,

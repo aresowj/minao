@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -292,6 +293,39 @@ func captureWorkspaceGitHooks(workspaceDir, backupDir string) ([]HookEntry, erro
 	return entries, nil
 }
 
+func readPreservedHook(backupPath string) ([]byte, error) {
+	info, err := os.Lstat(backupPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("hook backup is not a regular file")
+	}
+	if info.Size() < 0 || info.Size() > maxPreservedHookBytes {
+		return nil, errors.New("hook backup exceeds the size limit")
+	}
+	file, err := os.Open(backupPath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	after, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !after.Mode().IsRegular() || !os.SameFile(info, after) {
+		return nil, errors.New("hook backup changed while reading")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxPreservedHookBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxPreservedHookBytes {
+		return nil, errors.New("hook backup exceeds the size limit")
+	}
+	return data, nil
+}
+
 func verifyPreservedHooks(backupDir string, entries []HookEntry) error {
 	for _, entry := range entries {
 		clean, err := normalizeTrackedHooksPath(entry.Path)
@@ -317,12 +351,9 @@ func verifyPreservedHooks(backupDir string, entries []HookEntry) error {
 				return fmt.Errorf("preserved hook symlink %q was modified", entry.Path)
 			}
 		case "file":
-			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("preserved hook file %q was modified", entry.Path)
-			}
-			data, err := os.ReadFile(backupPath)
-			if err != nil || len(data) > maxPreservedHookBytes {
-				return fmt.Errorf("preserved hook file %q is unreadable", entry.Path)
+			data, err := readPreservedHook(backupPath)
+			if err != nil {
+				return fmt.Errorf("preserved hook file %q is unreadable: %w", entry.Path, err)
 			}
 			sum := sha256.Sum256(data)
 			if hex.EncodeToString(sum[:]) != entry.SHA256 {
@@ -335,57 +366,121 @@ func verifyPreservedHooks(backupDir string, entries []HookEntry) error {
 	return nil
 }
 
+func removeHooksTree(root string) error {
+	if info, err := os.Lstat(root); err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		_ = os.Chmod(root, info.Mode().Perm()|0o700)
+	}
+	_ = filepath.WalkDir(root, func(current string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || entry == nil {
+			return nil
+		}
+		if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 {
+			if info, err := entry.Info(); err == nil {
+				_ = os.Chmod(current, info.Mode().Perm()|0o700)
+			}
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
+}
+
 func restoreWorkspaceGitHooks(workspaceDir, stateDir string, hooks HooksState) error {
 	if !hooks.Preserved {
 		return sanitizeWorkspaceHooksDir(workspaceDir)
 	}
 	backupDir := filepath.Join(stateDir, hooksBackupDirName)
+	fail := func(err error) error {
+		_ = quarantineWorkspaceHooksDir(workspaceDir)
+		return err
+	}
 	if err := verifyPreservedHooks(backupDir, hooks.GitHooks); err != nil {
-		_ = sanitizeWorkspaceHooksDir(workspaceDir)
-		return err
+		return fail(err)
 	}
-	if err := sanitizeWorkspaceHooksDir(workspaceDir); err != nil {
-		return err
+	gitDir := filepath.Join(workspaceDir, ".git")
+	stagingDir := filepath.Join(gitDir, fmt.Sprintf("hooks.minao-restore-%d", time.Now().UnixNano()))
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		return fail(fmt.Errorf("create hook restoration staging directory: %w", err))
 	}
-	hooksDir := filepath.Join(workspaceDir, ".git", "hooks")
-	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
-		return err
+	cleanupStaging := true
+	defer func() {
+		if cleanupStaging {
+			_ = removeHooksTree(stagingDir)
+		}
+	}()
+	// Create directories writable first, write all children, then apply the
+	// captured directory modes from the deepest entries upward.
+	for _, entry := range hooks.GitHooks {
+		if entry.Kind == "dir" {
+			if err := os.MkdirAll(filepath.Join(stagingDir, filepath.FromSlash(entry.Path)), 0o700); err != nil {
+				return fail(err)
+			}
+		}
 	}
 	for _, entry := range hooks.GitHooks {
-		dst := filepath.Join(hooksDir, filepath.FromSlash(entry.Path))
+		dst := filepath.Join(stagingDir, filepath.FromSlash(entry.Path))
 		backupPath := filepath.Join(backupDir, filepath.FromSlash(entry.Path))
 		switch entry.Kind {
 		case "dir":
-			if err := os.MkdirAll(dst, 0o700); err != nil {
-				return err
-			}
-			if entry.Mode != 0 {
-				_ = os.Chmod(dst, os.FileMode(entry.Mode))
-			}
+			continue
 		case "symlink":
 			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-				return err
+				return fail(err)
 			}
 			if err := os.Symlink(entry.Target, dst); err != nil {
-				return err
+				return fail(err)
 			}
 		case "file":
-			data, err := os.ReadFile(backupPath)
+			data, err := readPreservedHook(backupPath)
 			if err != nil {
-				return err
+				return fail(err)
+			}
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) != entry.SHA256 {
+				return fail(fmt.Errorf("preserved hook file %q changed during restoration", entry.Path))
 			}
 			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-				return err
+				return fail(err)
 			}
 			if err := os.WriteFile(dst, data, 0o600); err != nil {
-				return err
+				return fail(err)
 			}
 			if entry.Mode != 0 {
 				if err := os.Chmod(dst, os.FileMode(entry.Mode)); err != nil {
-					return err
+					return fail(err)
 				}
 			}
 		}
+	}
+	for i := len(hooks.GitHooks) - 1; i >= 0; i-- {
+		entry := hooks.GitHooks[i]
+		if entry.Kind != "dir" || entry.Mode == 0 {
+			continue
+		}
+		dst := filepath.Join(stagingDir, filepath.FromSlash(entry.Path))
+		if err := os.Chmod(dst, os.FileMode(entry.Mode)); err != nil {
+			return fail(err)
+		}
+	}
+	hooksDir := filepath.Join(gitDir, "hooks")
+	oldDir := filepath.Join(gitDir, fmt.Sprintf("hooks.minao-old-%d", time.Now().UnixNano()))
+	hadOld := false
+	if _, err := os.Lstat(hooksDir); err == nil {
+		if err := os.Rename(hooksDir, oldDir); err != nil {
+			return fail(fmt.Errorf("move existing hooks directory aside: %w", err))
+		}
+		hadOld = true
+	} else if !os.IsNotExist(err) {
+		return fail(err)
+	}
+	if err := os.Rename(stagingDir, hooksDir); err != nil {
+		if hadOld {
+			_ = os.Rename(oldDir, hooksDir)
+		}
+		return fail(fmt.Errorf("activate restored hooks directory: %w", err))
+	}
+	cleanupStaging = false
+	if hadOld {
+		_ = removeHooksTree(oldDir)
 	}
 	return nil
 }

@@ -135,7 +135,10 @@ CI phase state is checksummed and, for Claude action (OAuth/WIF) runs, carries
 an HMAC-SHA256 authentication tag (`state_mac`) keyed by a per-run
 `MINAO_STATE_KEY`. Persisted origin URLs strip any userinfo/credentials; action
 hooks are backed up with an authenticated manifest and restored while removing
-model-planted entries. The reference workflow generates that key in the isolated
+model-planted entries. Hook backup reads are size-bounded, restoration stages
+into a temporary directory before swapping, and a failed restoration retains
+the state directory so preserved hooks remain recoverable. The reference
+workflow generates that key in the isolated
 trusted-bundle step, masks it, and passes it only to prepare, resume/execute,
 and finalize, never to the Claude model action. Action-mode prepare requires a
 key of at least 32 characters; local CI execution remains usable without one.

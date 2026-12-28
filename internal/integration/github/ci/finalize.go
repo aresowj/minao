@@ -166,9 +166,13 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 			restoreErr = err
 		}
 	}
+	hookRestoreFailed := false
 	if workspaceDir != "" && state.Hooks.Isolated && (state.AuthMode == AuthModeOAuth || state.AuthMode == AuthModeWIF) {
-		if err := restoreWorkspaceGitHooks(workspaceDir, stateDir, state.Hooks); err != nil && restoreErr == nil {
-			restoreErr = err
+		if err := restoreWorkspaceGitHooks(workspaceDir, stateDir, state.Hooks); err != nil {
+			hookRestoreFailed = true
+			if restoreErr == nil {
+				restoreErr = err
+			}
 		}
 	}
 	if state.Hooks.Captured && workspaceDir != "" {
@@ -181,7 +185,10 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 			_, _ = r.gitOutput(finalizeCtx, workspaceDir, nil, "config", "--local", "--unset", "core.hooksPath")
 		}
 	}
-	cleaned := r.cleanupStateDir(stateDir, workspaceDir)
+	cleaned := false
+	if !hookRestoreFailed {
+		cleaned = r.cleanupStateDir(stateDir, workspaceDir)
+	}
 	result.Cleaned = cleaned
 	if restoreErr != nil {
 		return result, restoreErr

@@ -140,8 +140,10 @@ CI Action-mode auto-fix never grants push, commit, add, or repository-code
 execution permissions to the external action; user edits are staged into an
 isolated snapshot and delivered through the same runner-owned lifecycle.
 Finalize restores preserved pre-existing `.git/hooks` entries in action mode
-while removing model-planted entries, and leaves user hooks untouched for
-local, skipped, or unexposed workspaces. Any
+from size-bounded backups via a verified staging swap while removing
+model-planted entries; if restoration fails, the state directory and hook
+backup are retained for recovery. User hooks are untouched for local, skipped,
+or unexposed workspaces. Any
 PR head advance made outside the runner-owned push — including an action-pushed
 commit — is rejected as a security failure before review, validation,
 re-review, or publication and is never reported as delivered. Request and
