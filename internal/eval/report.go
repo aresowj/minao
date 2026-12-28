@@ -13,8 +13,8 @@ import (
 	"github.com/aresowj/minao/internal/review"
 )
 
-// Sidecar is the optional metadata sidecar for a raw review report. It is
-// stored next to a raw report as <report-base>.meta.json.
+// Sidecar is the optional metadata sidecar for a raw saved review.ReviewResult.
+// It is stored next to a raw report as <report-base>.meta.json.
 type Sidecar struct {
 	CaseID string `json:"case_id,omitempty"`
 	RunMetadata
@@ -116,7 +116,7 @@ func loadReportFile(file string, corpus *Corpus) (Report, error) {
 		if err != nil {
 			return Report{}, fmt.Errorf("eval: report %q: %w", file, err)
 		}
-		if err := validateReportResult(result); err != nil {
+		if err := result.Validate(); err != nil {
 			return Report{}, fmt.Errorf("eval: report %q: %w", file, err)
 		}
 		return Report{SourcePath: filepath.ToSlash(file), CaseID: caseID, Metadata: resolved, Result: result}, nil
@@ -126,7 +126,7 @@ func loadReportFile(file string, corpus *Corpus) (Report, error) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		return Report{}, fmt.Errorf("eval: decode raw report %q: %w", file, err)
 	}
-	if err := validateReportResult(result); err != nil {
+	if err := result.Validate(); err != nil {
 		return Report{}, fmt.Errorf("eval: raw report %q: %w", file, err)
 	}
 	var metadata RunMetadata
@@ -287,36 +287,4 @@ func missingMetadata(metadata RunMetadata) []string {
 		missing = append(missing, MissingFixOutcome)
 	}
 	return missing
-}
-
-func validateReportResult(result review.ReviewResult) error {
-	if !result.Status.Valid() {
-		return fmt.Errorf("result status %q is missing or invalid", result.Status)
-	}
-	if result.Status == review.StatusCompleted {
-		if !result.Verdict.Valid() {
-			return fmt.Errorf("completed result verdict %q is missing or invalid", result.Verdict)
-		}
-	} else if result.Verdict != "" {
-		return fmt.Errorf("result verdict must be empty when status is %q", result.Status)
-	}
-	for i, finding := range result.Findings {
-		if err := finding.Validate(); err != nil {
-			return fmt.Errorf("result findings[%d]: %w", i, err)
-		}
-	}
-	for i, attempt := range result.Attempts {
-		if !attempt.Status.Valid() {
-			return fmt.Errorf("result attempts[%d].status %q is invalid", i, attempt.Status)
-		}
-		if attempt.Verdict != "" {
-			if !attempt.Verdict.Valid() {
-				return fmt.Errorf("result attempts[%d].verdict %q is invalid", i, attempt.Verdict)
-			}
-			if attempt.Status != review.StatusCompleted {
-				return fmt.Errorf("result attempts[%d].verdict must be empty when status is %q", i, attempt.Status)
-			}
-		}
-	}
-	return nil
 }

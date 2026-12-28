@@ -228,12 +228,12 @@ type RunSummary struct {
 
 // FindingRef identifies a reported finding in saved report order.
 type FindingRef struct {
-	Index       int    `json:"index"`
-	Severity    string `json:"severity"`
-	Path        string `json:"path"`
-	StartLine   int    `json:"start_line,omitempty"`
-	EndLine     int    `json:"end_line,omitempty"`
-	Description string `json:"description,omitempty"`
+	Index       int             `json:"index"`
+	Severity    review.Severity `json:"severity"`
+	Path        string          `json:"path"`
+	StartLine   int             `json:"start_line,omitempty"`
+	EndLine     int             `json:"end_line,omitempty"`
+	Description string          `json:"description,omitempty"`
 }
 
 // Match records one deterministic expected-to-reported finding match.
@@ -246,23 +246,23 @@ type Match struct {
 
 // CaseResult is the scored result for one corpus case and one saved report.
 type CaseResult struct {
-	CaseID            string       `json:"case_id"`
-	Title             string       `json:"title"`
-	Mode              string       `json:"mode"`
-	Source            string       `json:"source"`
-	ReportPath        string       `json:"report_path,omitempty"`
-	ExpectedVerdict   string       `json:"expected_verdict"`
-	Status            string       `json:"status"`
-	Verdict           string       `json:"verdict"`
-	Dimensions        Dimensions   `json:"dimensions"`
-	Run               RunSummary   `json:"run"`
-	Metrics           Metrics      `json:"metrics"`
-	Matches           []Match      `json:"matches,omitempty"`
-	UnmatchedExpected []string     `json:"unmatched_expected,omitempty"`
-	FalsePositives    []FindingRef `json:"false_positives,omitempty"`
-	Duplicates        []FindingRef `json:"duplicates,omitempty"`
-	FalseApproval     bool         `json:"false_approval"`
-	MissingData       []string     `json:"missing_data,omitempty"`
+	CaseID            string         `json:"case_id"`
+	Title             string         `json:"title"`
+	Mode              string         `json:"mode"`
+	Source            string         `json:"source"`
+	ReportPath        string         `json:"report_path,omitempty"`
+	ExpectedVerdict   review.Verdict `json:"expected_verdict"`
+	Status            review.Status  `json:"status"`
+	Verdict           review.Verdict `json:"verdict"`
+	Dimensions        Dimensions     `json:"dimensions"`
+	Run               RunSummary     `json:"run"`
+	Metrics           Metrics        `json:"metrics"`
+	Matches           []Match        `json:"matches,omitempty"`
+	UnmatchedExpected []string       `json:"unmatched_expected,omitempty"`
+	FalsePositives    []FindingRef   `json:"false_positives,omitempty"`
+	Duplicates        []FindingRef   `json:"duplicates,omitempty"`
+	FalseApproval     bool           `json:"false_approval"`
+	MissingData       []string       `json:"missing_data,omitempty"`
 }
 
 // CorpusInfo summarizes the corpus used by a scoring result.

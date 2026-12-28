@@ -101,7 +101,7 @@ FA-18 joins the frozen baseline to the completed implementation and CI adapter w
 
 CI requires the synthetic parity suite explicitly in both the test matrix and Linux race jobs. Evidence is reproducible and redacted: tests never call live models or GitHub endpoints, never inject runner secrets, and never log raw credentials, prompts, image bytes, or model traces. Git-dependent scope fixtures skip only when `git` is unavailable; the synthetic CI and go commands remain self-contained.
 
-Quality regression evaluation complements this behavioral parity baseline: `internal/eval` and `minao eval` replay saved reports against labeled repository-history and synthetic local/PR fixtures, detect duplicates and false approvals, report quality/latency/usage metrics with honest missing data, and apply regression thresholds. See [review quality evaluation](evaluation.md).
+Quality regression evaluation complements this behavioral parity baseline: `internal/eval` and the maintainer-only `cmd/minao-eval` tool (`go run ./cmd/minao-eval`) replay saved reports against labeled repository-history and synthetic local/PR fixtures, detect duplicates and false approvals, report quality/latency/usage metrics with honest missing data, and apply regression thresholds. See [review quality evaluation](evaluation.md).
 
 ## Intentional differences
 

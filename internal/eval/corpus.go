@@ -267,19 +267,19 @@ func ReplayCase(c Case, root fs.FS) (review.ReviewContext, error) {
 
 // CaseSummary is a compact human and machine-readable view of one corpus case.
 type CaseSummary struct {
-	ID               string      `json:"id"`
-	Title            string      `json:"title"`
-	Mode             string      `json:"mode"`
-	Source           string      `json:"source"`
-	Clean            bool        `json:"clean"`
-	ExpectedVerdict  string      `json:"expected_verdict"`
-	ExpectedFindings int         `json:"expected_findings"`
-	CriticalFindings int         `json:"critical_findings"`
-	MaterialLabels   []string    `json:"material_labels"`
-	Provenance       *Provenance `json:"provenance,omitempty"`
+	ID               string         `json:"id"`
+	Title            string         `json:"title"`
+	Mode             string         `json:"mode"`
+	Source           string         `json:"source"`
+	Clean            bool           `json:"clean"`
+	ExpectedVerdict  review.Verdict `json:"expected_verdict"`
+	ExpectedFindings int            `json:"expected_findings"`
+	CriticalFindings int            `json:"critical_findings"`
+	MaterialLabels   []string       `json:"material_labels"`
+	Provenance       *Provenance    `json:"provenance,omitempty"`
 }
 
-// CorpusSummary is the machine-readable output of "minao eval cases".
+// CorpusSummary is the machine-readable output of "minao-eval cases".
 type CorpusSummary struct {
 	SchemaVersion int           `json:"schema_version"`
 	Name          string        `json:"name"`
@@ -312,7 +312,7 @@ func SummarizeCorpus(corpus *Corpus) CorpusSummary {
 			Mode:             c.Mode,
 			Source:           c.Source,
 			Clean:            c.Clean,
-			ExpectedVerdict:  string(c.ExpectedVerdict),
+			ExpectedVerdict:  c.ExpectedVerdict,
 			ExpectedFindings: len(c.ExpectedFindings),
 			CriticalFindings: critical,
 			MaterialLabels:   labels,

@@ -19,12 +19,14 @@ minao review --pr <number> [flags]
 minao doctor [--discovery-only] [flags]
 minao providers [--json] [flags]
 minao config show [--json] [flags]
-minao eval cases [--corpus <dir>] [--format json|markdown]
-minao eval score --reports <path> [--corpus <dir>] [--thresholds <file>] [--line-tolerance <n>] [--format json|markdown]
 minao --version
 minao --help
 minao help <command>
 ```
+
+Maintainer-only review quality evaluation is not part of the public `minao`
+CLI; run `go run ./cmd/minao-eval` from a checkout as described in
+[quality evaluation](evaluation.md).
 
 Flags may appear before or after positional inputs; `--` ends flag parsing and
 `-` reads stdin as review material.
@@ -118,35 +120,6 @@ Untrusted project configuration is not loaded.
 credential-shaped and secret-named values redacted. JSON is the default;
 `--format markdown` prints a short summary. Sources and registry metadata are
 shown without credential values.
-
-### eval
-
-`minao eval` is an optional, offline quality check for Minao's own reviews. It
-is not used by `minao review` and can be ignored for normal use. It answers:
-when a model, prompt, provider, or context setting changes, does Minao still
-find known defects without new false positives, duplicates, or false approvals?
-
-The **embedded labeled corpus** is a built-in answer key: seven cases compiled
-into the binary from `internal/eval/testdata/corpus/`. Each case pairs a fixture
-input (a short sanitized repository-history or synthetic diff) with labels (the
-expected verdict and findings, including path, line range, severity, and match
-keywords). `eval cases` validates and lists them; `--corpus <dir>` uses your own
-`cases.json` and fixtures instead.
-
-`eval score --reports <path>` scores **saved reports you supply** against that
-answer key. Eval does not create reports or call models: a saved report is the
-JSON from an explicit `minao review --format json` run, or a canonical envelope
-wrapping one. The checked-in JSON files under `internal/eval/testdata/reports/`
-are only scorer test fixtures, not live model results. Reports are associated
-with a case by filename, a `.meta.json` sidecar `case_id`, or an envelope
-`case_id`. Scoring is deterministic and prints precision, recall, critical
-recall, location accuracy, false approvals, duplicates, latency, and token/cost
-per valid finding, with honest missing-data fields. `--thresholds <file>`
-applies regression gates and exits `1` on failure; `--json` / `--format json`
-emits the machine-readable result. See [quality evaluation](evaluation.md) for
-why and when to use it, a before/after workflow, step-by-step report capture and
-case association, the report schema, metric definitions, and a runnable
-example.
 
 ### version and help
 
@@ -247,5 +220,5 @@ and attachment review outside Git with fake backends, invalid-combination
 rejection before I/O, exit-code mapping, local temporary Git repository modes
 (`--changes`, `--staged`, `--base`), PR metadata/scope/publication over a local
 HTTP test transport, skip handling, guarded fix snapshot cleanup, doctor,
-providers, redacted config, offline quality evaluation, and explicit command
-registration.
+providers, redacted config, and explicit command registration. The maintainer
+eval tool is tested separately under `cmd/minao-eval` and `internal/eval`.

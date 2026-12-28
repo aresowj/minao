@@ -421,7 +421,7 @@ func TestNonCompletedReportsFailClosedOnCleanAndKnownBadCases(t *testing.T) {
 	}
 
 	for _, item := range result.Cases {
-		if item.Status != string(review.StatusSkipped) && item.Status != string(review.StatusFailed) {
+		if item.Status != review.StatusSkipped && item.Status != review.StatusFailed {
 			t.Fatalf("unexpected non-completed status: %+v", item)
 		}
 		if !item.FalseApproval || item.Metrics.IncompleteRuns != 1 {
@@ -492,7 +492,7 @@ func TestMarkdownDescriptionTruncationIsUTF8Safe(t *testing.T) {
 			Summary:       Metrics{Cases: 1, ReportedFindings: 1, FalsePositives: 1, Precision: &precision, Recall: &recall},
 			Comparisons:   map[string]map[string]Metrics{},
 			Cases: []CaseResult{{
-				CaseID: "utf8-case", Mode: ModeLocal, Source: SourceSynthetic, Status: "completed", Verdict: "changes_requested",
+				CaseID: "utf8-case", Mode: ModeLocal, Source: SourceSynthetic, Status: review.StatusCompleted, Verdict: review.VerdictChangesRequested,
 				Dimensions:     Dimensions{Provider: "p", Model: "m", PromptVersion: "v", ContextStrategy: "c", Mode: ModeLocal},
 				Metrics:        Metrics{Cases: 1, ReportedFindings: 1, FalsePositives: 1, Precision: &precision, Recall: &recall},
 				FalsePositives: []FindingRef{ref},
@@ -696,6 +696,23 @@ func TestLoadReportsErrors(t *testing.T) {
 	}
 	if err := os.WriteFile(unmatched, []byte(`{not json`), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// Raw reports are validated by review.ReviewResult.Validate (#60), so an
+	// invalid pass with findings or malformed previous findings is rejected.
+	validationDir := t.TempDir()
+	invalidPass := filepath.Join(validationDir, "synthetic-pr-clean.json")
+	if err := os.WriteFile(invalidPass, []byte(`{"status":"completed","verdict":"pass","summary":"bad","findings":[{"severity":"low","location":{"path":"a.go","start_line":1},"description":"x"}],"attempts":[{"status":"completed","verdict":"pass"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadReports(invalidPass, corpus); err == nil {
+		t.Fatal("pass with findings should fail review result validation")
+	}
+	invalidPrevious := filepath.Join(validationDir, "synthetic-pr-clean__previous.json")
+	if err := os.WriteFile(invalidPrevious, []byte(`{"status":"completed","verdict":"comment","previous_findings":[{"severity":"high","location":{"path":"a.go"},"description":"x","status":"bogus"}],"attempts":[{"status":"completed","verdict":"comment"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadReports(invalidPrevious, corpus); err == nil {
+		t.Fatal("invalid previous finding should fail review result validation")
 	}
 	if _, err := LoadReports(unmatched, corpus); err == nil {
 		t.Fatal("malformed JSON should fail")

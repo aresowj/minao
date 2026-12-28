@@ -93,7 +93,7 @@ func scoreCase(c Case, report Report, lineTolerance int) CaseResult {
 		}
 		refs[i] = FindingRef{
 			Index:       i,
-			Severity:    string(finding.Severity),
+			Severity:    finding.Severity,
 			Path:        finding.Location.Path,
 			StartLine:   finding.Location.StartLine,
 			EndLine:     endLine,
@@ -252,9 +252,9 @@ func scoreCase(c Case, report Report, lineTolerance int) CaseResult {
 		Mode:              c.Mode,
 		Source:            c.Source,
 		ReportPath:        report.SourcePath,
-		ExpectedVerdict:   string(c.ExpectedVerdict),
-		Status:            string(result.Status),
-		Verdict:           string(result.Verdict),
+		ExpectedVerdict:   c.ExpectedVerdict,
+		Status:            result.Status,
+		Verdict:           result.Verdict,
 		Dimensions:        dimensions,
 		Run:               runSummary,
 		Metrics:           metrics,
@@ -277,10 +277,7 @@ func detectFalseApproval(c Case, result review.ReviewResult) bool {
 	if !c.Clean || len(c.ExpectedFindings) > 0 || c.ExpectedVerdict != review.VerdictPass {
 		return true
 	}
-	if len(result.Findings) > 0 || len(result.Limitations) > 0 {
-		return true
-	}
-	return false
+	return !result.Approved()
 }
 
 func findingMatchesExpected(finding review.Finding, expected ExpectedFinding) bool {

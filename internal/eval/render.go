@@ -147,9 +147,9 @@ func RenderMarkdown(result *Result) string {
 			missing = strings.Join(item.MissingData, ", ")
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %d/%d | %d | %d | %t | %s | %s | %s | %s |\n",
-			markdownCell(item.CaseID), markdownCell(item.Mode), markdownCell(item.Status),
+			markdownCell(item.CaseID), markdownCell(item.Mode), markdownCell(string(item.Status)),
 			markdownCell(model), markdownCell(item.Dimensions.PromptVersion), markdownCell(item.Dimensions.ContextStrategy),
-			markdownCell(item.Verdict), item.Metrics.MatchedFindings, item.Metrics.ExpectedFindings,
+			markdownCell(string(item.Verdict)), item.Metrics.MatchedFindings, item.Metrics.ExpectedFindings,
 			item.Metrics.FalsePositives, item.Metrics.DuplicateFindings, item.FalseApproval,
 			formatRatio(item.Metrics.LocationAccuracy), formatDuration(item.Metrics.LatencyP95MS),
 			markdownCell(fix), markdownCell(missing))
@@ -207,7 +207,7 @@ func RenderCorpusMarkdown(summary CorpusSummary) string {
 	for _, item := range summary.Cases {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %d | %d | %s |\n",
 			markdownCell(item.ID), markdownCell(item.Mode), markdownCell(item.Source),
-			markdownCell(item.Title), markdownCell(item.ExpectedVerdict),
+			markdownCell(item.Title), markdownCell(string(item.ExpectedVerdict)),
 			item.ExpectedFindings, item.CriticalFindings, markdownCell(strings.Join(item.MaterialLabels, ", ")))
 	}
 	b.WriteString("\n")
