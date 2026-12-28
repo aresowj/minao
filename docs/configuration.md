@@ -436,7 +436,11 @@ whether local working-tree collection includes untracked files:
 The same built-in path and content filtering applies to every input source
 (including renames and deleted diff lines); see
 [inputs](inputs.md#input-privacy-and-filtering). Skipped paths and redacted
-content are reported as secret-free limitations.
+content are reported as secret-free limitations. Filtered material preserves
+line and diff structure for structured location validation, and privacy
+limitations participate in the final verdict gates: they withhold `pass`,
+downgrading it to `comment`, or reject an incomplete review when
+`incompleteReview` is `"fail"`.
 
 ### Profile opt-in and compatibility
 

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
@@ -346,6 +347,69 @@ func TestReviewDryRunPreviewFilesIsRedactedAndOptIn(t *testing.T) {
 	}
 	if strings.Contains(stdout, "API_KEY") || strings.Contains(stdout, secret) {
 		t.Fatalf("dry-run previewed content without opt-in: %s", stdout)
+	}
+}
+
+func TestReviewPrivacyLimitationsWithholdStructuredApproval(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	opts := isolatedOptions(t)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	const secret = "synthetic-cli-privacy-approval-secret-753"
+	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "before\nAPI_KEY="+secret+"\nafter\n")
+	writeCLIFile(t, filepath.Join(repo.dir, ".env.local"), "TOKEN="+secret+"\n")
+	backend := &testBackend{
+		id: "opencode",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Looks clean.",
+			}, nil
+		},
+	}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--changes", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --changes = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+		t.Fatalf("privacy secret leaked in output: stdout=%q stderr=%q", stdout, stderr)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictComment || result.Approved() {
+		t.Fatalf("privacy limitations must withhold approval: %+v", result)
+	}
+	limitations := strings.Join(result.Limitations, "\n")
+	for _, want := range []string{
+		`skipped secret file Git path ".env.local"`,
+		"redacted sensitive content in Git diff",
+		"approval withheld because findings or limitations were reported",
+	} {
+		if !strings.Contains(limitations, want) {
+			t.Fatalf("limitations missing %q: %q", want, limitations)
+		}
+	}
+	wantMarkdown := output.CanonicalReviewMarkdown(result.Verdict, result.Summary, result.Findings, result.PreviousFindings, result.Limitations)
+	if result.Markdown != wantMarkdown ||
+		strings.Count(result.Markdown, "Review verdict:") != 1 ||
+		!strings.Contains(result.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("markdown is not canonical: %q", result.Markdown)
+	}
+	captured := backend.captured()
+	if len(captured) != 1 {
+		t.Fatalf("backend calls = %d, want 1", len(captured))
+	}
+	for _, block := range captured[0].Context.Text {
+		if strings.Contains(block.Text, secret) || strings.Contains(block.Text, ".env.local") {
+			t.Fatalf("backend block %q leaked privacy data: %q", block.Label, block.Text)
+		}
+	}
+	if strings.Contains(strings.Join(captured[0].Context.Limitations, "\n"), secret) {
+		t.Fatalf("backend limitations leaked secret: %v", captured[0].Context.Limitations)
 	}
 }
 

@@ -30,13 +30,25 @@ files, folder walks, and stdin) share one privacy policy in
   (including PGP and incomplete blocks) are replaced with
   `[REDACTED]`/`[REDACTED PRIVATE KEY]`. Unified diffs are filtered too,
   including deleted (`-`) lines, so removing a committed secret cannot send the
-  removed value to the provider. Git changed-file lists, stats, material
-  labels, and limitation messages are content-redacted as well, and paths whose
-  names match sensitive content are skipped with a secret-free limitation.
+  removed value to the provider. Redaction preserves line counts and unified
+  diff line prefixes, including across multiline private-key blocks, so
+  structured finding locations validate against exactly the material the
+  provider received. Git changed-file lists, stats, material labels, and
+  limitation messages are content-redacted as well, and paths whose names
+  match sensitive content are skipped with a secret-free limitation.
 - Skipped paths, redacted content, excluded paths, and ignored files are
   reported in `ReviewContext.Limitations` with secret-free messages. A source
   that collects nothing after filtering fails with `no review material
   collected` rather than sending empty or secret material.
+- Filtered material and its limitations flow through the same structured
+  result pipeline: prompts receive the redacted material and collection
+  limitations, structured finding locations are validated against it with
+  `output.ValidateLocations`, and final results merge privacy limitations with
+  model-reported limitations. `pass` is downgraded to `comment` with approval
+  withheld whenever any limitation or finding exists; trusted profiles with
+  `incompleteReview: "fail"` reject such incomplete evidence as an incomplete
+  error. Findings that cite skipped or withheld paths fail location validation
+  instead of approving or publishing unverifiable results.
 - Trusted exclusions are read only from trusted configuration (`exclusions` in
   version 2 `config.json`) and a `.minaoignore` file in the trusted
   configuration root (also `.minao/.minaoignore`). They use the same
@@ -93,12 +105,11 @@ ctx, err := collector.Collect(reqCtx, reviewRequest)
 - Excluded output/vendor directories: `build`, `dist`, `vendor`,
   `node_modules`, `target`, `coverage`, `.next`, `.expo`, `.venv`,
   `__pycache__`.
-- Secret files and directories are skipped and reported: `.env*` (except
-  `.env.example`, `.env.sample`, `.env.template`), `.npmrc`, `.netrc`,
-  `.pypirc`, `.git-credentials`, `.htpasswd`, `auth.json`, credential/secret
-  files, SSH keys, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
-  `*.keystore`, `*.secret`. Secret directories include `.ssh`, `.aws`, and
-  `.gnupg`.
+- Secret files and directories are skipped and reported under the shared input
+  privacy policy above, including secret directory components at any depth
+  (`secret`, `secrets`, `credentials`, `.env*`, `.ssh`, `.aws`, `.gnupg`),
+  SSH keys, credential files, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
+  `*.keystore`, `*.secret`.
 - Binary, invalid UTF-8, empty, oversized, and unreadable files are skipped
   with limitations. Binary detection is content-based (NUL byte or invalid
   UTF-8), not extension-based.

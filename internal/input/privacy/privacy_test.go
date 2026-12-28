@@ -134,6 +134,58 @@ func TestRedactContentCoversPGPPrivateKeyBlocksAndIncompleteInput(t *testing.T) 
 	}
 }
 
+func TestRedactionPreservesLineStructureAndDiffPrefixes(t *testing.T) {
+	const secret = "synthetic-line-structure-secret-654"
+	content := "before\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n" + secret + "\n-----END PGP PRIVATE KEY BLOCK-----\nafter\n"
+	redacted, changed := RedactContent(content)
+	if !changed || strings.Contains(redacted, secret) {
+		t.Fatalf("redaction failed: changed=%v output=%q", changed, redacted)
+	}
+	if strings.Count(redacted, "\n") != strings.Count(content, "\n") {
+		t.Fatalf("redaction changed line counts: before=%d after=%d\n%s",
+			strings.Count(content, "\n"), strings.Count(redacted, "\n"), redacted)
+	}
+	if !strings.Contains(redacted, "after") || !strings.Contains(redacted, "[REDACTED PRIVATE KEY]") {
+		t.Fatalf("redacted content = %q", redacted)
+	}
+	if again, changedAgain := RedactContent(redacted); changedAgain || again != redacted {
+		t.Fatalf("line-preserving redaction is not idempotent: changed=%v\n%s", changedAgain, again)
+	}
+
+	diff := "diff --git a/key.txt b/key.txt\n" +
+		"--- a/key.txt\n" +
+		"+++ b/key.txt\n" +
+		"@@ -0,0 +1,5 @@\n" +
+		"+before\n" +
+		"+-----BEGIN PGP PRIVATE KEY BLOCK-----\n" +
+		"+" + secret + "\n" +
+		"+-----END PGP PRIVATE KEY BLOCK-----\n" +
+		"+after\n"
+	redactedDiff, changed := RedactDiff(diff)
+	if !changed || strings.Contains(redactedDiff, secret) {
+		t.Fatalf("diff redaction failed: changed=%v output=%q", changed, redactedDiff)
+	}
+	if strings.Count(redactedDiff, "\n") != strings.Count(diff, "\n") {
+		t.Fatalf("diff line counts changed:\n%s", redactedDiff)
+	}
+	_, body, found := strings.Cut(redactedDiff, "@@ -0,0 +1,5 @@\n")
+	if !found {
+		t.Fatalf("diff header lost:\n%s", redactedDiff)
+	}
+	bodyLines := strings.Split(strings.TrimSuffix(body, "\n"), "\n")
+	if len(bodyLines) != 5 {
+		t.Fatalf("diff body lines = %d, want 5:\n%s", len(bodyLines), redactedDiff)
+	}
+	for _, line := range bodyLines {
+		if !strings.HasPrefix(line, "+") {
+			t.Fatalf("diff body line lost prefix: %q", line)
+		}
+	}
+	if !strings.Contains(redactedDiff, "+[REDACTED PRIVATE KEY]") || !strings.Contains(redactedDiff, "+after") {
+		t.Fatalf("diff redaction malformed:\n%s", redactedDiff)
+	}
+}
+
 func TestSanitizePreviewBoundsAndEscapes(t *testing.T) {
 	content := "line\x1b[31m\nAPI_KEY=preview-secret-value\n" + strings.Repeat("a", 500)
 	preview, _ := SanitizePreview(content, 64)

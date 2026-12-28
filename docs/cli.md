@@ -102,7 +102,9 @@ private snapshots with hook isolation, scrubbed OpenCode project config, and
 cleanup on success, failure, timeout, or cancellation. All input modes apply
 the same sensitive path/content filtering before material reaches a provider;
 trusted `exclusions` and `.minaoignore` policy are read only from trusted
-configuration roots.
+configuration roots. Filtered material keeps line structure for structured
+location validation, and privacy limitations enter the same final verdict
+gates, so withheld or redacted evidence cannot yield an approval.
 
 ### doctor
 

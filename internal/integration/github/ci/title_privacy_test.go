@@ -26,8 +26,21 @@ func TestCITitleRedactionLimitationSurvivesPrepareExecute(t *testing.T) {
 	if strings.Contains(state.Title, secret) {
 		t.Fatalf("prepared state title leaked secret: %q", state.Title)
 	}
-	if _, err := h.runner.Execute(context.Background(), h.runRequest()); err != nil {
+	h.backend.execute = func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+		return review.ExecutionResult{
+			Status:         review.StatusCompleted,
+			ResponseFormat: review.ResponseFormatStructured,
+			Verdict:        review.VerdictPass,
+			Summary:        "Looks clean.",
+		}, nil
+	}
+	result, err := h.runner.Execute(context.Background(), h.runRequest())
+	if err != nil {
 		t.Fatalf("Execute: %v", err)
+	}
+	if result.Status != string(review.StatusCompleted) || result.Verdict != string(review.VerdictComment) ||
+		result.RequestedEvent != "COMMENT" {
+		t.Fatalf("title limitation must withhold structured approval: %+v", result)
 	}
 	h.backend.mu.Lock()
 	contexts := append([]review.ReviewContext(nil), h.backend.contexts...)
