@@ -1829,9 +1829,11 @@ func TestCIApprovalPolicyPinsTrustedPolicyAndPassVerdict(t *testing.T) {
 		h := newCIHarness(t, false)
 		h.backend.execute = func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
 			return review.ExecutionResult{
-				Status:   review.StatusCompleted,
-				Verdict:  review.VerdictPass,
-				Markdown: "## Review\n\nClean.\n\nReview verdict: APPROVE\n",
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Clean.",
+				Markdown:       "## Review\n\nClean.\n\nReview verdict: APPROVE\n",
 			}, nil
 		}
 		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
@@ -1864,9 +1866,11 @@ func TestCIApprovalPolicyPinsTrustedPolicyAndPassVerdict(t *testing.T) {
 		h := newCIHarness(t, false)
 		h.backend.execute = func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
 			return review.ExecutionResult{
-				Status:   review.StatusCompleted,
-				Verdict:  review.VerdictPass,
-				Markdown: "## Review\n\nClean.\n\nReview verdict: APPROVE\n",
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Clean.",
+				Markdown:       "## Review\n\nClean.\n\nReview verdict: APPROVE\n",
 			}, nil
 		}
 		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek", "approval_policy": "approve"})

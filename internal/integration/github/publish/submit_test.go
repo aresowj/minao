@@ -413,6 +413,7 @@ func completedResult(verdict review.Verdict, markdown string) review.ReviewResul
 	return review.ReviewResult{
 		Status:   review.StatusCompleted,
 		Verdict:  verdict,
+		Summary:  markdown,
 		Markdown: markdown,
 		Attempts: []review.Attempt{{Backend: "test", Status: review.StatusCompleted}},
 	}

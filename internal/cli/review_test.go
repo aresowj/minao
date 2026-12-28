@@ -531,8 +531,8 @@ func TestReviewPRTransportPublishAndNonPublishingDefault(t *testing.T) {
 	for _, record := range allRecords {
 		if record.Method == http.MethodPost && strings.HasSuffix(record.Path, "/pulls/42/reviews") {
 			sawReviewPost = true
-			if !strings.Contains(record.Body, "AI PR Review") && !strings.Contains(record.Body, "## Review") {
-				t.Fatalf("review POST body missing review markdown: %s", record.Body)
+			if !strings.Contains(record.Body, "## Summary") || !strings.Contains(record.Body, "Review verdict:") {
+				t.Fatalf("review POST body missing canonical review markdown: %s", record.Body)
 			}
 		}
 		if record.Method == http.MethodPost && strings.HasSuffix(record.Path, "/issues/42/comments") {

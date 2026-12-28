@@ -77,13 +77,25 @@ Review flags:
   Requires `--publish` with `--pr`.
 - `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
 
-Published reviews pin every POST (including the `COMMENT` rejection fallback)
-to the exact reviewed commit, attach validated structured findings to actual
-changed lines when available while retaining the summary findings fallback,
-and never clear prior blockers on `COMMENT`, fallback, incomplete evidence, or
-missing earlier review context. `--publish`, `--approval-policy`, `--reviewer`,
-`--fix`, and all input-mode combinations are validated before collection or
-transport I/O. Fork or untrusted PR heads and
+Reviews use a canonical structured result contract: prompts require one
+versioned fenced `minao-review` JSON envelope with validated summary, findings,
+and limitations; the parser validates locations against the collected material
+or pinned Git scope, generates deterministic Markdown with a single matching
+verdict line, and rejects or downgrades malformed, incomplete, or legacy prose
+so it cannot approve. Selected trusted profiles may set `blockingSeverity`
+(default `high`) to escalate blocking findings to `changes_requested` and
+`incompleteReview` (`comment` default or `fail`) to gate incomplete results.
+
+Published reviews render that normalized verdict, summary, findings, previous
+findings, and limitations with the shared canonical Markdown generator, then
+pin every POST (including the `COMMENT` rejection fallback) to the exact
+reviewed commit and redact the final body and inline comments. Validated
+structured findings are attached to actual changed lines when available while
+the canonical review body remains the summary fallback. Prior blockers are
+never cleared on `COMMENT`, fallback, incomplete evidence, or missing earlier
+review context. `--publish`, `--approval-policy`, `--reviewer`, `--fix`, and
+all input-mode combinations are validated before collection or transport I/O.
+Fork or untrusted PR heads and
 fork/cross-repository fix targets are rejected. `--fix` resolves a
 `policy.FixGrant` against trusted PR metadata, uses an isolated snapshot, and
 downgrades to a read-only review with a limitation when metadata, protected

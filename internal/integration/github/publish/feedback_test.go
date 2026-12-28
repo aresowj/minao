@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -348,6 +349,7 @@ func TestPublisherTruncatedReviewPreservesCanonicalSections(t *testing.T) {
 		Description: "important truncated finding",
 	}
 	result := findingResult(review.VerdictChangesRequested, strings.Repeat("presentation ", MaxReviewBytes/8), finding)
+	result.Summary = strings.Repeat("presentation ", MaxReviewBytes/8)
 	result.Limitations = []string{"only part of the diff was inspected"}
 	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), result)
 	if err != nil {
@@ -369,15 +371,66 @@ func TestPublisherTruncatedReviewPreservesCanonicalSections(t *testing.T) {
 		t.Fatal("truncated review lost the ownership marker")
 	}
 	if !strings.HasSuffix(body, "Review verdict: REQUEST_CHANGES") ||
-		!strings.Contains(body, "### Findings") ||
+		!strings.Contains(body, "## Summary") ||
+		!strings.Contains(body, "## Findings") ||
 		!strings.Contains(body, "important truncated finding") ||
-		!strings.Contains(body, "### Limitations") ||
+		!strings.Contains(body, "## Limitations") ||
 		!strings.Contains(body, "only part of the diff was inspected") ||
 		!strings.Contains(body, TruncatedReviewNotice) {
 		t.Fatalf("truncated review lost canonical sections:\n%s", body)
 	}
 	if len(body) > MaxReviewBytes+len(TruncatedReviewNotice) {
 		t.Fatalf("truncated review length = %d, max = %d", len(body), MaxReviewBytes+len(TruncatedReviewNotice))
+	}
+}
+
+func TestPublisherReusesCanonicalMarkdownForNormalizedResult(t *testing.T) {
+	g := newFakeGitHub(t)
+	p := newTestPublisher(t, g, PublisherOptions{})
+	result := review.ReviewResult{
+		Status:  review.StatusCompleted,
+		Verdict: review.VerdictChangesRequested,
+		Summary: "Normalized summary.",
+		Findings: []review.Finding{{
+			Severity:       review.SeverityHigh,
+			Location:       review.Location{Path: "a.go", StartLine: 2},
+			Description:    "normalized finding",
+			Recommendation: "normalized fix",
+		}},
+		PreviousFindings: []review.PreviousFinding{{
+			Severity:       review.SeverityMedium,
+			Location:       review.Location{Path: "b.go", StartLine: 3},
+			Description:    "prior finding",
+			Recommendation: "prior fix",
+			Status:         review.PreviousFindingNotAddressed,
+			Evidence:       "still present",
+		}},
+		Limitations: []string{"partial evidence"},
+		Attempts:    []review.Attempt{{Backend: "test", Status: review.StatusCompleted, Verdict: review.VerdictChangesRequested}},
+	}
+	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), result)
+	if err != nil || !outcome.ReviewSubmitted {
+		t.Fatalf("outcome = %+v, err = %v", outcome, err)
+	}
+	posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
+	if len(posts) != 1 {
+		t.Fatalf("review POSTs = %d, want 1", len(posts))
+	}
+	body := decodeReviewPayload(t, posts[0].Body).Body
+	expected := output.CanonicalReviewMarkdown(
+		review.VerdictChangesRequested,
+		result.Summary,
+		result.Findings,
+		result.PreviousFindings,
+		result.Limitations,
+	)
+	expected = ReviewOwnershipMarker + "\n" + strings.TrimRight(expected, "\n")
+	if body != expected {
+		t.Fatalf("published review body does not match canonical Markdown:\n got: %q\nwant: %q", body, expected)
+	}
+	if !strings.Contains(body, "## Previous Findings") || !strings.Contains(body, "prior finding") ||
+		!strings.Contains(body, "**Status:** Not addressed") {
+		t.Fatalf("published body missing previous findings:\n%s", body)
 	}
 }
 
@@ -477,10 +530,10 @@ func TestPublisherTruncatesOversizedCanonicalSections(t *testing.T) {
 		}
 		body := decodeReviewPayload(t, posts[0].Body).Body
 		if !strings.HasSuffix(body, "Review verdict: REQUEST_CHANGES") ||
-			!strings.Contains(body, "### Findings") ||
+			!strings.Contains(body, "## Findings") ||
 			!strings.Contains(body, "finding 0000") ||
 			strings.Contains(body, "finding 2599") ||
-			!strings.Contains(body, "### Limitations") ||
+			!strings.Contains(body, "## Limitations") ||
 			!strings.Contains(body, "limitation alpha") ||
 			!strings.Contains(body, "limitation beta") ||
 			!strings.Contains(body, TruncatedReviewNotice) {
@@ -510,7 +563,7 @@ func TestPublisherTruncatesOversizedCanonicalSections(t *testing.T) {
 		}
 		body := decodeReviewPayload(t, posts[0].Body).Body
 		if !strings.HasSuffix(body, "Review verdict: REQUEST_CHANGES") ||
-			!strings.Contains(body, "### Limitations") ||
+			!strings.Contains(body, "## Limitations") ||
 			!strings.Contains(body, "limitation 0000") ||
 			strings.Contains(body, "limitation 2599") ||
 			!strings.Contains(body, TruncatedReviewNotice) {
@@ -548,7 +601,7 @@ func TestPublisherRejectedApprovalFallbackBodyShowsComment(t *testing.T) {
 	if second.Event != EventComment ||
 		strings.Contains(second.Body, "Review verdict: APPROVE") ||
 		!strings.HasSuffix(second.Body, "Review verdict: COMMENT") ||
-		!strings.Contains(second.Body, "### Limitations") ||
+		!strings.Contains(second.Body, "## Limitations") ||
 		!strings.Contains(second.Body, fallbackEventLimitation(EventApprove, EventComment)) {
 		t.Fatalf("fallback payload = %+v", second)
 	}

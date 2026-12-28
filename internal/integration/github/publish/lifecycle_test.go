@@ -32,6 +32,7 @@ func findingResult(verdict review.Verdict, markdown string, findings ...review.F
 	return review.ReviewResult{
 		Status:   review.StatusCompleted,
 		Verdict:  verdict,
+		Summary:  markdown,
 		Markdown: markdown,
 		Findings: findings,
 		Attempts: []review.Attempt{{Backend: "test", Status: review.StatusCompleted, Verdict: verdict}},

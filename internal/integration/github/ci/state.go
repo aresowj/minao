@@ -116,6 +116,8 @@ type ProfileSnapshot struct {
 	MaxAttempts           int                      `json:"max_attempts,omitempty"`
 	AttemptTimeoutSeconds int                      `json:"attempt_timeout_seconds,omitempty"`
 	TotalBudgetSeconds    int                      `json:"total_budget_seconds,omitempty"`
+	BlockingSeverity      string                   `json:"blocking_severity,omitempty"`
+	IncompleteReview      string                   `json:"incomplete_review,omitempty"`
 }
 
 func snapshotProfile(name string, profile provider.ResolvedProfile) *ProfileSnapshot {
@@ -132,6 +134,8 @@ func snapshotProfile(name string, profile provider.ResolvedProfile) *ProfileSnap
 		MaxAttempts:           profile.MaxAttempts,
 		AttemptTimeoutSeconds: profile.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    profile.TotalBudgetSeconds,
+		BlockingSeverity:      profile.BlockingSeverity,
+		IncompleteReview:      profile.IncompleteReview,
 	}
 }
 
@@ -152,6 +156,8 @@ func (s *ProfileSnapshot) resolvedProfile() provider.ResolvedProfile {
 		MaxAttempts:           s.MaxAttempts,
 		AttemptTimeoutSeconds: s.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    s.TotalBudgetSeconds,
+		BlockingSeverity:      s.BlockingSeverity,
+		IncompleteReview:      s.IncompleteReview,
 	}
 }
 
@@ -569,6 +575,16 @@ func validateProfileSnapshot(s *ProfileSnapshot) error {
 	}
 	if s.TotalBudgetSeconds < 0 || s.TotalBudgetSeconds > provider.MaxProfileTotalBudgetSeconds {
 		return errors.New("profile snapshot total budget is out of range")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.BlockingSeverity)) {
+	case "", provider.BlockingSeverityNone, "low", "medium", "high", "critical":
+	default:
+		return errors.New("profile snapshot blocking severity is invalid")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.IncompleteReview)) {
+	case "", provider.IncompleteReviewComment, provider.IncompleteReviewFail:
+	default:
+		return errors.New("profile snapshot incomplete review policy is invalid")
 	}
 	for i, entry := range s.FallbackList {
 		if strings.TrimSpace(entry.Provider) == "" || strings.TrimSpace(entry.Model) == "" ||

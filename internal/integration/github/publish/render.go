@@ -4,15 +4,17 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/review"
 )
 
 const downgradeLimitation = "Approval withheld because the pass verdict was downgraded to comment; the review is not fully approved."
 const advisoryApprovalLimitation = "Publication is advisory by default; approval requires an explicit trusted approval policy."
 
-// canonicalReviewSentinel separates model presentation from the mandatory
-// canonical sections (findings summary, limitations, verdict). It lets
-// truncation preserve those sections and is removed before posting.
+// canonicalReviewSentinel marks a body rendered from the normalized review
+// fields with output.CanonicalReviewMarkdown. Truncation and fallback rewriting
+// use it to distinguish rendered canonical bodies from arbitrary caller input.
+// It is removed before posting.
 const canonicalReviewSentinel = "\x00minao-review-canonical:v1\x00"
 
 func fallbackEventLimitation(requested, effective ReviewEvent) string {
@@ -20,11 +22,20 @@ func fallbackEventLimitation(requested, effective ReviewEvent) string {
 }
 
 func reviewVerdictLine(event ReviewEvent) string {
+	if !event.Valid() {
+		event = EventComment
+	}
+	return fmt.Sprintf("Review verdict: %s", string(event))
+}
+
+func reviewVerdictForEvent(event ReviewEvent) review.Verdict {
 	switch event {
-	case EventApprove, EventRequestChanges:
-		return fmt.Sprintf("Review verdict: %s", event)
+	case EventApprove:
+		return review.VerdictPass
+	case EventRequestChanges:
+		return review.VerdictChangesRequested
 	default:
-		return "Review verdict: COMMENT"
+		return review.VerdictComment
 	}
 }
 
@@ -95,61 +106,20 @@ func sanitizeCanonicalSingleLine(value string) string {
 	return strings.Join(strings.Fields(sanitizeCanonicalField(value)), " ")
 }
 
-func writeFindingsSummary(b *strings.Builder, findings []review.Finding) {
-	if len(findings) == 0 {
-		return
-	}
-	b.WriteString("\n### Findings\n")
-	for _, finding := range findings {
-		fmt.Fprintf(b, "- **[%s]**", finding.Severity)
-		if loc := sanitizeCanonicalSingleLine(finding.Location.String()); loc != "" {
-			fmt.Fprintf(b, " `%s`", loc)
-		}
-		fmt.Fprintf(b, " — %s\n", sanitizeCanonicalField(finding.Description))
-		if rec := sanitizeCanonicalField(finding.Recommendation); rec != "" {
-			fmt.Fprintf(b, "  - Recommendation: %s\n", rec)
-		}
-	}
-}
-
-func writeLimitationsSummary(b *strings.Builder, limitations []string) {
-	written := false
-	for _, limitation := range limitations {
-		trimmed := sanitizeCanonicalField(limitation)
-		if trimmed == "" {
-			continue
-		}
-		if !written {
-			b.WriteString("\n### Limitations\n")
-			written = true
-		}
-		fmt.Fprintf(b, "- %s\n", trimmed)
-	}
-}
-
-// renderReviewBody builds a review body whose displayed verdict and
-// limitations agree with the normalized result and effective GitHub event.
+// renderReviewBody builds the published review body from the normalized result
+// fields using the shared canonical Markdown generator. The displayed verdict
+// reflects the effective GitHub event, and publication-specific limitations
+// are rendered in the canonical Limitations section.
 func renderReviewBody(result review.ReviewResult, event ReviewEvent, limitations []string) string {
-	presentation := strings.TrimSpace(stripReviewVerdictLines(result.Markdown))
-	if presentation == "" {
-		presentation = strings.TrimSpace(stripReviewVerdictLines(result.Summary))
-	}
-	if presentation == "" {
-		presentation = "_Review completed with no findings or output._"
-	}
-	var tail strings.Builder
-	// Always keep the structured findings summary as a fallback for findings
-	// that could not be attached to validated changed lines.
-	writeFindingsSummary(&tail, result.Findings)
-	writeLimitationsSummary(&tail, limitations)
-	canonical := strings.TrimSpace(tail.String())
-	verdictLine := reviewVerdictLine(event)
-	if canonical != "" {
-		canonical += "\n\n" + verdictLine
-	} else {
-		canonical = verdictLine
-	}
-	return presentation + "\n\n" + canonicalReviewSentinel + canonical
+	canonical := output.CanonicalReviewMarkdown(
+		reviewVerdictForEvent(event),
+		result.Summary,
+		result.Findings,
+		result.PreviousFindings,
+		limitations,
+	)
+	canonical = strings.TrimRight(canonical, "\n")
+	return canonicalReviewSentinel + canonical
 }
 
 func stripReviewBodySentinel(body string) string {
@@ -170,31 +140,22 @@ func joinReviewBodySentinel(prefix, canonical string) string {
 	if prefix == "" {
 		return canonicalReviewSentinel + canonical
 	}
-	return prefix + "\n\n" + canonicalReviewSentinel + canonical
+	return prefix + "\n" + canonicalReviewSentinel + canonical
 }
 
-// truncateReviewBody keeps the final verdict and limitations when truncating a
-// rendered review body, trimming presentation and then findings entries to fit.
-// Arbitrary non-rendered bodies retain the legacy prefix truncation behavior.
+// truncateReviewBody keeps the canonical verdict and limitations when
+// truncating a rendered review body, trimming summary and findings content to
+// fit. Arbitrary non-rendered bodies retain legacy prefix truncation.
 func truncateReviewBody(body string, maxBytes int, notice string) (string, bool) {
 	prefix, canonical, ok := splitReviewBodySentinel(body)
 	if !ok {
 		return truncateBody(body, maxBytes, notice)
 	}
-	if maxBytes <= 0 || len(prefix)+2+len(canonical) <= maxBytes {
+	if maxBytes <= 0 || len(prefix)+1+len(canonical) <= maxBytes {
 		return body, false
 	}
 	prefix = strings.TrimSuffix(prefix, strings.TrimRight(notice, "\n"))
 	prefix = strings.TrimRight(prefix, "\n")
-	// First try keeping the canonical tail intact and trimming presentation.
-	maxPrefixLen := maxBytes - 1 - len(canonical)
-	if maxPrefixLen > len(prefix) {
-		maxPrefixLen = len(prefix)
-	}
-	if maxPrefixLen >= len(ReviewOwnershipMarker) && maxPrefixLen <= len(prefix) {
-		truncatedPrefix := prefix[:maxPrefixLen]
-		return truncatedPrefix + notice + "\n" + canonicalReviewSentinel + canonical, true
-	}
 	return truncateCanonicalReviewBody(prefix, canonical, maxBytes, notice)
 }
 
@@ -212,32 +173,91 @@ func splitOwnershipPrefix(prefix string) (string, bool) {
 	return ReviewOwnershipMarker, true
 }
 
-func splitCanonicalSections(canonical string) (findings, limitations, verdict string, ok bool) {
+type canonicalMarkdownSections struct {
+	summary     string
+	findings    string
+	previous    string
+	limitations string
+	hasSummary  bool
+	hasFindings bool
+	hasPrevious bool
+	hasLimits   bool
+	verdict     string
+}
+
+func parseCanonicalMarkdown(canonical string) (canonicalMarkdownSections, bool) {
 	parsed, ok := splitVerdictBody(canonical)
 	if !ok {
-		return "", "", "", false
+		return canonicalMarkdownSections{}, false
 	}
-	verdict = strings.TrimSpace(parsed.lines[parsed.verdictIdx])
-	bodyLines := parsed.lines[:parsed.verdictIdx]
-	for len(bodyLines) > 0 && strings.TrimSpace(bodyLines[len(bodyLines)-1]) == "" {
-		bodyLines = bodyLines[:len(bodyLines)-1]
+	sections := canonicalMarkdownSections{verdict: strings.TrimSpace(parsed.lines[parsed.verdictIdx])}
+	lines := parsed.lines[:parsed.verdictIdx]
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
 	}
-	body := strings.Join(bodyLines, "\n")
-	switch {
-	case body == "":
-		return "", "", verdict, true
-	case strings.HasPrefix(body, "### Limitations") && (body == "### Limitations" || strings.HasPrefix(body, "### Limitations\n")):
-		return "", body, verdict, true
-	case strings.HasPrefix(body, "### Findings") && (body == "### Findings" || strings.HasPrefix(body, "### Findings\n")):
-		rest := strings.TrimPrefix(body, "### Findings")
-		const limitationSep = "\n\n### Limitations\n"
-		if idx := strings.Index(rest, limitationSep); idx >= 0 {
-			return "### Findings" + rest[:idx], "### Limitations\n" + rest[idx+len(limitationSep):], verdict, true
+	findLastHeading := func(end int, heading string) int {
+		for i := end - 1; i >= 0; i-- {
+			if strings.TrimSpace(lines[i]) == heading {
+				return i
+			}
 		}
-		return body, "", verdict, true
-	default:
-		return body, "", verdict, true
+		return -1
 	}
+	limitsIdx := findLastHeading(len(lines), "## Limitations")
+	previousEnd := len(lines)
+	if limitsIdx >= 0 {
+		previousEnd = limitsIdx
+	}
+	previousIdx := findLastHeading(previousEnd, "## Previous Findings")
+	findingsEnd := previousEnd
+	if previousIdx >= 0 {
+		findingsEnd = previousIdx
+	}
+	findingsIdx := findLastHeading(findingsEnd, "## Findings")
+	summaryEnd := findingsEnd
+	if findingsIdx >= 0 {
+		summaryEnd = findingsIdx
+	}
+	summaryIdx := findLastHeading(summaryEnd, "## Summary")
+	if summaryIdx < 0 || findingsIdx < 0 || limitsIdx < 0 {
+		return canonicalMarkdownSections{}, false
+	}
+	bodyBetween := func(start, end int) string {
+		if start < 0 || end < start {
+			return ""
+		}
+		part := lines[start:end]
+		for len(part) > 0 && strings.TrimSpace(part[0]) == "" {
+			part = part[1:]
+		}
+		for len(part) > 0 && strings.TrimSpace(part[len(part)-1]) == "" {
+			part = part[:len(part)-1]
+		}
+		return strings.Join(part, "\n")
+	}
+	sections.hasSummary = true
+	sections.summary = bodyBetween(summaryIdx+1, summaryEnd)
+	sections.hasFindings = true
+	findingsBodyEnd := previousIdx
+	if findingsBodyEnd < 0 {
+		findingsBodyEnd = limitsIdx
+	}
+	sections.findings = bodyBetween(findingsIdx+1, findingsBodyEnd)
+	if previousIdx >= 0 {
+		sections.hasPrevious = true
+		sections.previous = bodyBetween(previousIdx+1, limitsIdx)
+	}
+	sections.hasLimits = true
+	sections.limitations = bodyBetween(limitsIdx+1, len(lines))
+	return sections, true
+}
+
+func renderCanonicalSection(heading, body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return heading
+	}
+	return heading + "\n\n" + body
 }
 
 func truncateMarkdownBlock(block string, maxLen int) string {
@@ -275,42 +295,108 @@ func truncateMarkdownBlock(block string, maxLen int) string {
 func truncateCanonicalReviewBody(prefix, canonical string, maxBytes int, notice string) (string, bool) {
 	marker, ok := splitOwnershipPrefix(prefix)
 	if !ok {
-		return truncateBody(stripReviewBodySentinel(prefix+"\n\n"+canonical), maxBytes, notice)
+		return truncateBody(prefix+"\n"+stripReviewBodySentinel(canonical), maxBytes, notice)
 	}
-	findings, limitations, verdict, ok := splitCanonicalSections(canonical)
+	sections, ok := parseCanonicalMarkdown(canonical)
 	if !ok {
 		return truncateBody(marker+"\n"+stripReviewBodySentinel(canonical), maxBytes, notice)
 	}
-	availableForSections := maxBytes - len(marker) - 1 - len(verdict) - 2
-	if availableForSections < 0 {
-		availableForSections = 0
+	contentBudget := maxBytes - len(marker) - 1
+	if contentBudget < 0 {
+		contentBudget = 0
 	}
-	if len(limitations) > availableForSections {
-		limitations = truncateMarkdownBlock(limitations, availableForSections)
+	verdictLine := sections.verdict
+	if len(verdictLine) > contentBudget {
+		return marker + "\n" + notice + canonicalReviewSentinel + verdictLine, true
 	}
-	remaining := availableForSections - len(limitations)
-	if findings != "" && limitations != "" {
-		remaining -= 2
-	}
-	if remaining > 0 {
-		findings = truncateMarkdownBlock(findings, remaining)
+	sectionsBudget := contentBudget - len(verdictLine)
+	if sectionsBudget >= 2 {
+		sectionsBudget -= 2
 	} else {
-		findings = ""
+		sectionsBudget = 0
 	}
-	sections := findings
-	if limitations != "" {
-		if sections != "" {
-			sections += "\n\n"
+
+	limitationsText := ""
+	if sections.hasLimits {
+		limitationsText = renderCanonicalSection("## Limitations", sections.limitations)
+		if len(limitationsText) > sectionsBudget {
+			limitationsText = truncateMarkdownBlock(limitationsText, sectionsBudget)
 		}
-		sections += limitations
 	}
-	canonicalTail := sections
+	remaining := sectionsBudget - len(limitationsText)
+	if limitationsText != "" && remaining >= 2 {
+		remaining -= 2
+	} else if limitationsText != "" {
+		remaining = 0
+	}
+
+	meaningfulFindings := sections.hasFindings && strings.TrimSpace(sections.findings) != "No findings."
+	summaryText := ""
+	if sections.hasSummary && remaining > 0 {
+		summaryBudget := remaining
+		if meaningfulFindings || sections.hasPrevious {
+			summaryBudget = remaining / 4
+		}
+		if summaryBudget > 0 {
+			rendered := renderCanonicalSection("## Summary", sections.summary)
+			if len(rendered) > summaryBudget {
+				rendered = truncateMarkdownBlock(rendered, summaryBudget)
+			}
+			summaryText = rendered
+		}
+	}
+	optionalRemaining := remaining - len(summaryText)
+
+	findingsText := ""
+	if sections.hasFindings && optionalRemaining > 0 {
+		sep := 0
+		if summaryText != "" {
+			sep = 2
+		}
+		if optionalRemaining > sep {
+			allowed := optionalRemaining - sep
+			rendered := renderCanonicalSection("## Findings", sections.findings)
+			if len(rendered) > allowed {
+				rendered = truncateMarkdownBlock(rendered, allowed)
+			}
+			if rendered != "" {
+				findingsText = rendered
+				optionalRemaining -= sep + len(rendered)
+			}
+		}
+	}
+
+	previousText := ""
+	if sections.hasPrevious && optionalRemaining > 0 {
+		sep := 0
+		if summaryText != "" || findingsText != "" {
+			sep = 2
+		}
+		if optionalRemaining > sep {
+			allowed := optionalRemaining - sep
+			rendered := renderCanonicalSection("## Previous Findings", sections.previous)
+			if len(rendered) > allowed {
+				rendered = truncateMarkdownBlock(rendered, allowed)
+			}
+			if rendered != "" {
+				previousText = rendered
+				optionalRemaining -= sep + len(rendered)
+			}
+		}
+	}
+
+	parts := make([]string, 0, 4)
+	for _, part := range []string{summaryText, findingsText, previousText, limitationsText} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	canonicalTail := strings.Join(parts, "\n\n")
 	if canonicalTail != "" {
 		canonicalTail += "\n\n"
 	}
-	canonicalTail += verdict
-	bodyText := marker + "\n" + notice + canonicalReviewSentinel + canonicalTail
-	return bodyText, true
+	canonicalTail += verdictLine
+	return marker + "\n" + notice + canonicalReviewSentinel + canonicalTail, true
 }
 
 type reviewBodyLines struct {
@@ -341,21 +427,31 @@ func insertLimitationLine(lines []string, verdictIdx int, limitation string) []s
 		return lines
 	}
 	headingIdx := -1
+	heading := "## Limitations"
 	for i := verdictIdx - 1; i >= 0; i-- {
-		if strings.TrimSpace(lines[i]) == "### Limitations" {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "## Limitations" || trimmed == "### Limitations" {
 			headingIdx = i
+			heading = trimmed
 			break
 		}
 	}
 	if headingIdx >= 0 {
-		insertAt := verdictIdx
-		for insertAt > headingIdx+1 && strings.TrimSpace(lines[insertAt-1]) == "" {
-			insertAt--
+		bodyLines := make([]string, 0, verdictIdx-headingIdx)
+		for _, line := range lines[headingIdx+1 : verdictIdx] {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || trimmed == "No limitations reported." {
+				continue
+			}
+			bodyLines = append(bodyLines, line)
 		}
-		out := make([]string, 0, len(lines)+1)
-		out = append(out, lines[:insertAt]...)
-		out = append(out, "- "+limitation)
-		out = append(out, lines[insertAt:]...)
+		bodyLines = append(bodyLines, "- "+limitation)
+		out := make([]string, 0, len(lines)+4)
+		out = append(out, lines[:headingIdx+1]...)
+		out = append(out, "")
+		out = append(out, bodyLines...)
+		out = append(out, "")
+		out = append(out, lines[verdictIdx:]...)
 		return out
 	}
 	prefixLines := append([]string(nil), lines[:verdictIdx]...)
@@ -367,7 +463,7 @@ func insertLimitationLine(lines []string, verdictIdx int, limitation string) []s
 	if len(prefixLines) > 0 {
 		out = append(out, "")
 	}
-	out = append(out, "### Limitations", "- "+limitation, "", lines[verdictIdx])
+	out = append(out, heading, "", "- "+limitation, "", lines[verdictIdx])
 	return out
 }
 
@@ -402,7 +498,7 @@ func renderFallbackReviewBody(body string, requested, effective ReviewEvent) str
 		return strings.Join(lines, "\n")
 	}
 	trimmed := strings.TrimSpace(body)
-	fallback := "### Limitations\n- " + limitation + "\n\n" + reviewVerdictLine(effective)
+	fallback := "## Limitations\n\n- " + limitation + "\n\n" + reviewVerdictLine(effective)
 	if trimmed == "" {
 		return fallback
 	}
