@@ -2,6 +2,8 @@ package git
 
 import (
 	"context"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -236,5 +238,187 @@ func TestLargeHunkIsSplitIntoBoundedSegmentsWithoutCoverageGap(t *testing.T) {
 	}
 	if strings.Count(combined, "+line-") != 400 {
 		t.Fatalf("split segments lost changed lines: found %d", strings.Count(combined, "+line-"))
+	}
+}
+
+func TestLargeHunkContinuationAdjustsLineCoordinates(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	c1 := repo.commit(map[string]string{"big.txt": "base\n"}, "base")
+	var changed strings.Builder
+	changed.WriteString("base\n")
+	for i := 0; i < 120; i++ {
+		changed.WriteString(fmt.Sprintf("add-%03d %s\n", i, strings.Repeat("x", 12)))
+	}
+	repo.writeFile("big.txt", changed.String())
+	c2 := repo.commit(nil, "large hunk")
+
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{MaxHunkBytes: 400, MaxLegacyDiffBytes: 256})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if len(changes.Units) < 3 {
+		t.Fatalf("expected split hunk segments, got %d", len(changes.Units))
+	}
+	seenAdds := map[string]bool{}
+	newCursor, oldCursor := 1, 1
+	for i, unit := range changes.Units {
+		if unit.Truncated {
+			t.Fatalf("segment %d unexpectedly truncated: %q", i, unit.Text)
+		}
+		lines := strings.Split(unit.Text, "\n")
+		headerLine := ""
+		headerIdx := -1
+		for idx, line := range lines {
+			if strings.HasPrefix(line, "@@ ") {
+				headerLine = line
+				headerIdx = idx
+				break
+			}
+		}
+		if headerIdx < 0 {
+			t.Fatalf("segment %d missing hunk header: %q", i, unit.Text)
+		}
+		oldStart, oldCount, newStart, newCount, ok := parseTestHunkHeader(headerLine)
+		if !ok {
+			t.Fatalf("segment %d invalid header %q", i, headerLine)
+		}
+		if oldStart != oldCursor || newStart != newCursor {
+			t.Fatalf("segment %d starts old=%d new=%d, want old=%d new=%d (header %q)", i, oldStart, newStart, oldCursor, newCursor, headerLine)
+		}
+		gotOld, gotNew := 0, 0
+		for _, line := range lines[headerIdx+1:] {
+			if line == "" {
+				continue
+			}
+			if strings.HasPrefix(line, `\`) {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(line, "+"):
+				gotNew++
+			case strings.HasPrefix(line, "-"):
+				gotOld++
+			default:
+				gotOld++
+				gotNew++
+			}
+			if strings.HasPrefix(line, "+add-") {
+				seenAdds[strings.TrimPrefix(line, "+")] = true
+			}
+		}
+		if gotOld != oldCount || gotNew != newCount {
+			t.Fatalf("segment %d header counts old=%d new=%d, body counts old=%d new=%d (header %q)", i, oldCount, newCount, gotOld, gotNew, headerLine)
+		}
+		oldCursor += oldCount
+		newCursor += newCount
+	}
+	if oldCursor != 2 || newCursor != 122 {
+		t.Fatalf("final cursor old=%d new=%d, want 2/122", oldCursor, newCursor)
+	}
+	if len(seenAdds) != 120 {
+		t.Fatalf("split segments lost additions: got %d, want 120", len(seenAdds))
+	}
+}
+
+func parseTestHunkHeader(line string) (oldStart, oldCount, newStart, newCount int, ok bool) {
+	rest := strings.TrimPrefix(line, "@@ ")
+	end := strings.Index(rest, " @@")
+	if !strings.HasPrefix(line, "@@ ") || end < 0 {
+		return 0, 0, 0, 0, false
+	}
+	fields := strings.Fields(rest[:end])
+	if len(fields) != 2 {
+		return 0, 0, 0, 0, false
+	}
+	parseRange := func(value string) (int, int, bool) {
+		value = strings.TrimPrefix(value, "-")
+		value = strings.TrimPrefix(value, "+")
+		parts := strings.SplitN(value, ",", 2)
+		start, err := strconv.Atoi(parts[0])
+		if err != nil {
+			return 0, 0, false
+		}
+		count := 1
+		if len(parts) == 2 {
+			count, err = strconv.Atoi(parts[1])
+			if err != nil {
+				return 0, 0, false
+			}
+		}
+		return start, count, true
+	}
+	oldStart, oldCount, ok = parseRange(fields[0])
+	if !ok {
+		return 0, 0, 0, 0, false
+	}
+	newStart, newCount, ok = parseRange(fields[1])
+	return oldStart, oldCount, newStart, newCount, ok
+}
+
+func TestDiffStoredUnitsStayWithinTotalPatchBudget(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	longDir := strings.Repeat("d", 70) + "/" + strings.Repeat("e", 70)
+	path := longDir + "/" + strings.Repeat("f", 60) + ".txt"
+	var base strings.Builder
+	for i := 0; i < 80; i++ {
+		base.WriteString(fmt.Sprintf("line-%03d %s\n", i, strings.Repeat("a", 20)))
+	}
+	c1 := repo.commit(map[string]string{path: base.String()}, "base")
+	changed := base.String()
+	for i := 0; i < 80; i += 8 {
+		changed = strings.Replace(changed, fmt.Sprintf("line-%03d ", i), fmt.Sprintf("chg-%03d ", i), 1)
+	}
+	repo.writeFile(path, changed)
+	c2 := repo.commit(nil, "many hunks")
+
+	generousOpts := DiffOptions{
+		MaxHunkBytes:       2048,
+		MaxTotalPatchBytes: 1 << 20,
+		MaxLegacyDiffBytes: 1 << 20,
+	}
+	generous, err := DiffCommits(ctx, repo.dir, c1, c2, generousOpts)
+	if err != nil {
+		t.Fatalf("diff generous: %v", err)
+	}
+	rawLen := int64(len(generous.Diff))
+	storedLen := int64(0)
+	for _, unit := range generous.Units {
+		storedLen += int64(len(unit.Text))
+	}
+	if len(generous.Units) < 3 || storedLen <= rawLen {
+		t.Fatalf("fixture must expand stored units: units=%d raw=%d stored=%d", len(generous.Units), rawLen, storedLen)
+	}
+	budget := rawLen + (storedLen-rawLen)/2
+	if budget <= rawLen || budget >= storedLen {
+		t.Fatalf("invalid test budget %d between raw %d and stored %d", budget, rawLen, storedLen)
+	}
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{
+		MaxHunkBytes:       2048,
+		MaxTotalPatchBytes: budget,
+		MaxLegacyDiffBytes: 1 << 20,
+	})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	total := int64(0)
+	for _, unit := range changes.Units {
+		total += int64(len(unit.Text))
+	}
+	if total > budget {
+		t.Fatalf("stored unit text %d exceeds total patch budget %d", total, budget)
+	}
+	if len(changes.Units) >= len(generous.Units) {
+		t.Fatalf("expected stored budget to drop hunks: got %d of %d", len(changes.Units), len(generous.Units))
+	}
+	if len(changes.Diff) == 0 || int64(len(changes.Diff)) > budget {
+		t.Fatalf("raw diff length %d should be bounded but present under budget %d", len(changes.Diff), budget)
+	}
+	if changes.Coverage == nil || changes.Coverage.Truncated == 0 {
+		t.Fatalf("coverage = %+v", changes.Coverage)
+	}
+	if len(changes.Limitations) == 0 || !strings.Contains(strings.Join(changes.Limitations, " "), "patch limit") {
+		t.Fatalf("limitations = %v", changes.Limitations)
 	}
 }

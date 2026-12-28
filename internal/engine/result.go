@@ -333,12 +333,11 @@ func deriveSingleCoverage(material review.ReviewContext, completed bool) review.
 	return coverage
 }
 
-func metaForSingleMaterial(material review.ReviewContext, opts RunOptions, profile *effectiveProfile, coverage review.Coverage, attempts []review.Attempt, started time.Time) *resultMeta {
+func metaForSingleMaterial(material review.ReviewContext, opts RunOptions, profile *effectiveProfile, coverage review.Coverage, attempts []review.Attempt, inputBytes int64, started time.Time) *resultMeta {
 	limitations := append([]string(nil), material.Limitations...)
 	if coverage.HasGaps() {
 		limitations = appendUniqueString(limitations, "approval withheld because review coverage is incomplete")
 	}
-	inputBytes := estimateInputBytes("", material)
 	budget := &review.BudgetReport{
 		Batches:             1,
 		Requests:            len(attempts),

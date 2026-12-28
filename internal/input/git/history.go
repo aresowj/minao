@@ -452,8 +452,10 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 	}
 
 	// Account for deliberate exclusions without leaking excluded content.
+	// A truncated selected listing cannot distinguish excluded paths from the
+	// unknown in-scope tail, so exclusions are only counted when complete.
 	excludedCount := 0
-	if len(pathspecs) > 0 {
+	if len(pathspecs) > 0 && !selectedTruncated {
 		allOut, allTruncated, allErr := r.runBounded(ctx, nil, env, DefaultMaxNameStatusBytes, appendTarget(append([]string(nil), nameBaseArgs...), false)...)
 		if allErr != nil {
 			if ctx.Err() != nil {

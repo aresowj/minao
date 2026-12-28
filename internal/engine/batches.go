@@ -128,11 +128,9 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 		final = final.Normalize()
 		outcome := RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}
 		if publish && opts.AuthorizePublish && e.opts.Publisher != nil && ctx.Err() == nil {
-			if pubErr := e.maybePublish(ctx, request, final, opts, observer); pubErr != nil {
-				outcome.ExitCode = ExitCodeFor(pubErr)
-				return outcome, pubErr
+			if pubErr := e.maybePublish(ctx, request, final, opts, observer); pubErr == nil {
+				outcome.Published = true
 			}
-			outcome.Published = true
 		}
 		return outcome, err
 	}
@@ -238,7 +236,8 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 
 			hasNext := false
 			var nextRoute RoutePlan
-			if attempt < maxAttempts && requestsUsed+1 < plan.MaxRequests {
+			if attempt < maxAttempts && requestsUsed+1 < plan.MaxRequests &&
+				totalInput+2*batch.EstimatedBytes <= plan.MaxTotalInputBytes {
 				nextInput := batchInput
 				nextInput.ExplicitProvider = ""
 				nextInput.ExplicitModel = ""
@@ -304,6 +303,12 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 				wrapped := review.WrapError(review.ClassInvalidRequest, "engine.attempt", err)
 				return failNow(batchIndex, wrapped, failureResult, true)
 			}
+			if totalInput+batch.EstimatedBytes > plan.MaxTotalInputBytes {
+				err := review.WrapError(review.ClassUnavailable, "engine.budget",
+					fmt.Errorf("total input budget of %d bytes would be exceeded by batch %d of %d", plan.MaxTotalInputBytes, batchIndex, len(plan.Batches)))
+				return failNow(batchIndex, err, failureResult, true)
+			}
+			totalInput += batch.EstimatedBytes
 			notify("attempt", fmt.Sprintf("starting review attempt for batch %d/%d", batchIndex, len(plan.Batches)), len(attempts)+1, &current)
 			attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
 			startedAttempt := e.clock.Now()
@@ -376,7 +381,6 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 				attempts = append(attempts, attempt)
 				parsedResults = append(parsedResults, parsed)
 				batchesRun++
-				totalInput += batch.EstimatedBytes
 				batchCompleted = true
 				break
 			}

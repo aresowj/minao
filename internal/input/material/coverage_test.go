@@ -136,3 +136,39 @@ func TestCollectCoverageCountsAttachmentsAndUnreadableDirectoryEntries(t *testin
 		}
 	})
 }
+
+func TestCollectDeduplicatesRepeatedAndOverlappingInputs(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	writeMaterialFile(t, root, "src/a.txt", []byte("a\n"))
+	writeMaterialFile(t, root, "src/b.txt", []byte("b\n"))
+
+	cases := []struct {
+		name   string
+		inputs []string
+	}{
+		{name: "repeated explicit file", inputs: []string{"src/a.txt", "src/a.txt", "src/b.txt"}},
+		{name: "directory plus explicit overlap", inputs: []string{"src", "src/a.txt", "src/b.txt"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, err := collectMaterial(t, Options{Inputs: tc.inputs})
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			if len(ctx.Text) != 2 || len(ctx.Units) != 2 {
+				t.Fatalf("text/units = %d/%d, want 2/2: %+v", len(ctx.Text), len(ctx.Units), ctx.Text)
+			}
+			if ctx.Coverage == nil || ctx.Coverage.Selected != 2 || ctx.Coverage.Truncated != 0 || ctx.Coverage.Failed != 0 {
+				t.Fatalf("coverage = %+v", ctx.Coverage)
+			}
+			seen := map[string]int{}
+			for _, block := range ctx.Text {
+				seen[block.Label]++
+			}
+			if seen["src/a.txt"] != 1 || seen["src/b.txt"] != 1 {
+				t.Fatalf("duplicate or missing labels = %+v", seen)
+			}
+		})
+	}
+}

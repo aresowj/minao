@@ -119,28 +119,50 @@ func minimalStructuredEstimate(instructions string, material review.ReviewContex
 	return estimateInputBytes(instructions, base)
 }
 
-func fitSharedContext(material review.ReviewContext, instructions string, maxRequest int64, reserve int64) (review.ReviewContext, int64, bool, error) {
+func fitSharedContext(material review.ReviewContext, instructions string, maxRequest int64, reserve int64) (review.ReviewContext, int64, []string, error) {
 	base := baseMaterialContext(material)
 	rawShared := base.Text
 	base.Text = nil
 	fixed := estimateInputBytes(instructions, base)
 	if fixed+reserve > maxRequest {
-		return review.ReviewContext{}, 0, false, review.WrapError(review.ClassInvalidRequest, "engine.batch",
+		return review.ReviewContext{}, 0, nil, review.WrapError(review.ClassInvalidRequest, "engine.batch",
 			fmt.Errorf("review instructions and shared scope (%d bytes) exceed the %d-byte per-request limit", fixed, maxRequest))
 	}
 	remaining := maxRequest - fixed - reserve
-	trimmed := false
-	kept := make([]review.LabeledText, 0, len(rawShared))
+	var trimmedLabels []string
+	keptByIndex := make(map[int]review.LabeledText, len(rawShared))
 	marker := "\n[... shared context truncated to fit request budget ...]"
+	// Reserve the previous-review block in full first; it is required context
+	// for incremental reviews and must never be truncated.
+	previousCost := int64(0)
 	for _, block := range rawShared {
+		if block.Label == "pr:previous-review" {
+			previousCost += int64(len(block.Label) + len(block.Text) + 16)
+		}
+	}
+	if previousCost > remaining {
+		return review.ReviewContext{}, 0, nil, review.WrapError(review.ClassInvalidRequest, "engine.batch",
+			fmt.Errorf("previous review context (%d bytes) exceeds the %d-byte per-request budget and cannot be truncated", previousCost, remaining))
+	}
+	for i, block := range rawShared {
+		if block.Label == "pr:previous-review" {
+			keptByIndex[i] = block
+			remaining -= int64(len(block.Label) + len(block.Text) + 16)
+		}
+	}
+	for i, block := range rawShared {
+		if block.Label == "pr:previous-review" {
+			continue
+		}
 		cost := int64(len(block.Label) + len(block.Text) + 16)
 		if cost <= remaining {
-			kept = append(kept, block)
+			keptByIndex[i] = block
 			remaining -= cost
 			continue
 		}
-		trimmed = true
-		avail := remaining - int64(len(block.Label)+16+len(marker))
+		trimmedLabels = append(trimmedLabels, block.Label)
+		const minMaterialCapacity = int64(256)
+		avail := remaining - minMaterialCapacity - int64(len(block.Label)+16+len(marker))
 		if avail > 32 {
 			text := block.Text
 			if int64(len(text)) > avail {
@@ -152,13 +174,19 @@ func fitSharedContext(material review.ReviewContext, instructions string, maxReq
 			text += marker
 			cost = int64(len(block.Label) + len(text) + 16)
 			if cost <= remaining {
-				kept = append(kept, review.LabeledText{Label: block.Label, Text: text})
+				keptByIndex[i] = review.LabeledText{Label: block.Label, Text: text}
 				remaining -= cost
 			}
 		}
 	}
+	kept := make([]review.LabeledText, 0, len(keptByIndex))
+	for i := range rawShared {
+		if block, ok := keptByIndex[i]; ok {
+			kept = append(kept, block)
+		}
+	}
 	base.Text = kept
-	return base, estimateInputBytes(instructions, base), trimmed, nil
+	return base, estimateInputBytes(instructions, base), trimmedLabels, nil
 }
 
 func textBlocksByLabel(blocks []review.LabeledText) map[string]string {
@@ -348,10 +376,11 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 	if safetyMargin < 64 {
 		safetyMargin = 64
 	}
-	baseCtx, baseBytes, sharedTrimmed, err := fitSharedContext(material, instructions, maxRequest, batchHeaderReserve+safetyMargin)
+	baseCtx, baseBytes, sharedTrimmedLabels, err := fitSharedContext(material, instructions, maxRequest, batchHeaderReserve+safetyMargin)
 	if err != nil {
 		return nil, err
 	}
+	sharedTrimmed := len(sharedTrimmedLabels) > 0
 	capacity := maxRequest - baseBytes - batchHeaderReserve - safetyMargin
 	if capacity < 64 {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.batch",
@@ -643,15 +672,21 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 		baseTruncated = minTruncated
 	}
 	finalFailed := priorFailed
+	sharedTruncated := len(sharedTrimmedLabels)
+	selected += sharedTruncated
 	finalTruncated := baseTruncated + plannedNewTruncated
 	if omittedAttachments > attachmentCount {
 		omittedAttachments = attachmentCount
 	}
-	finalTruncated += omittedAttachments
+	finalTruncated += omittedAttachments + sharedTruncated
 	plan.omittedAttachments = omittedAttachments
 	if omittedAttachments > 0 {
 		plan.Limitations = append(plan.Limitations,
 			fmt.Sprintf("%d attachments could not fit within the request or total input budgets and were omitted", omittedAttachments))
+	}
+	if sharedTruncated > 0 {
+		plan.Limitations = append(plan.Limitations,
+			fmt.Sprintf("%d shared review context block(s) (%s) were truncated to fit the request budget", sharedTruncated, strings.Join(sharedTrimmedLabels, ", ")))
 	}
 	reviewedCount := len(plan.reviewedFileSet) + len(placedAttachments)
 	maxReviewed := selected - finalFailed - finalTruncated

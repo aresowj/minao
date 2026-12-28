@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -196,11 +199,79 @@ func (lr *lineReader) next() (string, bool, error) {
 	}
 }
 
+const hunkTruncatedMarker = "\n[... hunk truncated by collection limit ...]\n"
+
+var hunkHeaderPattern = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@(.*)$`)
+
+func parseHunkHeaderLine(line string) (oldStart, oldCount, newStart, newCount int, suffix string, ok bool) {
+	trimmed := strings.TrimRight(line, "\r\n")
+	match := hunkHeaderPattern.FindStringSubmatch(trimmed)
+	if match == nil {
+		return 0, 0, 0, 0, "", false
+	}
+	parse := func(value string, fallback int) int {
+		if value == "" {
+			return fallback
+		}
+		parsed, err := strconv.Atoi(value)
+		if err != nil {
+			return fallback
+		}
+		return parsed
+	}
+	oldStart, _ = strconv.Atoi(match[1])
+	oldCount = parse(match[2], 1)
+	newStart, _ = strconv.Atoi(match[3])
+	newCount = parse(match[4], 1)
+	return oldStart, oldCount, newStart, newCount, match[5], true
+}
+
+func hunkLineCounts(line string) (oldLines, newLines int) {
+	if strings.HasPrefix(line, `\`) {
+		return 0, 0
+	}
+	if strings.HasPrefix(line, "+") {
+		return 0, 1
+	}
+	if strings.HasPrefix(line, "-") {
+		return 1, 0
+	}
+	return 1, 1
+}
+
 type patchHunk struct {
-	text      strings.Builder
+	body      strings.Builder
 	bytes     int64
 	truncated bool
 	continued bool
+	oldStart  int
+	newStart  int
+	oldCount  int
+	newCount  int
+	suffix    string
+}
+
+func (h *patchHunk) headerLine() string {
+	return fmt.Sprintf("@@ -%d,%d +%d,%d @@%s", h.oldStart, h.oldCount, h.newStart, h.newCount, h.suffix)
+}
+
+func (h *patchHunk) totalBytes() int64 {
+	total := int64(len(h.headerLine())+1) + h.bytes
+	if h.truncated {
+		total += int64(len(hunkTruncatedMarker))
+	}
+	return total
+}
+
+func (h *patchHunk) render() string {
+	var b strings.Builder
+	b.WriteString(h.headerLine())
+	b.WriteByte('\n')
+	b.WriteString(h.body.String())
+	if h.truncated {
+		b.WriteString(hunkTruncatedMarker)
+	}
+	return b.String()
 }
 
 type patchChunk struct {
@@ -210,8 +281,15 @@ type patchChunk struct {
 	headerTrunc  bool
 	hunks        []*patchHunk
 	inHunk       bool
-	hunkHeader   string
 	contentTrunc bool
+
+	hunkOldStart int
+	hunkNewStart int
+	hunkOldCount int
+	hunkNewCount int
+	hunkSuffix   string
+	consumedOld  int
+	consumedNew  int
 }
 
 func (c *patchChunk) appendHeader(line string, max int64, lineTruncated bool) {
@@ -249,27 +327,54 @@ func appendHunkText(h *patchHunk, line string, max int64, lineTruncated bool) {
 	if lineTruncated {
 		h.truncated = true
 	}
-	remaining := max - h.bytes
+	wasTruncated := h.truncated
+	remaining := max - h.totalBytes()
 	if remaining <= 0 {
 		h.truncated = true
 		return
 	}
-	text := line
-	if int64(len(text)) > remaining {
-		text = text[:remaining]
+	if int64(len(line)) > remaining {
+		avail := remaining
+		if !wasTruncated {
+			avail -= int64(len(hunkTruncatedMarker))
+			if avail < 0 {
+				avail = 0
+			}
+		}
+		if avail > 0 {
+			text := line[:avail]
+			for len(text) > 0 && !utf8.ValidString(text) {
+				text = text[:len(text)-1]
+			}
+			_, _ = h.body.WriteString(text)
+			h.bytes += int64(len(text))
+		}
 		h.truncated = true
+		return
 	}
-	_, _ = h.text.WriteString(text)
-	h.bytes += int64(len(text))
-	if h.truncated && !strings.Contains(h.text.String(), "[... hunk truncated") {
-		_, _ = h.text.WriteString("\n[... hunk truncated by collection limit ...]\n")
-	}
+	_, _ = h.body.WriteString(line)
+	h.bytes += int64(len(line))
 }
 
 func (c *patchChunk) startHunk(line string, max int64, lineTruncated bool) {
-	c.hunkHeader = line
+	oldStart, oldCount, newStart, newCount, suffix, ok := parseHunkHeaderLine(line)
+	if !ok {
+		oldStart, newStart, oldCount, newCount, suffix = 1, 1, 0, 0, ""
+	}
+	c.hunkOldStart = oldStart
+	c.hunkNewStart = newStart
+	c.hunkOldCount = oldCount
+	c.hunkNewCount = newCount
+	c.hunkSuffix = suffix
+	c.consumedOld = 0
+	c.consumedNew = 0
 	h := c.newHunkSegment()
-	appendHunkText(h, line, max, lineTruncated)
+	h.oldStart = oldStart
+	h.newStart = newStart
+	h.suffix = suffix
+	if lineTruncated {
+		h.truncated = true
+	}
 }
 
 func (c *patchChunk) appendHunk(line string, max int64, lineTruncated bool) {
@@ -277,16 +382,21 @@ func (c *patchChunk) appendHunk(line string, max int64, lineTruncated bool) {
 		return
 	}
 	h := c.hunks[len(c.hunks)-1]
-	if h.bytes+int64(len(line)) > max {
+	if h.bytes > 0 && h.totalBytes()+int64(len(line)) > max {
 		// Keep large hunks reviewable by continuing them in bounded segments
-		// with the same hunk header rather than dropping evidence.
+		// with adjusted old/new line coordinates for the remaining lines.
 		h = c.newHunkSegment()
 		h.continued = true
-		if c.hunkHeader != "" {
-			appendHunkText(h, c.hunkHeader, max, false)
-		}
+		h.oldStart = c.hunkOldStart + c.consumedOld
+		h.newStart = c.hunkNewStart + c.consumedNew
+		h.suffix = c.hunkSuffix
 	}
+	oldLines, newLines := hunkLineCounts(line)
+	h.oldCount += oldLines
+	h.newCount += newLines
 	appendHunkText(h, line, max, lineTruncated)
+	c.consumedOld += oldLines
+	c.consumedNew += newLines
 }
 
 func (c *patchChunk) markTruncated() {
@@ -294,16 +404,30 @@ func (c *patchChunk) markTruncated() {
 	if c.inHunk && len(c.hunks) > 0 {
 		h := c.hunks[len(c.hunks)-1]
 		h.truncated = true
-		if !strings.Contains(h.text.String(), "[... hunk truncated") {
-			_, _ = h.text.WriteString("\n[... hunk truncated by collection limit ...]\n")
-		}
 	} else if !c.headerTrunc && c.header.Len() > 0 {
 		c.headerTrunc = true
 		_, _ = c.header.WriteString("\n[... diff header truncated by collection limit ...]\n")
 	}
 }
 
-func (c *patchChunk) units(opts DiffOptions) []review.ReviewUnit {
+func truncateUnitText(text string, remaining int64) string {
+	if remaining <= 0 {
+		return ""
+	}
+	if int64(len(text)) <= remaining {
+		return text
+	}
+	text = text[:remaining]
+	for len(text) > 0 && !utf8.ValidString(text) {
+		text = text[:len(text)-1]
+	}
+	return text
+}
+
+// unitsWithin emits complete unit texts up to remaining bytes and reports
+// whether the stored-evidence budget forced truncation. A truncated final unit
+// is marked so the file becomes a coverage gap.
+func (c *patchChunk) unitsWithin(opts DiffOptions, remaining int64) ([]review.ReviewUnit, int64, bool) {
 	path := c.change.Path
 	if strings.TrimSpace(path) == "" {
 		path = parseDiffPath(c.header.String())
@@ -315,8 +439,17 @@ func (c *patchChunk) units(opts DiffOptions) []review.ReviewUnit {
 	if len(c.hunks) == 0 {
 		text := header
 		truncated := c.headerTrunc || c.contentTrunc
+		budgetTruncated := false
 		if strings.TrimSpace(text) == "" {
 			text = fmt.Sprintf("diff --git a/%s b/%s\n", path, path)
+		}
+		if int64(len(text)) > remaining {
+			text = truncateUnitText(text, remaining)
+			truncated = true
+			budgetTruncated = true
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, 0, true
 		}
 		return []review.ReviewUnit{{
 			ID:          path,
@@ -328,14 +461,34 @@ func (c *patchChunk) units(opts DiffOptions) []review.ReviewUnit {
 			Index:       1,
 			Count:       1,
 			Truncated:   truncated,
-		}}
+		}}, int64(len(text)), budgetTruncated
 	}
 	units := make([]review.ReviewUnit, 0, len(c.hunks))
+	used := int64(0)
+	budgetTruncated := false
 	for i, h := range c.hunks {
-		text := header + h.text.String()
+		text := header + h.render()
 		kind := "file"
 		if len(c.hunks) > 1 {
 			kind = "hunk"
+		}
+		unitTruncated := c.headerTrunc || h.truncated || c.contentTrunc
+		if used+int64(len(text)) > remaining {
+			if len(units) == 0 {
+				text = truncateUnitText(text, remaining)
+				if strings.TrimSpace(text) == "" {
+					return nil, 0, true
+				}
+				unitTruncated = true
+			} else {
+				last := &units[len(units)-1]
+				last.Truncated = true
+				// Update the unit already accounted in used if its metadata grew
+				// only by the marker field; text itself stays unchanged.
+				budgetTruncated = true
+				break
+			}
+			budgetTruncated = true
 		}
 		units = append(units, review.ReviewUnit{
 			ID:          fmt.Sprintf("%s#%d", path, i+1),
@@ -346,10 +499,14 @@ func (c *patchChunk) units(opts DiffOptions) []review.ReviewUnit {
 			Text:        text,
 			Index:       i + 1,
 			Count:       len(c.hunks),
-			Truncated:   c.headerTrunc || h.truncated || c.contentTrunc,
+			Truncated:   unitTruncated,
 		})
+		used += int64(len(text))
+		if budgetTruncated {
+			break
+		}
 	}
-	return units
+	return units, used, budgetTruncated
 }
 
 func parseDiffPath(header string) string {
@@ -419,6 +576,7 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		legacy        strings.Builder
 		legacyOmitted bool
 		collected     int64
+		stored        int64
 		fileIdx       int
 		current       *patchChunk
 		stop          bool
@@ -445,7 +603,16 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		} else if stop && !current.inHunk && current.header.Len() > 0 {
 			current.markTruncated()
 		}
-		units = append(units, current.units(opts)...)
+		fileUnits, used, truncated := current.unitsWithin(opts, opts.MaxTotalPatchBytes-stored)
+		if used > 0 {
+			stored += used
+		}
+		units = append(units, fileUnits...)
+		if truncated {
+			stop = true
+			stopByBytes = true
+			cancel()
+		}
 		current = nil
 	}
 	changeFor := func(idx int) Change {
@@ -478,6 +645,9 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		}
 		if strings.HasPrefix(line, "diff --git ") {
 			finalize()
+			if stop {
+				break
+			}
 			if fileIdx >= len(changes) {
 				stop = true
 				cancel()

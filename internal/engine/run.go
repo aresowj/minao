@@ -234,25 +234,28 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		}
 		routeInput.RequiredMedia = requiredMediaTypes(material)
 	}
+	attemptInputBytes := routeInput.EstimatedInputBytes
+	maxTotalInputBytes := normalizedMaxTotalBytes(opts)
+	var totalInput int64
 	failedResult := func(attempts []review.Attempt) review.ReviewResult {
 		if !structured {
 			coverage := deriveSingleCoverage(material, false)
-			meta := metaForSingleMaterial(material, opts, profile, coverage, attempts, runStart)
+			meta := metaForSingleMaterial(material, opts, profile, coverage, attempts, totalInput, runStart)
 			return failedReviewResultWithMeta(attempts, &material, meta)
 		}
 		failedBatches := map[int]bool{}
 		if len(plan.Batches) > 0 {
 			failedBatches[1] = true
 		}
-		meta := metaForPlan(plan, opts, profile, attempts, failedBatches, 0, 0, e.clock.Now().Sub(runStart))
+		meta := metaForPlan(plan, opts, profile, attempts, failedBatches, 0, totalInput, e.clock.Now().Sub(runStart))
 		return failedReviewResultWithMeta(attempts, &material, meta)
 	}
 	completedMeta := func(attempts []review.Attempt) *resultMeta {
 		if structured {
-			return metaForPlan(plan, opts, profile, attempts, nil, 1, plan.Batches[0].EstimatedBytes, e.clock.Now().Sub(runStart))
+			return metaForPlan(plan, opts, profile, attempts, nil, 1, totalInput, e.clock.Now().Sub(runStart))
 		}
 		coverage := deriveSingleCoverage(material, true)
-		return metaForSingleMaterial(material, opts, profile, coverage, attempts, runStart)
+		return metaForSingleMaterial(material, opts, profile, coverage, attempts, totalInput, runStart)
 	}
 
 	maxAttempts := opts.MaxAttempts
@@ -283,6 +286,13 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 			notify("complete", "review deadline exceeded", attempt, &current)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
 		}
+		if totalInput+attemptInputBytes > maxTotalInputBytes {
+			err := review.WrapError(review.ClassUnavailable, "engine.budget",
+				fmt.Errorf("total input budget of %d bytes would be exceeded by attempt %d", maxTotalInputBytes, attempt))
+			final := failedResult(attempts)
+			notify("complete", "review input budget exhausted", attempt, &current)
+			return RunOutcome{Result: final, ExitCode: ExitCodeFor(err)}, err
+		}
 		key := routeKey(current.Selection.Provider, current.Selection.Model)
 		if seen[key] {
 			err := review.WrapError(review.ClassInternal, "engine.route", fmt.Errorf("candidate %s repeated", key))
@@ -294,7 +304,8 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 
 		hasNext := false
 		var nextRoute RoutePlan
-		if attempt < maxAttempts && attempt < maxRequests {
+		if attempt < maxAttempts && attempt < maxRequests &&
+			totalInput+2*attemptInputBytes <= maxTotalInputBytes {
 			nextInput := routeInput
 			nextInput.ExplicitProvider = ""
 			nextInput.ExplicitModel = ""
@@ -368,6 +379,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 			final := failedResult(attempts)
 			return RunOutcome{Result: final, ExitCode: ExitCodeFor(wrapped)}, wrapped
 		}
+		totalInput += attemptInputBytes
 
 		notify("attempt", "starting review attempt", attempt, &current)
 		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)

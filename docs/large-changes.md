@@ -13,10 +13,11 @@ provider.
   16 MiB total patch evidence, 128 KiB per hunk/header, and 1 MiB for the legacy
   joined `git:diff` text string.
 - `internal/input/material` collects directory files deterministically into
-  bounded text and units. Default limits are 2000 files and 16 MiB total text
-  (256 KiB per file). Secret/ignored/excluded directories and unsupported
-  binary files are deliberate exclusions; oversized files and cap stops are
-  truncated coverage gaps.
+  bounded text and units, deduplicating repeated or overlapping input labels
+  so the same file is not counted or sent twice. Default limits are 2000 files
+  and 16 MiB total text (256 KiB per file). Secret/ignored/excluded directories
+  and unsupported binary files are deliberate exclusions; oversized files and
+  cap stops are truncated coverage gaps.
 - Small reviews keep the existing labeled `ReviewContext.Text` blocks, so
   single-request behavior and preview/result compatibility are preserved.
   The single-request fast path is used only when every structured unit's
@@ -48,7 +49,10 @@ from structured units in deterministic collection order:
    than silently dropped.
 
 Attachments are distributed in deterministic order within the same budgets;
-an attachment that cannot fit is reported as an omitted coverage gap.
+an attachment that cannot fit is reported as an omitted coverage gap. Shared
+review context that must be trimmed to fit the request budget is reported as
+an explicit limitation and coverage gap; an oversized `pr:previous-review`
+block is rejected instead of silently truncated.
 
 Each batch response is parsed and validated through the same centralized
 contract as a single review: `output.NormalizeExecutionResult`,

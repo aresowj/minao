@@ -288,7 +288,7 @@ func actionFailedResult(inv *ActionInvocation, attempts []review.Attempt) review
 		return failedReviewResult(attempts, nil)
 	}
 	coverage := deriveSingleCoverage(inv.material, false)
-	meta := metaForSingleMaterial(inv.material, inv.opts, inv.profile, coverage, attempts, inv.preparedAt)
+	meta := metaForSingleMaterial(inv.material, inv.opts, inv.profile, coverage, attempts, estimateInputBytes(inv.Execution.Instructions, inv.material), inv.preparedAt)
 	return failedReviewResultWithMeta(attempts, &inv.material, meta)
 }
 
@@ -384,7 +384,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 		}
 		attempts := []review.Attempt{attempt}
 		coverage := deriveSingleCoverage(inv.material, true)
-		meta := metaForSingleMaterial(inv.material, inv.opts, inv.profile, coverage, attempts, inv.preparedAt)
+		meta := metaForSingleMaterial(inv.material, inv.opts, inv.profile, coverage, attempts, estimateInputBytes(inv.Execution.Instructions, inv.material), inv.preparedAt)
 		final, finishErr := e.completeResultWithMeta(parsed, attempts, inv.material, inv.profile, meta)
 		if finishErr != nil {
 			return RunOutcome{Result: actionFailedResult(inv, attempts), ExitCode: ExitCodeFor(finishErr)}, finishErr

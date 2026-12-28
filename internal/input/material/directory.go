@@ -292,6 +292,9 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
 	}
+	if s.hasLabel(label) {
+		return nil
+	}
 	if info.Size() > s.limits.MaxTextBytes {
 		s.coverage.Selected++
 		s.coverage.Truncated++
@@ -355,7 +358,9 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		}
 		return nil
 	}
-	s.addText(label, string(data))
+	if !s.addText(label, string(data)) {
+		return nil
+	}
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil

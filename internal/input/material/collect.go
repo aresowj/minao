@@ -67,7 +67,7 @@ func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (
 		return review.ReviewContext{}, invalidError(op, "too many attachments: %d provided, maximum is %d", len(c.opts.Attachments), limits.MaxAttachments)
 	}
 
-	state := &collectState{limits: limits}
+	state := &collectState{limits: limits, seenLabels: map[string]bool{}}
 	stdinUsed := false
 	for _, input := range c.opts.Inputs {
 		if err := ctx.Err(); err != nil {
@@ -139,6 +139,7 @@ type collectState struct {
 	units       []review.ReviewUnit
 	coverage    review.Coverage
 	limitations []string
+	seenLabels  map[string]bool
 
 	fileCount            int
 	textBytes            int64
@@ -146,7 +147,18 @@ type collectState struct {
 	stopped              bool
 }
 
-func (s *collectState) addText(label, text string) {
+func (s *collectState) hasLabel(label string) bool {
+	return s.seenLabels != nil && s.seenLabels[label]
+}
+
+func (s *collectState) addText(label, text string) bool {
+	if s.seenLabels == nil {
+		s.seenLabels = map[string]bool{}
+	}
+	if s.seenLabels[label] {
+		return false
+	}
+	s.seenLabels[label] = true
 	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
 	s.units = append(s.units, review.ReviewUnit{
 		ID:          label,
@@ -159,6 +171,7 @@ func (s *collectState) addText(label, text string) {
 		Count:       1,
 	})
 	s.coverage.Selected++
+	return true
 }
 
 func (s *collectState) addLimitation(format string, args ...any) {
@@ -176,6 +189,10 @@ func (s *collectState) addLimitation(format string, args ...any) {
 func (s *collectState) collectExplicitFile(ctx context.Context, path string, info os.FileInfo, op string) error {
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
+	}
+	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
+	if s.hasLabel(label) {
+		return nil
 	}
 	if s.fileCount >= s.limits.MaxFiles {
 		return invalidError(op, "input %q: maximum of %d text inputs exceeded", path, s.limits.MaxFiles)
@@ -207,8 +224,9 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if err := validateTextBytes(data); err != nil {
 		return invalidError(op, "input %q %v", path, err)
 	}
-	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
-	s.addText(label, string(data))
+	if !s.addText(label, string(data)) {
+		return nil
+	}
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil
@@ -232,6 +250,13 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 	if remaining < limit {
 		limit = remaining
 	}
+	if strings.TrimSpace(label) == "" {
+		label = "stdin"
+	}
+	label = sanitizeLabel(label)
+	if s.hasLabel(label) {
+		return nil
+	}
 	data, tooLarge, err := readLimited(ctx, r, limit)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -248,11 +273,9 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 	if err := validateTextBytes(data); err != nil {
 		return invalidError(op, "standard input %v", err)
 	}
-	if strings.TrimSpace(label) == "" {
-		label = "stdin"
+	if !s.addText(label, string(data)) {
+		return nil
 	}
-	label = sanitizeLabel(label)
-	s.addText(label, string(data))
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil
