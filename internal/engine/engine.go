@@ -149,19 +149,22 @@ type RunOptions struct {
 	ProfileName string
 	// VerifyFindings opts into one bounded, read-only independent verification
 	// pass for significant findings. Default false keeps one review call.
-	VerifyFindings   bool
-	Excludes         []string
-	Check            provider.CheckOptions
-	MaxAttempts      int
-	StepBudget       time.Duration
-	TimeoutOverride  time.Duration
-	DryRun           bool
-	OfferHandoff     bool
-	AutoFix          bool
-	FixAuthorized    bool
-	FixGrant         policy.FixGrant
-	AuthorizePublish bool
-	ActionCompletion *ActionCompletion
+	// VerifyFindingsSet records an explicit run-level value, including false,
+	// which overrides a selected profile's opt-in.
+	VerifyFindings    bool
+	VerifyFindingsSet bool
+	Excludes          []string
+	Check             provider.CheckOptions
+	MaxAttempts       int
+	StepBudget        time.Duration
+	TimeoutOverride   time.Duration
+	DryRun            bool
+	OfferHandoff      bool
+	AutoFix           bool
+	FixAuthorized     bool
+	FixGrant          policy.FixGrant
+	AuthorizePublish  bool
+	ActionCompletion  *ActionCompletion
 }
 
 // effectiveProfile is the validated, canonical routing and prompt policy
@@ -170,6 +173,21 @@ type effectiveProfile struct {
 	name    string
 	profile provider.ResolvedProfile
 	policy  provider.RoutingPolicy
+}
+
+func cloneBoolPointer(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func sameBoolPointer(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 func cloneFallbackEntries(entries []provider.FallbackEntry) []provider.FallbackEntry {
@@ -196,6 +214,7 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 		TotalBudgetSeconds:    input.TotalBudgetSeconds,
 		BlockingSeverity:      input.BlockingSeverity,
 		IncompleteReview:      input.IncompleteReview,
+		VerifyFindings:        cloneBoolPointer(input.VerifyFindings),
 	}
 	if input.FallbackExplicit || input.FallbackList != nil {
 		raw.FallbackList = make([]provider.FallbackEntry, len(input.FallbackList))
@@ -221,7 +240,8 @@ func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
 		a.Focus != b.Focus || a.Criteria != b.Criteria ||
 		a.MaxAttempts != b.MaxAttempts || a.AttemptTimeoutSeconds != b.AttemptTimeoutSeconds ||
 		a.TotalBudgetSeconds != b.TotalBudgetSeconds || a.BlockingSeverity != b.BlockingSeverity ||
-		a.IncompleteReview != b.IncompleteReview || len(a.FallbackList) != len(b.FallbackList) {
+		a.IncompleteReview != b.IncompleteReview || !sameBoolPointer(a.VerifyFindings, b.VerifyFindings) ||
+		len(a.FallbackList) != len(b.FallbackList) {
 		return false
 	}
 	for i := range a.FallbackList {
@@ -264,6 +284,20 @@ func applyProfileLimits(opts *RunOptions, profile *effectiveProfile) {
 	if opts.MaxAttempts == 0 && profile.profile.MaxAttempts > 0 {
 		opts.MaxAttempts = profile.profile.MaxAttempts
 	}
+}
+
+func applyProfileVerifyFindings(opts *RunOptions, profile *effectiveProfile) {
+	if opts == nil || opts.VerifyFindingsSet {
+		return
+	}
+	if opts.VerifyFindings {
+		opts.VerifyFindingsSet = true
+		return
+	}
+	if profile != nil && profile.profile.VerifyFindings != nil {
+		opts.VerifyFindings = *profile.profile.VerifyFindings
+	}
+	opts.VerifyFindingsSet = true
 }
 
 func mergeTrustedProfileText(profileText, explicit string) string {

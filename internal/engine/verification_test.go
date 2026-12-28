@@ -288,6 +288,31 @@ func TestVerificationBoundsCandidates(t *testing.T) {
 	}
 }
 
+func TestVerificationRefutingOnlyBlockingFindingClearsStaleVerdict(t *testing.T) {
+	mainFinding := verificationFinding(2, review.SeverityHigh, "nil map write")
+	backend := &fakeBackend{
+		id: "opencode",
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			if isVerificationRequest(request) {
+				return structuredResult(review.VerdictComment, "Verified as false positive.", nil,
+					[]string{"Refuted candidate 1: callers always initialize the map"}, nil), nil
+			}
+			return structuredResult(review.VerdictChangesRequested, "Blocking issue.", []review.Finding{mainFinding}, nil, nil), nil
+		},
+	}
+	engine := testVerificationEngine(t, backend, Options{})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if outcome.Result.Verdict == review.VerdictChangesRequested || len(outcome.Result.Findings) != 0 {
+		t.Fatalf("stale blocking result: %+v", outcome.Result)
+	}
+	if outcome.Result.Summary != "Verified as false positive." {
+		t.Fatalf("summary was not updated from verifier result: %q", outcome.Result.Summary)
+	}
+}
+
 func TestVerificationRequiresReadOnlyBackendAndSeparateAutoFixResolver(t *testing.T) {
 	primary := &fakeBackend{
 		id: "opencode",
@@ -391,5 +416,58 @@ func TestVerificationActionResumeUsesReadOnlyBackend(t *testing.T) {
 	}
 	if len(outcome.Result.Findings) != 0 {
 		t.Fatalf("refuted finding was not removed: %+v", outcome.Result.Findings)
+	}
+}
+
+func TestVerificationUsesProfileOptInUnlessRunOverrides(t *testing.T) {
+	enabled := true
+	profile := provider.ResolvedProfile{
+		Provider:       "deepseek",
+		Model:          "deepseek/deepseek-flash",
+		VerifyFindings: &enabled,
+	}
+	mainFinding := verificationFinding(2, review.SeverityHigh, "nil map write")
+	backend := &fakeBackend{
+		id: "opencode",
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			if isVerificationRequest(request) {
+				return structuredResult(review.VerdictComment, "Refuted.", nil,
+					[]string{"Refuted candidate 1: test covers it"}, nil), nil
+			}
+			return structuredResult(review.VerdictChangesRequested, "Issue.", []review.Finding{mainFinding}, nil, nil), nil
+		},
+	}
+	engine := testVerificationEngine(t, backend, Options{Profile: &profile})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+		Profile: &profile,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run profile opt-in: %v", err)
+	}
+	if backend.callCount() != 2 || len(outcome.Result.Findings) != 0 {
+		t.Fatalf("profile opt-in calls=%d findings=%+v", backend.callCount(), outcome.Result.Findings)
+	}
+	if outcome.Result.Verdict == review.VerdictChangesRequested {
+		t.Fatalf("refuted primary finding kept stale blocking verdict: %+v", outcome.Result)
+	}
+
+	// An explicit run-level false disables the profile opt-in.
+	backend2 := &fakeBackend{
+		id: "opencode",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return structuredResult(review.VerdictChangesRequested, "Issue.", []review.Finding{mainFinding}, nil, nil), nil
+		},
+	}
+	engine2 := testVerificationEngine(t, backend2, Options{Profile: &profile})
+	_, err = engine2.Run(context.Background(), sampleRequest(), RunOptions{
+		Profile:           &profile,
+		VerifyFindings:    false,
+		VerifyFindingsSet: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Run explicit disable: %v", err)
+	}
+	if backend2.callCount() != 1 {
+		t.Fatalf("explicit disable calls = %d, want 1", backend2.callCount())
 	}
 }

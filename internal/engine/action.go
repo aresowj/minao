@@ -112,6 +112,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		return nil, err
 	}
 	applyProfileLimits(&opts, profile)
+	applyProfileVerifyFindings(&opts, profile)
 	if profile != nil {
 		canonical := profile.profile.Clone()
 		opts.Profile = &canonical

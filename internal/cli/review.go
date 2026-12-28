@@ -150,18 +150,19 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	repoProvider, repoModel := cfg.RepoOverride()
 	verifyFindings := cfg.Settings.VerifyFindings != nil && *cfg.Settings.VerifyFindings
 	runOpts := engine.RunOptions{
-		ExplicitProvider: opts.Provider,
-		ExplicitModel:    opts.Model,
-		RepoProvider:     repoProvider,
-		RepoModel:        repoModel,
-		Profile:          profile,
-		ProfileName:      profileName,
-		VerifyFindings:   verifyFindings,
-		DryRun:           opts.DryRun,
-		AuthorizePublish: opts.Publish,
-		AutoFix:          prepared.fix.state.enabled,
-		FixAuthorized:    prepared.fix.state.enabled,
-		FixGrant:         prepared.fix.state.grant,
+		ExplicitProvider:  opts.Provider,
+		ExplicitModel:     opts.Model,
+		RepoProvider:      repoProvider,
+		RepoModel:         repoModel,
+		Profile:           profile,
+		ProfileName:       profileName,
+		VerifyFindings:    verifyFindings,
+		VerifyFindingsSet: true,
+		DryRun:            opts.DryRun,
+		AuthorizePublish:  opts.Publish,
+		AutoFix:           prepared.fix.state.enabled,
+		FixAuthorized:     prepared.fix.state.enabled,
+		FixGrant:          prepared.fix.state.grant,
 	}
 	outcome, runErr := eng.Run(ctx, prepared.request, runOpts, observer)
 	if runErr == nil && opts.DryRun && outcome.Preview != nil {

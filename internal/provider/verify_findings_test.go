@@ -64,7 +64,50 @@ func TestVerifyFindingsRequiresV2AndMergesWithPrecedence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load plain profile: %v", err)
 	}
-	if plain.Settings.VerifyFindings == nil || *plain.Settings.VerifyFindings {
-		t.Fatalf("plain profile verifyFindings = %v, want false", plain.Settings.VerifyFindings)
+	if plain.Settings.VerifyFindings == nil || !*plain.Settings.VerifyFindings {
+		t.Fatalf("plain profile verifyFindings = %v, want inherited true", plain.Settings.VerifyFindings)
+	}
+	disabledExplicit := false
+	explicitOff, err := Load(LoadOptions{ConfigDir: dir, Explicit: Settings{VerifyFindings: &disabledExplicit}})
+	if err != nil {
+		t.Fatalf("Load explicit false: %v", err)
+	}
+	if explicitOff.Settings.VerifyFindings == nil || *explicitOff.Settings.VerifyFindings {
+		t.Fatalf("explicit false verifyFindings = %v, want false", explicitOff.Settings.VerifyFindings)
+	}
+
+	// A lower trusted layer enabling verification is preserved when a higher
+	// layer selects a profile that omits verifyFindings.
+	personalDir := t.TempDir()
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 2,
+	  "provider": "deepseek",
+	  "model": "deepseek/deepseek-flash",
+	  "verifyFindings": true
+	}`)
+	projectRoot := t.TempDir()
+	writeTestFile(t, projectConfigPath(projectRoot), `{
+	  "version": 2,
+	  "profile": "plain",
+	  "profiles": {
+	    "plain": {
+	      "provider": "openrouter",
+	      "model": "openrouter/deepseek/deepseek-v4.1-flash"
+	    }
+	  }
+	}`)
+	inherited, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("Load inherited profile: %v", err)
+	}
+	if inherited.Settings.VerifyFindings == nil || !*inherited.Settings.VerifyFindings {
+		t.Fatalf("selected profile erased inherited verifyFindings: %v", inherited.Settings.VerifyFindings)
+	}
+	if inherited.Settings.Provider != "openrouter" {
+		t.Fatalf("selected profile provider = %q, want openrouter", inherited.Settings.Provider)
 	}
 }

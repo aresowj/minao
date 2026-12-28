@@ -188,6 +188,10 @@ func (e *Engine) verifyFindings(state verificationState, parsed review.Execution
 	}
 	parsed.Findings = updated
 	parsed.Limitations = limitations
+	parsed.Verdict = verified.Verdict
+	if strings.TrimSpace(verified.Summary) != "" {
+		parsed.Summary = verified.Summary
+	}
 	return parsed, []review.Attempt{attempt}, nil
 }
 

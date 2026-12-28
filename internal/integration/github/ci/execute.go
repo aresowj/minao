@@ -277,16 +277,17 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		}
 	}
 	runOpts := engine.RunOptions{
-		Profile:          profile,
-		ProfileName:      profileName,
-		VerifyFindings:   state.VerifyFindings,
-		Check:            provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
-		StepBudget:       stepBudget,
-		TimeoutOverride:  req.TimeoutOverride,
-		AuthorizePublish: true,
-		AutoFix:          !actionMode && state.AutoFix && snapshot.FixEnabled(),
-		FixAuthorized:    !actionMode && fixAuth.Authorized,
-		FixGrant:         state.FixGrant,
+		Profile:           profile,
+		ProfileName:       profileName,
+		VerifyFindings:    state.VerifyFindings,
+		VerifyFindingsSet: true,
+		Check:             provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
+		StepBudget:        stepBudget,
+		TimeoutOverride:   req.TimeoutOverride,
+		AuthorizePublish:  true,
+		AutoFix:           !actionMode && state.AutoFix && snapshot.FixEnabled(),
+		FixAuthorized:     !actionMode && fixAuth.Authorized,
+		FixGrant:          state.FixGrant,
 	}
 	if !state.ProfileRoute {
 		runOpts.ExplicitProvider = state.Provider

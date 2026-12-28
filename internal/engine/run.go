@@ -29,6 +29,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
 	}
 	applyProfileLimits(&opts, profile)
+	applyProfileVerifyFindings(&opts, profile)
 	if opts.MaxAttempts == 0 {
 		opts.MaxAttempts = DefaultMaxAttempts
 	}

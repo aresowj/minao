@@ -324,12 +324,11 @@ func Load(opts LoadOptions) (Config, error) {
 		if !ok {
 			return Settings{}, fmt.Errorf("selected profile %q is not defined", trimmed)
 		}
-		verifyFindings := resolved.VerifyFindings != nil && *resolved.VerifyFindings
 		return mergeSettings(base, Settings{
 			Provider:       resolved.Provider,
 			Model:          resolved.Model,
 			Effort:         resolved.Effort,
-			VerifyFindings: boolPointer(verifyFindings),
+			VerifyFindings: cloneBoolPointer(resolved.VerifyFindings),
 		}), nil
 	}
 
@@ -426,12 +425,11 @@ func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
 			return Config{}, err
 		}
 		if profile != nil {
-			verifyFindings := profile.VerifyFindings != nil && *profile.VerifyFindings
 			merged = mergeSettings(merged, Settings{
 				Provider:       profile.Provider,
 				Model:          profile.Model,
 				Effort:         profile.Effort,
-				VerifyFindings: boolPointer(verifyFindings),
+				VerifyFindings: cloneBoolPointer(profile.VerifyFindings),
 			})
 			if strings.TrimSpace(profile.Provider) != "" || strings.TrimSpace(profile.Model) != "" {
 				providerFromProfile = true
@@ -652,10 +650,6 @@ func cloneBoolPointer(value *bool) *bool {
 	}
 	copied := *value
 	return &copied
-}
-
-func boolPointer(value bool) *bool {
-	return &value
 }
 
 func mergeSettings(base, overlay Settings) Settings {
