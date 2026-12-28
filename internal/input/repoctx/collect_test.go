@@ -13,6 +13,7 @@ type fakeTree struct {
 	listCalls int
 	readCalls int
 	readLimit int64
+	readPaths []string
 }
 
 func (t *fakeTree) Label() string { return t.label }
@@ -36,6 +37,7 @@ func (t *fakeTree) Read(ctx context.Context, p string, maxBytes int64) ([]byte, 
 	}
 	t.readCalls++
 	t.readLimit = maxBytes
+	t.readPaths = append(t.readPaths, p)
 	data, ok := t.files[p]
 	if !ok {
 		return nil, false, ErrNotFound
@@ -46,12 +48,11 @@ func (t *fakeTree) Read(ctx context.Context, p string, maxBytes int64) ([]byte, 
 	return []byte(data), false, nil
 }
 
-func collectResult(t *testing.T, tree FileTree, files []string, diff string, limits Limits) Result {
+func collectResult(t *testing.T, tree FileTree, files []string, limits Limits) Result {
 	t.Helper()
 	result, err := Collect(context.Background(), Request{
 		Tree:         tree,
 		ChangedFiles: files,
-		Diff:         diff,
 		Limits:       limits,
 	})
 	if err != nil {
@@ -69,38 +70,7 @@ func blockByPrefix(result Result, prefix string) (string, string, bool) {
 	return "", "", false
 }
 
-func TestParseUnifiedDiffPreservesLinesStartingWithHeaderMarkers(t *testing.T) {
-	diff := `diff --git a/a.go b/a.go
---- a/a.go
-+++ b/a.go
-@@ -1,2 +1,2 @@
- package a
---- old marker
-+++ new marker
-`
-	files := parseUnifiedDiff(diff)
-	fd, ok := files["a.go"]
-	if !ok {
-		t.Fatalf("parseUnifiedDiff missing a.go: %+v", files)
-	}
-	if !fd.addedLines[2] || len(fd.addedText) != 1 || fd.addedText[0] != "++ new marker" {
-		t.Fatalf("added marker line was misparsed: %+v", fd)
-	}
-	if len(fd.removedText) != 1 || fd.removedText[0] != "-- old marker" {
-		t.Fatalf("removed marker line was misparsed: %+v", fd)
-	}
-}
-
-func TestParseUnifiedDiffTreatsTrailingContextAsComplete(t *testing.T) {
-	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-old\n+new\n"
-	files := parseUnifiedDiff(diff)
-	fd, ok := files["a.go"]
-	if !ok || !fd.addedLines[1] || len(fd.removedText) != 1 || fd.removedText[0] != "old" {
-		t.Fatalf("parseUnifiedDiff = %+v", files)
-	}
-}
-
-func TestCollectIncludesBoundedRelatedDefinitionsCallersTestsAndConfig(t *testing.T) {
+func TestCollectIncludesNearbyTestsAndRelatedConfigs(t *testing.T) {
 	tree := &fakeTree{
 		label: "staged Git index (not the working tree)",
 		files: map[string]string{
@@ -113,62 +83,38 @@ type Widget struct {
 func (w *Widget) Render() string {
 	return w.Name
 }
-
-func CreateWidget(name string) *Widget {
-	return &Widget{Name: name}
-}
 `,
 			"internal/app/other.go": `package app
 
-type Other struct{}
-
-func (o *Other) Render() string {
-	return "other"
-}
+func Other() string { return "other" }
 `,
 			"internal/app/caller.go": `package app
 
 func UseWidget() string {
-	w := CreateWidget("x")
-	return w.Render()
+	return (&Widget{Name: "x"}).Render()
 }
 `,
 			"internal/app/widget_test.go": `package app
 
 import "testing"
 
-func TestCreateWidget(t *testing.T) {
-	if CreateWidget("x").Name != "x" {
-		t.Fatal("unexpected name")
+func TestWidgetRender(t *testing.T) {
+	if (&Widget{Name: "x"}).Render() != "x" {
+		t.Fatal("unexpected render")
 	}
 }
 `,
 			"schemas/widget.schema.json": `{
   "properties": {
-    "Widget": {"type": "string"},
-    "CreateWidget": {"type": "object"}
+    "Widget": {"type": "string"}
   }
 }
 `,
 			".env":        "SECRET_TOKEN=repoctx-secret-canary\n",
-			"vendor/x.go": "package vendor\nfunc CreateWidget() {}\n",
+			"vendor/x.go": "package vendor\nfunc Widget() {}\n",
 		},
 	}
-	diff := "diff --git a/internal/app/widget.go b/internal/app/widget.go\n" +
-		"--- a/internal/app/widget.go\n" +
-		"+++ b/internal/app/widget.go\n" +
-		"@@ -5,6 +5,12 @@ type Widget struct {\n" +
-		" \tName string\n" +
-		" }\n" +
-		" \n" +
-		"+func (w *Widget) Render() string {\n" +
-		"+\treturn w.Name\n" +
-		"+}\n" +
-		"+\n" +
-		" func CreateWidget(name string) *Widget {\n" +
-		" \treturn &Widget{Name: name}\n" +
-		" }\n"
-	result := collectResult(t, tree, []string{"internal/app/widget.go"}, diff, Limits{})
+	result := collectResult(t, tree, []string{"internal/app/widget.go"}, Limits{})
 	var labels []string
 	for _, block := range result.Blocks {
 		labels = append(labels, block.Label)
@@ -179,20 +125,22 @@ func TestCreateWidget(t *testing.T) {
 	if len(result.Blocks) == 0 {
 		t.Fatal("expected repository context blocks")
 	}
-	if _, text, ok := blockByPrefix(result, "repo:definition:"); !ok || !strings.Contains(text, "internal/app/other.go") || !strings.Contains(text, "Render") {
-		t.Fatalf("definition blocks = %v\nresult = %+v", labels, result)
+	if _, text, ok := blockByPrefix(result, "repo:test:internal/app/widget_test.go"); !ok || !strings.Contains(text, "TestWidgetRender") {
+		t.Fatalf("test block missing: %v\nresult = %+v", labels, result)
 	}
-	if _, text, ok := blockByPrefix(result, "repo:caller:"); !ok || !strings.Contains(text, "internal/app/caller.go") || !strings.Contains(text, "UseWidget") {
-		t.Fatalf("caller blocks = %v\nresult = %+v", labels, result)
-	}
-	if _, text, ok := blockByPrefix(result, "repo:test:"); !ok || !strings.Contains(text, "TestCreateWidget") {
-		t.Fatalf("test blocks = %v\nresult = %+v", labels, result)
-	}
-	if _, text, ok := blockByPrefix(result, "repo:config:"); !ok || !strings.Contains(text, "widget.schema.json") {
-		t.Fatalf("config blocks = %v\nresult = %+v", labels, result)
+	if _, text, ok := blockByPrefix(result, "repo:config:schemas/widget.schema.json"); !ok || !strings.Contains(text, "Widget") {
+		t.Fatalf("config block missing: %v\nresult = %+v", labels, result)
 	}
 	if _, text, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(text, "staged Git index") || !strings.Contains(text, "Analyzed changed files: 1") {
 		t.Fatalf("coverage block missing/incorrect: %q", text)
+	}
+	for _, forbidden := range []string{"repo:caller:", "repo:definition:", "repo:callee:"} {
+		if strings.Contains(strings.Join(labels, "\n"), forbidden) {
+			t.Fatalf("symbol-search context unexpectedly included %s: %v", forbidden, labels)
+		}
+	}
+	if strings.Contains(strings.Join(labels, "\n"), "caller.go") || strings.Contains(strings.Join(labels, "\n"), "other.go") {
+		t.Fatalf("unrelated source file appeared in labels: %v", labels)
 	}
 	if strings.Contains(strings.Join(labels, "\n"), "vendor/") {
 		t.Fatalf("excluded vendor file appeared in labels: %v", labels)
@@ -202,46 +150,47 @@ func TestCreateWidget(t *testing.T) {
 			t.Fatalf("secret path appeared in context: %+v", block)
 		}
 	}
+	for _, readPath := range tree.readPaths {
+		if readPath != "internal/app/widget_test.go" && readPath != "schemas/widget.schema.json" {
+			t.Fatalf("collector read unexpected path %q: %v", readPath, tree.readPaths)
+		}
+	}
 }
 
-func TestCollectCalleesAndLimitsReportCoverage(t *testing.T) {
+func TestCollectLimitsAndCoverageOmittedOrderIsDeterministic(t *testing.T) {
 	tree := &fakeTree{
 		label: "pinned commit abc",
 		files: map[string]string{
-			"a.go": "package a\nfunc Changed() int { return helper() }\n",
-			"b.go": "package a\nfunc helper() int { return 1 }\n",
-			"c.go": "package a\nfunc Other() int { return Changed() }\n",
+			"widget.go":                   "package x\nfunc Widget() {}\n",
+			"widget_test.go":              "package x\nfunc TestWidget() {}\n",
+			"widget_tests.go":             "package x\nfunc TestWidgetExtra() {}\n",
+			"config/widget.schema.json":   `{"title":"Widget"}`,
+			"config/widget.config.yaml":   "widget: true\n",
+			"config/widget-settings.json": `{"widget": true}`,
 		},
 	}
-	diff := `diff --git a/a.go b/a.go
---- a/a.go
-+++ b/a.go
-@@ -1,1 +1,1 @@
--package a
-+package a
-+func Changed() int { return helper() }
-`
-	result := collectResult(t, tree, []string{"a.go"}, diff, Limits{MaxContextBytes: 2200, MaxRelatedFiles: 1, MaxSnippetLines: 4})
-	if _, text, ok := blockByPrefix(result, "repo:callee:"); !ok || !strings.Contains(text, "helper") {
-		t.Fatalf("callee block missing: %+v", result)
+	result := collectResult(t, tree, []string{"widget.go"}, Limits{MaxRelatedFiles: 1})
+	_, coverage, ok := blockByPrefix(result, "repo:coverage")
+	if !ok {
+		t.Fatalf("missing coverage: %+v", result)
 	}
-	foundLimit := false
-	for _, lim := range result.Limitations {
-		if strings.Contains(lim, "limit") || strings.Contains(lim, "Omitted") || strings.Contains(lim, "truncated") {
-			foundLimit = true
-		}
+	testLine := strings.Index(coverage, "Omitted test files due to context limits:")
+	configLine := strings.Index(coverage, "Omitted config files due to context limits:")
+	if testLine < 0 || configLine < 0 {
+		t.Fatalf("coverage missing omitted category lines: %q", coverage)
 	}
-	if !foundLimit {
-		t.Fatalf("expected limit limitation, got %+v", result.Limitations)
+	if testLine > configLine {
+		t.Fatalf("omitted categories not in category order: %q", coverage)
 	}
-	if _, text, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(text, "Omitted") {
-		t.Fatalf("coverage did not report omissions: %q", text)
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "omitted") || !strings.Contains(joined, "limit") {
+		t.Fatalf("expected omission limitation, got %+v", result.Limitations)
 	}
 }
 
 func TestCollectNoChangedFilesReportsCoverageAndSecretPathsAreSkipped(t *testing.T) {
 	tree := &fakeTree{label: "pinned commit", files: map[string]string{"a.go": "package a"}}
-	result := collectResult(t, tree, []string{".env", "vendor/x.go"}, "", Limits{})
+	result := collectResult(t, tree, []string{".env", "vendor/x.go"}, Limits{})
 	if tree.listCalls != 0 || tree.readCalls != 0 {
 		t.Fatalf("clean or sensitive scope still read tree: list=%d read=%d", tree.listCalls, tree.readCalls)
 	}
@@ -258,17 +207,16 @@ func TestCollectContextByteLimitIsBounded(t *testing.T) {
 	big.WriteString("package big\n")
 	filler := strings.Repeat("x", 180)
 	for i := 0; i < 100; i++ {
-		big.WriteString("func Caller" + string(rune('A'+i%26)) + "() { Target(); /* " + filler + " */ }\n")
+		big.WriteString("func TestBig" + string(rune('A'+i%26)) + "() { /* " + filler + " */ }\n")
 	}
 	tree := &fakeTree{
 		label: "index",
 		files: map[string]string{
-			"changed.go": "package big\nfunc Target() {}\n",
-			"caller.go":  big.String(),
+			"changed.go":      "package big\nfunc Target() {}\n",
+			"changed_test.go": big.String(),
 		},
 	}
-	diff := "diff --git a/changed.go b/changed.go\n--- a/changed.go\n+++ b/changed.go\n@@ -1,1 +1,2 @@\n package big\n+func Target() {}\n"
-	result := collectResult(t, tree, []string{"changed.go"}, diff, Limits{MaxContextBytes: 1024})
+	result := collectResult(t, tree, []string{"changed.go"}, Limits{MaxContextBytes: 1024})
 	total := 0
 	for _, block := range result.Blocks {
 		total += len(block.Label) + len(block.Text)
@@ -287,67 +235,15 @@ func TestCollectContextByteLimitIsBounded(t *testing.T) {
 	}
 }
 
-func TestCollectSnippetTruncationIsReportedInLimitationsAndCoverage(t *testing.T) {
-	tree := &fakeTree{
-		label: "index",
-		files: map[string]string{
-			"changed.go": "package x\nfunc Target() {}\n",
-			"caller.go": `package x
-func A() { Target() }
-// gap 1
-// gap 2
-// gap 3
-// gap 4
-func B() { Target() }
-// gap 5
-// gap 6
-// gap 7
-// gap 8
-func C() { Target() }
-// gap 9
-// gap 10
-// gap 11
-// gap 12
-func D() { Target() }
-`,
-		},
-	}
-	diff := "diff --git a/changed.go b/changed.go\n--- a/changed.go\n+++ b/changed.go\n@@ -1,1 +1,2 @@\n package x\n+func Target() {}\n"
-
-	// Anchor limit: more matching locations than MaxSnippetsPerFile.
-	result := collectResult(t, tree, []string{"changed.go"}, diff, Limits{MaxSnippetsPerFile: 1, MaxSnippetLines: 4})
-	joinedLimits := strings.Join(result.Limitations, "\n")
-	if !strings.Contains(joinedLimits, "matched location") || !strings.Contains(joinedLimits, "snippet limit") {
-		t.Fatalf("anchor truncation limitation missing: %+v", result.Limitations)
-	}
-	if _, coverage, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(coverage, "Snippet anchor limit truncated 1") {
-		t.Fatalf("coverage missing anchor truncation: %q", coverage)
-	}
-
-	// Line cap: four non-overlapping anchors with maxLines = MaxSnippetLines*2.
-	result = collectResult(t, tree, []string{"changed.go"}, diff, Limits{MaxSnippetsPerFile: 4, MaxSnippetLines: 2})
-	joinedLimits = strings.Join(result.Limitations, "\n")
-	if !strings.Contains(joinedLimits, "excerpt output at the") || !strings.Contains(joinedLimits, "line limit") {
-		t.Fatalf("snippet line truncation limitation missing: %+v", result.Limitations)
-	}
-	if _, text, ok := blockByPrefix(result, "repo:caller:caller.go"); !ok || !strings.Contains(text, "more matches omitted") {
-		t.Fatalf("caller block missing line-cap marker: %q", text)
-	}
-	if _, coverage, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(coverage, "Snippet line limit truncated 1") {
-		t.Fatalf("coverage missing line truncation: %q", coverage)
-	}
-}
-
 func TestCollectSnippetLineByteTruncationIsReported(t *testing.T) {
 	tree := &fakeTree{
 		label: "index",
 		files: map[string]string{
-			"changed.go": "package x\nfunc Target() {}\n",
-			"caller.go":  "package x\nfunc Caller() { Target(); /* " + strings.Repeat("z", 400) + " */ }\n",
+			"changed.go":      "package x\nfunc Target() {}\n",
+			"changed_test.go": "package x\nfunc TestTarget() { /* " + strings.Repeat("z", 400) + " */ }\n",
 		},
 	}
-	diff := "diff --git a/changed.go b/changed.go\n--- a/changed.go\n+++ b/changed.go\n@@ -1,1 +1,2 @@\n package x\n+func Target() {}\n"
-	result := collectResult(t, tree, []string{"changed.go"}, diff, Limits{})
+	result := collectResult(t, tree, []string{"changed.go"}, Limits{})
 	joined := strings.Join(result.Limitations, "\n")
 	if !strings.Contains(joined, "excerpt line") || !strings.Contains(joined, "300-byte line limit") {
 		t.Fatalf("snippet line byte truncation limitation missing: %+v", result.Limitations)
@@ -355,8 +251,30 @@ func TestCollectSnippetLineByteTruncationIsReported(t *testing.T) {
 	if _, coverage, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(coverage, "Snippet line byte limit truncated 1") {
 		t.Fatalf("coverage missing snippet line byte truncation: %q", coverage)
 	}
-	if _, text, ok := blockByPrefix(result, "repo:caller:caller.go"); !ok || strings.Contains(text, strings.Repeat("z", 350)) {
-		t.Fatalf("caller excerpt was not truncated at the line byte limit: %q", text)
+	if _, text, ok := blockByPrefix(result, "repo:test:changed_test.go"); !ok || strings.Contains(text, strings.Repeat("z", 350)) {
+		t.Fatalf("test excerpt was not truncated at the line byte limit: %q", text)
+	}
+}
+
+func TestCollectSkipsOversizedAndBinaryRelatedFiles(t *testing.T) {
+	tree := &fakeTree{
+		label: "index",
+		files: map[string]string{
+			"changed.go":          "package x\n",
+			"changed_test.go":     strings.Repeat("x", 200),
+			"config/changed.json": "{\x00}",
+		},
+	}
+	result := collectResult(t, tree, []string{"changed.go"}, Limits{MaxFileBytes: 64})
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "larger than") || !strings.Contains(joined, "unreadable or binary") {
+		t.Fatalf("expected size/binary limitations, got %+v", result.Limitations)
+	}
+	if _, _, ok := blockByPrefix(result, "repo:test:"); ok {
+		t.Fatalf("oversized test file included: %+v", result.Blocks)
+	}
+	if _, _, ok := blockByPrefix(result, "repo:config:"); ok {
+		t.Fatalf("binary config file included: %+v", result.Blocks)
 	}
 }
 

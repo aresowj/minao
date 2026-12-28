@@ -160,7 +160,6 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			func(context.Context) (repoctx.ChangeSet, error) {
 				return repoctx.ChangeSet{
 					Files: append([]string(nil), source.scope.Changes.Files...),
-					Diff:  source.scope.Changes.Diff,
 				}, nil
 			},
 			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {

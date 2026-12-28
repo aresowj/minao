@@ -229,7 +229,7 @@ type PrepareOptions struct {
 	// change target.
 	Reviewers []string `json:"reviewers,omitempty"`
 	// RepositoryContext explicitly opts in to sharing bounded related
-	// repository context (definitions, callers, tests, configs/schemas) beyond
+	// repository context (nearby tests and configs/schemas) beyond
 	// the review diff. It defaults to false for privacy.
 	RepositoryContext bool `json:"repository_context,omitempty"`
 }

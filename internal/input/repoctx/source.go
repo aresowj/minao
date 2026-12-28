@@ -65,7 +65,6 @@ func (s repoContextInput) Collect(ctx context.Context, request review.ReviewRequ
 	result, err := Collect(ctx, Request{
 		Tree:         fileTree,
 		ChangedFiles: changeSet.Files,
-		Diff:         changeSet.Diff,
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {

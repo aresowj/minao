@@ -22,6 +22,18 @@ func (w *Widget) Render() string { return "base" }
 
 func Use(w *Widget) string { return w.Render() }
 `,
+		"internal/widget/widget_test.go": `package widget
+
+// BASE_TEST_MARKER
+import "testing"
+
+func TestRender(t *testing.T) { _ = (&Widget{}).Render() }
+`,
+		"schemas/widget.schema.json": `{
+  "title": "BASE_CONFIG_MARKER",
+  "properties": {"Widget": {"type": "string"}}
+}
+`,
 	}, "base")
 	repo.writeFile("internal/widget/widget.go", `package widget
 
@@ -33,6 +45,8 @@ func (w *Widget) Render() string { return w.Name }
 	// Dirty the checkout after staging; context must come from the index.
 	repo.writeFile("internal/widget/widget.go", "package widget\n// DIRTY_INDEX_CANARY\n")
 	repo.writeFile("internal/widget/caller.go", "package widget\n// DIRTY_CALLER_CANARY\n")
+	repo.writeFile("internal/widget/widget_test.go", "package widget\n// DIRTY_TEST_CANARY\n")
+	repo.writeFile("schemas/widget.schema.json", `{"DIRTY_CONFIG_CANARY": true}`)
 
 	preparer := NewPreparer(Options{RepoDir: repo.dir, TempParent: t.TempDir()})
 	prepared, err := preparer.Prepare(context.Background(), gitTarget(app.GitModeStaged, ""), app.PrepareOptions{
@@ -57,11 +71,16 @@ func (w *Widget) Render() string { return w.Name }
 	for _, block := range collected.Text {
 		all += block.Label + "\n" + block.Text + "\n"
 	}
-	if strings.Contains(all, "DIRTY_INDEX_CANARY") || strings.Contains(all, "DIRTY_CALLER_CANARY") {
+	if strings.Contains(all, "DIRTY_INDEX_CANARY") || strings.Contains(all, "DIRTY_CALLER_CANARY") ||
+		strings.Contains(all, "DIRTY_TEST_CANARY") || strings.Contains(all, "DIRTY_CONFIG_CANARY") {
 		t.Fatalf("staged context leaked dirty checkout:\n%s", all)
 	}
-	if !strings.Contains(all, "repo:caller:internal/widget/caller.go") || !strings.Contains(all, "w.Render()") {
-		t.Fatalf("staged related caller missing: %+v", collected.Text)
+	if !strings.Contains(all, "repo:test:internal/widget/widget_test.go") || !strings.Contains(all, "BASE_TEST_MARKER") ||
+		!strings.Contains(all, "repo:config:schemas/widget.schema.json") || !strings.Contains(all, "BASE_CONFIG_MARKER") {
+		t.Fatalf("staged nearby test/config missing: %+v", collected.Text)
+	}
+	if strings.Contains(all, "repo:caller:") {
+		t.Fatalf("symbol-search context unexpectedly present: %+v", collected.Text)
 	}
 	if !strings.Contains(all, "repo:coverage") {
 		t.Fatalf("staged repo coverage missing: %+v", collected.Text)

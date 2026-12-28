@@ -19,21 +19,14 @@ const (
 	DefaultMaxContextBytes int64 = 64 * 1024
 	// DefaultMaxFileBytes bounds one repository file read.
 	DefaultMaxFileBytes int64 = 128 * 1024
-	// DefaultMaxFilesListed bounds the repository file listing used for search.
+	// DefaultMaxFilesListed bounds the repository file listing used to locate
+	// nearby tests and related configs.
 	DefaultMaxFilesListed = 4000
-	// DefaultMaxScanBytes bounds total bytes read while searching related files.
-	DefaultMaxScanBytes int64 = 8 * 1024 * 1024
-	// DefaultMaxScanFiles bounds the number of candidate files inspected.
-	DefaultMaxScanFiles = 800
-	// DefaultMaxSymbols bounds distinct symbols extracted and searched.
-	DefaultMaxSymbols = 32
 	// DefaultMaxRelatedFiles bounds related files included in context.
 	DefaultMaxRelatedFiles = 16
-	// DefaultMaxSnippetLines bounds lines shown for one match window.
+	// DefaultMaxSnippetLines bounds lines shown for each related-file excerpt.
 	DefaultMaxSnippetLines = 16
-	// DefaultMaxSnippetsPerFile bounds match windows rendered for one file.
-	DefaultMaxSnippetsPerFile = 4
-	// DefaultMaxChangedFiles bounds changed files analyzed for symbols.
+	// DefaultMaxChangedFiles bounds changed files considered for related context.
 	DefaultMaxChangedFiles = 40
 
 	defaultMaxLimitations = 32
@@ -54,37 +47,28 @@ type FileTree interface {
 // ChangeSet is the changed-file scope used to focus repository context.
 type ChangeSet struct {
 	Files []string
-	Diff  string
 }
 
 // Limits bounds repository context collection. A zero field selects its
 // default; negative values are rejected.
 type Limits struct {
-	MaxContextBytes    int64
-	MaxFileBytes       int64
-	MaxFilesListed     int
-	MaxScanBytes       int64
-	MaxScanFiles       int
-	MaxSymbols         int
-	MaxRelatedFiles    int
-	MaxSnippetLines    int
-	MaxSnippetsPerFile int
-	MaxChangedFiles    int
+	MaxContextBytes int64
+	MaxFileBytes    int64
+	MaxFilesListed  int
+	MaxRelatedFiles int
+	MaxSnippetLines int
+	MaxChangedFiles int
 }
 
 // DefaultLimits returns the default bounded collection limits.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxContextBytes:    DefaultMaxContextBytes,
-		MaxFileBytes:       DefaultMaxFileBytes,
-		MaxFilesListed:     DefaultMaxFilesListed,
-		MaxScanBytes:       DefaultMaxScanBytes,
-		MaxScanFiles:       DefaultMaxScanFiles,
-		MaxSymbols:         DefaultMaxSymbols,
-		MaxRelatedFiles:    DefaultMaxRelatedFiles,
-		MaxSnippetLines:    DefaultMaxSnippetLines,
-		MaxSnippetsPerFile: DefaultMaxSnippetsPerFile,
-		MaxChangedFiles:    DefaultMaxChangedFiles,
+		MaxContextBytes: DefaultMaxContextBytes,
+		MaxFileBytes:    DefaultMaxFileBytes,
+		MaxFilesListed:  DefaultMaxFilesListed,
+		MaxRelatedFiles: DefaultMaxRelatedFiles,
+		MaxSnippetLines: DefaultMaxSnippetLines,
+		MaxChangedFiles: DefaultMaxChangedFiles,
 	}
 }
 
@@ -97,12 +81,8 @@ func (l Limits) Validate() error {
 		{"MaxContextBytes", l.MaxContextBytes},
 		{"MaxFileBytes", l.MaxFileBytes},
 		{"MaxFilesListed", int64(l.MaxFilesListed)},
-		{"MaxScanBytes", l.MaxScanBytes},
-		{"MaxScanFiles", int64(l.MaxScanFiles)},
-		{"MaxSymbols", int64(l.MaxSymbols)},
 		{"MaxRelatedFiles", int64(l.MaxRelatedFiles)},
 		{"MaxSnippetLines", int64(l.MaxSnippetLines)},
-		{"MaxSnippetsPerFile", int64(l.MaxSnippetsPerFile)},
 		{"MaxChangedFiles", int64(l.MaxChangedFiles)},
 	}
 	for _, check := range checks {
@@ -124,23 +104,11 @@ func (l Limits) normalized() Limits {
 	if l.MaxFilesListed == 0 {
 		l.MaxFilesListed = d.MaxFilesListed
 	}
-	if l.MaxScanBytes == 0 {
-		l.MaxScanBytes = d.MaxScanBytes
-	}
-	if l.MaxScanFiles == 0 {
-		l.MaxScanFiles = d.MaxScanFiles
-	}
-	if l.MaxSymbols == 0 {
-		l.MaxSymbols = d.MaxSymbols
-	}
 	if l.MaxRelatedFiles == 0 {
 		l.MaxRelatedFiles = d.MaxRelatedFiles
 	}
 	if l.MaxSnippetLines == 0 {
 		l.MaxSnippetLines = d.MaxSnippetLines
-	}
-	if l.MaxSnippetsPerFile == 0 {
-		l.MaxSnippetsPerFile = d.MaxSnippetsPerFile
 	}
 	if l.MaxChangedFiles == 0 {
 		l.MaxChangedFiles = d.MaxChangedFiles
@@ -152,7 +120,6 @@ func (l Limits) normalized() Limits {
 type Request struct {
 	Tree         FileTree
 	ChangedFiles []string
-	Diff         string
 	Limits       Limits
 }
 
@@ -162,9 +129,9 @@ type Result struct {
 	Limitations []string
 }
 
-// Collect gathers related definitions, direct callers, direct callees, tests,
-// and config/schema context for the changed files. The returned blocks are
-// untrusted labeled text and always include a repo:coverage summary.
+// Collect gathers nearby test files and related config/schema context for the
+// changed files. The returned blocks are untrusted labeled text and always
+// include a repo:coverage summary.
 func Collect(ctx context.Context, req Request) (Result, error) {
 	const op = "repoctx.Collect"
 	if ctx == nil {

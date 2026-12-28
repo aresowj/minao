@@ -197,7 +197,7 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 	})
 	if opts.RepositoryContext && !scope.Changes.Empty() {
 		source = repoctx.Wrap(source, func(context.Context) (repoctx.ChangeSet, error) {
-			return repoctx.ChangeSet{Files: append([]string(nil), scope.Changes.Files...), Diff: scope.Changes.Diff}, nil
+			return repoctx.ChangeSet{Files: append([]string(nil), scope.Changes.Files...)}, nil
 		}, func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
 			return gitinput.NewCommitTree(ctx, snapshot.Dir(), scope.HeadSHA)
 		})

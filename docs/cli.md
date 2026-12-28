@@ -68,11 +68,11 @@ Review flags:
 - `--repo-context`: explicitly opt in to bounded related repository context for
   `--changes`, `--staged`, `--base`, and `--pr` (also enabled by the trusted
   environment variable `MINAO_REPO_CONTEXT=true`). The context includes
-  relevant definitions, direct callers/callees, related tests, and related
-  config/schema excerpts as untrusted labeled text so text-only backends
-  receive the same context. `--staged` context is read from the Git index only
-  and never from the dirty checkout; `--base` and `--pr` context is pinned to
-  resolved commit IDs. Default is off to avoid expanding local file sharing.
+  nearby test files and matching config/schema excerpts as untrusted labeled
+  text so text-only backends receive the same context. `--staged` context is
+  read from the Git index only and never from the dirty checkout; `--base` and
+  `--pr` context is pinned to resolved commit IDs. Default is off to avoid
+  expanding local file sharing.
 - `--evidence <path>` (repeatable): include an explicit lint, test, or SARIF
   JSON report as bounded untrusted context. Results are filtered to changed
   files when available; malformed, missing, secret, binary, oversized, or
@@ -183,7 +183,7 @@ content):
   the trusted registry and isolated per-run prefixes.
 - Repository context: `MINAO_REPO_CONTEXT=true` is the trusted opt-in used by
   CLI review and `ci prepare` (equivalent to `--repo-context`); it shares
-  bounded related repository files beyond the diff. The reference workflow
+  bounded nearby tests and related config/schema context beyond the diff. The reference workflow
   passes `vars.MINAO_REPO_CONTEXT` only as this explicit opt-in. CI
   execute/resume accepts repeatable `--evidence <path>` for explicit bounded
   lint/test/SARIF evidence.

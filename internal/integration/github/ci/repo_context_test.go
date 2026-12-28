@@ -166,8 +166,7 @@ func TestCIRepoContextPinsPRIntentAndUsesBoundedEvidence(t *testing.T) {
 	if got := contextLabelText(collected.Text, "git:commits"); !strings.Contains(got, repo.headOID[:12]) || !strings.Contains(got, "feature: render widget name") {
 		t.Fatalf("branch commit context = %q", got)
 	}
-	if !hasContextLabelPrefix(collected.Text, "repo:caller:internal/widget/caller.go") ||
-		!hasContextLabelPrefix(collected.Text, "repo:test:internal/widget/widget_test.go") ||
+	if !hasContextLabelPrefix(collected.Text, "repo:test:internal/widget/widget_test.go") ||
 		!hasContextLabelPrefix(collected.Text, "repo:coverage") {
 		t.Fatalf("missing repository context blocks: %+v", collected.Text)
 	}

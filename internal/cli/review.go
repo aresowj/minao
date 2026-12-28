@@ -278,7 +278,7 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 				if err != nil {
 					return repoctx.ChangeSet{}, err
 				}
-				return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+				return repoctx.ChangeSet{Files: current.Files}, nil
 			},
 			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
 				if mode == gitinput.LocalStaged {
@@ -359,7 +359,7 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 				if err != nil {
 					return repoctx.ChangeSet{}, err
 				}
-				return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+				return repoctx.ChangeSet{Files: current.Files}, nil
 			},
 			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
 				return gitinput.NewCommitTree(ctx, repoDir, headOID)

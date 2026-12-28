@@ -60,6 +60,23 @@ func Use(w *Widget) string {
 	return w.Render()
 }
 `)
+	writeTargetFile(t, filepath.Join(dir, "internal/widget/widget_test.go"), `package widget
+
+import "testing"
+
+func TestRender(t *testing.T) {
+	if (&Widget{Name: "x"}).Render() != "x" {
+		t.Fatal("bad render")
+	}
+}
+`)
+	writeTargetFile(t, filepath.Join(dir, "schemas/widget.schema.json"), `{
+  "properties": {
+    "Widget": {"type": "string"},
+    "Name": {"type": "string"}
+  }
+}
+`)
 	gitCLI(t, dir, "add", "-A")
 	gitCLI(t, dir, "commit", "-qm", "widget base")
 	gitCLI(t, dir, "branch", "-M", "main")
@@ -148,9 +165,13 @@ func (w *Widget) Render() string {
 	prBody = "MUTATED PR BODY AFTER PREPARE"
 	mu.Unlock()
 	writeTargetFile(t, filepath.Join(dir, "internal/widget/caller.go"), "package widget\n// DIRTY_AFTER_PREPARE_CANARY\n")
+	writeTargetFile(t, filepath.Join(dir, "internal/widget/widget_test.go"), "package widget\n// DIRTY_AFTER_PREPARE_CANARY\n")
 	gitCLI(t, dir, "checkout", "-q", "main")
 	writeTargetFile(t, filepath.Join(dir, "internal/widget/caller.go"), "package widget\n// MAIN_ADVANCE_CANARY\n")
-	gitCLI(t, dir, "commit", "-qam", "main advance")
+	writeTargetFile(t, filepath.Join(dir, "internal/widget/widget_test.go"), "package widget\n// MAIN_ADVANCE_CANARY\n")
+	writeTargetFile(t, filepath.Join(dir, "schemas/widget.schema.json"), "{\"MAIN_ADVANCE_CANARY\": true}")
+	gitCLI(t, dir, "add", "-A")
+	gitCLI(t, dir, "commit", "-qm", "main advance")
 
 	collected, err := prepared.Source.Collect(context.Background(), prepared.Request)
 	if err != nil {
@@ -181,8 +202,12 @@ func (w *Widget) Render() string {
 	if got := targetContextText(collected.Text, "git:commits"); !strings.Contains(got, headOID[:12]) || !strings.Contains(got, "feature: render widget name") {
 		t.Fatalf("branch commits = %q", got)
 	}
-	if !targetContextHasLabelPrefix(collected.Text, "repo:caller:internal/widget/caller.go") {
-		t.Fatalf("missing related caller block: %+v", collected.Text)
+	if !targetContextHasLabelPrefix(collected.Text, "repo:test:internal/widget/widget_test.go") ||
+		!targetContextHasLabelPrefix(collected.Text, "repo:config:schemas/widget.schema.json") {
+		t.Fatalf("missing nearby test/config blocks: %+v", collected.Text)
+	}
+	if strings.Contains(allText, "repo:caller:") {
+		t.Fatalf("symbol-search context unexpectedly present: %+v", collected.Text)
 	}
 	if !targetContextHasLabelPrefix(collected.Text, "repo:coverage") {
 		t.Fatalf("missing repo coverage block: %+v", collected.Text)

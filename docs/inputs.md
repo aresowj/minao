@@ -129,25 +129,25 @@ the same supporting material as workspace-capable harnesses.
   PR descriptions, linked requirements, and branch commit summaries are
   captured at preparation time and pinned in CI phase state. `--changes`
   reads the opted-in working tree (tracked plus non-ignored untracked files).
-- **What is included:** changed-file symbols and changed-line identifiers drive
-  a bounded search for related definitions, direct callers/references, direct
-  callee definitions, matching test files, and related configs/schemas. GitHub
-  reviews also include pinned `pr:title`, `pr:description` (bounded), linked
-  same-repository issue requirements referenced by closing keywords or issue
-  URLs (bounded), and `git:commits` from the pinned range when commits exist.
-- **Blocks and coverage:** file blocks are labeled
-  `repo:definition:<path>`, `repo:caller:<path>`, `repo:callee:<path>`,
-  `repo:test:<path>`, or `repo:config:<path>` and include line-numbered
-  excerpts. A final `repo:coverage` block always reports the source view,
-  analyzed changed files, included categories, missing categories, omitted
-  files, and scan/listing truncation. Truncation or skipped requested context is
-  also reported in `ReviewContext.Limitations`, preventing unconditional
-  approval. `pr:coverage` reports pinned PR/requirement coverage notes.
+- **What is included:** nearby test files matched by repository naming
+  conventions and related config/schema files matched by changed-file name.
+  Context collection is path-based and bounded to those related files; it does
+  not parse source symbols or search for definitions, callers, or callees.
+  GitHub reviews also include pinned `pr:title`, `pr:description` (bounded),
+  linked same-repository issue requirements referenced by closing keywords or
+  issue URLs (bounded), and `git:commits` from the pinned range when commits
+  exist.
+- **Blocks and coverage:** file blocks are labeled `repo:test:<path>` or
+  `repo:config:<path>` and include line-numbered excerpts. A final
+  `repo:coverage` block always reports the source view, analyzed changed files,
+  included categories, missing categories, omitted files, and listing or
+  excerpt truncation. Truncation or skipped requested context is also reported
+  in `ReviewContext.Limitations`, preventing unconditional approval.
+  `pr:coverage` reports pinned PR/requirement coverage notes.
 - **Limits:** defaults bound rendered context to 64 KiB, each file read to
-  128 KiB, listed files to 4000, scanned candidates to 800 files / 8 MiB, 32
-  symbols, 16 related files, 16 snippet lines and 4 snippet windows per file,
-  and 40 analyzed changed files. All bounds are configurable through
-  `repoctx.Limits`, and zero selects defaults.
+  128 KiB, listed files to 4000, related files to 16 with per-category caps of
+  4, 16 excerpt lines per file, and 40 analyzed changed files. All bounds are
+  configurable through `repoctx.Limits`, and zero selects defaults.
 - **Evidence:** `--evidence <path>` (CLI review) and `--evidence <path>`
   (CI execute/resume; GitHub Actions bridge) accept explicit lint/test text
   reports and SARIF 2.1 JSON reports. Rendered evidence is bounded to 64 KiB

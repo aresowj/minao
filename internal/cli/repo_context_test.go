@@ -64,6 +64,7 @@ func Use(w *Widget) string {
 `)
 	writeCLIFile(t, filepath.Join(repo.dir, "internal/widget/widget_test.go"), `package widget
 
+// BASE_TEST_MARKER
 import "testing"
 
 func TestWidgetRender(t *testing.T) {
@@ -73,6 +74,7 @@ func TestWidgetRender(t *testing.T) {
 }
 `)
 	writeCLIFile(t, filepath.Join(repo.dir, "schemas/widget.schema.json"), `{
+  "title": "BASE_CONFIG_MARKER",
   "properties": {
     "Render": {"type": "string"},
     "Name": {"type": "string"}
@@ -82,8 +84,8 @@ func TestWidgetRender(t *testing.T) {
 	gitCLI(t, repo.dir, "add", "internal/widget", "schemas/widget.schema.json")
 	gitCLI(t, repo.dir, "commit", "-qm", "widget base")
 
-	// Stage a changed definition/test-related file, then dirty the working tree
-	// with canaries that must never enter staged context.
+	// Stage only the changed file, then dirty the working tree with canaries
+	// (including nearby tests/config) that must never enter staged context.
 	writeCLIFile(t, filepath.Join(repo.dir, "internal/widget/widget.go"), `package widget
 
 type Widget struct {
@@ -101,6 +103,11 @@ func (w *Widget) Render() string {
 	return "DIRTY_WORKTREE_CANARY"
 }
 `)
+	writeCLIFile(t, filepath.Join(repo.dir, "internal/widget/widget_test.go"), `package widget
+
+// DIRTY_TEST_CANARY
+`)
+	writeCLIFile(t, filepath.Join(repo.dir, "schemas/widget.schema.json"), `{"DIRTY_CONFIG_CANARY": true}`)
 	writeCLIFile(t, filepath.Join(repo.dir, "internal/widget/caller.go"), `package widget
 
 func Use(w *Widget) string {
@@ -164,12 +171,12 @@ func Untracked(w *Widget) string { return w.Render() }
 		}
 	}
 	joinedLabels := strings.Join(previewLabels, "\n")
-	for _, want := range []string{"repo:caller:internal/widget/caller.go", "repo:test:internal/widget/widget_test.go", "repo:coverage", "evidence:sarif:"} {
+	for _, want := range []string{"repo:test:internal/widget/widget_test.go", "repo:config:schemas/widget.schema.json", "repo:coverage", "evidence:sarif:"} {
 		if !strings.Contains(joinedLabels, want) {
 			t.Fatalf("dry-run labels missing %q:\n%s", want, joinedLabels)
 		}
 	}
-	if strings.Contains(stdout, "DIRTY_WORKTREE_CANARY") || strings.Contains(stdout, "return w.Name") || strings.Contains(stdout, "staged widget issue") {
+	if strings.Contains(stdout, "DIRTY_WORKTREE_CANARY") || strings.Contains(stdout, "DIRTY_TEST_CANARY") || strings.Contains(stdout, "return w.Name") || strings.Contains(stdout, "staged widget issue") {
 		t.Fatalf("dry-run preview leaked context content: %s", stdout)
 	}
 
@@ -189,20 +196,22 @@ func Untracked(w *Widget) string { return w.Render() }
 	req := captured[0]
 	allText := contextBlocksText(req.Context.Text)
 	labels := contextLabels(req.Context.Text)
-	if strings.Contains(allText, "DIRTY_WORKTREE_CANARY") || strings.Contains(allText, "DIRTY_CALLER_CANARY") || strings.Contains(allText, "untracked.go") {
+	if strings.Contains(allText, "DIRTY_WORKTREE_CANARY") || strings.Contains(allText, "DIRTY_CALLER_CANARY") || strings.Contains(allText, "DIRTY_TEST_CANARY") || strings.Contains(allText, "DIRTY_CONFIG_CANARY") || strings.Contains(allText, "untracked.go") {
 		t.Fatalf("staged context leaked dirty/untracked checkout content:\n%s", allText)
 	}
 	if !strings.Contains(joinText(req.Context.Text, "git:diff"), "+	return w.Name") {
 		t.Fatalf("staged diff missing staged content:\n%s", allText)
 	}
-	for _, want := range []string{"repo:caller:internal/widget/caller.go", "repo:test:internal/widget/widget_test.go", "repo:config:schemas/widget.schema.json", "repo:coverage", "evidence:sarif:results.sarif"} {
+	for _, want := range []string{"repo:test:internal/widget/widget_test.go", "repo:config:schemas/widget.schema.json", "repo:coverage", "evidence:sarif:results.sarif"} {
 		if !strings.Contains(labels, want) {
 			t.Fatalf("staged context labels missing %q:\n%s", want, labels)
 		}
 	}
-	callerText := joinText(req.Context.Text, "repo:caller:internal/widget/caller.go")
-	if !strings.Contains(callerText, "w.Render()") {
-		t.Fatalf("caller context did not use index version: %q", callerText)
+	if testText := joinText(req.Context.Text, "repo:test:internal/widget/widget_test.go"); !strings.Contains(testText, "BASE_TEST_MARKER") {
+		t.Fatalf("test context did not use index version: %q", testText)
+	}
+	if configText := joinText(req.Context.Text, "repo:config:schemas/widget.schema.json"); !strings.Contains(configText, "BASE_CONFIG_MARKER") {
+		t.Fatalf("config context did not use index version: %q", configText)
 	}
 	evidenceText := ""
 	for _, block := range req.Context.Text {
@@ -274,6 +283,17 @@ func Render() string { return "base" }
 
 func Use() string { return Render() }
 `)
+	writeCLIFile(t, filepath.Join(repo.dir, "internal/widget/widget_test.go"), `package widget
+
+// BASE_WORKTREE_TEST_MARKER
+import "testing"
+
+func TestRender(t *testing.T) {
+	if Render() != "base" {
+		t.Fatal("bad render")
+	}
+}
+`)
 	gitCLI(t, repo.dir, "add", "internal/widget")
 	gitCLI(t, repo.dir, "commit", "-qm", "widget base")
 	writeCLIFile(t, filepath.Join(repo.dir, "internal/widget/widget.go"), `package widget
@@ -297,13 +317,16 @@ func Render() string { return "WORKTREE_CHANGE_CANARY" }
 	}
 	req := backend.captured()[0]
 	labels := contextLabels(req.Context.Text)
-	if !strings.Contains(labels, "repo:caller:internal/widget/caller.go") || !strings.Contains(labels, "repo:coverage") {
+	if !strings.Contains(labels, "repo:test:internal/widget/widget_test.go") || !strings.Contains(labels, "repo:coverage") {
 		t.Fatalf("working tree repo context labels = %s", labels)
+	}
+	if strings.Contains(labels, "repo:caller:") {
+		t.Fatalf("symbol-search context unexpectedly present: %s", labels)
 	}
 	if !strings.Contains(joinText(req.Context.Text, "git:diff"), "WORKTREE_CHANGE_CANARY") {
 		t.Fatalf("working tree diff missing change: %s", contextBlocksText(req.Context.Text))
 	}
-	if !strings.Contains(joinText(req.Context.Text, "repo:caller:internal/widget/caller.go"), "Render()") {
-		t.Fatalf("working tree caller context missing: %s", contextBlocksText(req.Context.Text))
+	if !strings.Contains(joinText(req.Context.Text, "repo:test:internal/widget/widget_test.go"), "BASE_WORKTREE_TEST_MARKER") {
+		t.Fatalf("working tree test context missing: %s", contextBlocksText(req.Context.Text))
 	}
 }

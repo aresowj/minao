@@ -153,7 +153,7 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 			if err != nil {
 				return repoctx.ChangeSet{}, err
 			}
-			return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+			return repoctx.ChangeSet{Files: current.Files}, nil
 		}, treeFunc)
 	}
 	wrapped := wrapAttachments(input, target.Attachments, p.materialLimits())
@@ -227,7 +227,7 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 			if err != nil {
 				return repoctx.ChangeSet{}, err
 			}
-			return repoctx.ChangeSet{Files: current.Files, Diff: current.Diff}, nil
+			return repoctx.ChangeSet{Files: current.Files}, nil
 		}, func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
 			return gitinput.NewCommitTree(ctx, repoDir, headOID)
 		})
