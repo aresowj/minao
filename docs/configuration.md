@@ -323,6 +323,16 @@ Profile fields:
 - `attemptTimeoutSeconds`: bounded 0–86400; `0` or omitted means the legacy
   harness/provider timeout. `totalBudgetSeconds`: bounded 0–86400; `0` or
   omitted means the legacy CLI/engine step budget.
+- `blockingSeverity`: trusted minimum finding severity that deterministically
+  escalates the final verdict to `changes_requested`. Accepts `none`, `low`,
+  `medium`, `high` (default), or `critical`. Model verdicts cannot downgrade a
+  finding at or above this threshold; the engine records a limitation when it
+  escalates the verdict. `none` disables severity escalation.
+- `incompleteReview`: trusted gate for results with limitations, warnings, or
+  legacy non-structured responses. `comment` (default) downgrades a would-be
+  approval to `comment`; `fail` rejects the review as an `incomplete` error so
+  incomplete, legacy, or partly-inspected work cannot be reported as a
+  successful review. Neither mode can approve incomplete evidence.
 - Profiles cannot declare executable hooks, command paths, endpoints,
   credentials, or permission/capability changes.
 
@@ -401,11 +411,12 @@ unsafe or untrusted configuration cannot define profiles because untrusted
 project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
-semantics; version 2 adds profiles and review shell permissions. Both versions are parsed strictly, reject
-unknown fields and unsupported versions, and are documented by
-`schemas/config.schema.json`. Additive configuration fields may appear in a
-compatible way, while breaking changes require explicit versioning and
-documentation.
+semantics; version 2 adds profiles (including the trusted `blockingSeverity`
+and `incompleteReview` result gates) and review shell permissions. Both
+versions are parsed strictly, reject unknown fields and unsupported versions,
+and are documented by `schemas/config.schema.json`. Additive configuration
+fields may appear in a compatible way, while breaking changes require explicit
+versioning and documentation.
 
 `providers.json` (personal only, schema version 1 or 2) accepts `providers`
 and `aliases` only. Unknown fields and unsupported versions are errors.

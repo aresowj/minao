@@ -1116,7 +1116,8 @@ const promptFooter = `
 UNTRUSTED_REVIEW_MATERIAL_JSON_END
 
 Images listed in the attachments array are supplied separately as image files
-in the same order. Return only the final review response as Markdown.
+in the same order. Return only the final review response following the trusted
+structured output contract.
 `
 
 func renderPrompt(request review.ExecutionRequest, attachments []review.Attachment) (string, error) {
