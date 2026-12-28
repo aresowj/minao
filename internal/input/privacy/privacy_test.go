@@ -3,6 +3,7 @@ package privacy
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestPathClassificationCoversSecretsAndGeneratedPaths(t *testing.T) {
@@ -183,6 +184,98 @@ func TestRedactionPreservesLineStructureAndDiffPrefixes(t *testing.T) {
 	}
 	if !strings.Contains(redactedDiff, "+[REDACTED PRIVATE KEY]") || !strings.Contains(redactedDiff, "+after") {
 		t.Fatalf("diff redaction malformed:\n%s", redactedDiff)
+	}
+}
+
+func TestRedactContentSingleLinePrivateKeyBlockAndOtherSecrets(t *testing.T) {
+	const keyMaterial = "synthetic-inline-key-material-111"
+	const apiSecret = "synthetic-inline-api-secret-222"
+	const passwordSecret = "synthetic-inline-password-secret-333"
+	input := `{"private_key":"-----BEGIN PRIVATE KEY-----` + keyMaterial + `-----END PRIVATE KEY-----","api_key":"` + apiSecret + `","password":"` + passwordSecret + `"}`
+	redacted, changed := RedactContent(input)
+	if !changed {
+		t.Fatal("expected inline private key and sibling secrets to be redacted")
+	}
+	for _, secret := range []string{keyMaterial, apiSecret, passwordSecret} {
+		if strings.Contains(redacted, secret) {
+			t.Fatalf("inline redaction leaked %q: %q", secret, redacted)
+		}
+	}
+	if !strings.Contains(redacted, "[REDACTED") {
+		t.Fatalf("inline redaction missing marker: %q", redacted)
+	}
+	if again, changedAgain := RedactContent(redacted); changedAgain || again != redacted {
+		t.Fatalf("inline redaction is not idempotent: changed=%v\n%s", changedAgain, again)
+	}
+
+	plain := "before -----BEGIN PGP PRIVATE KEY BLOCK-----" + keyMaterial + "-----END PGP PRIVATE KEY BLOCK----- after API_KEY=" + apiSecret
+	redacted, changed = RedactContent(plain)
+	if !changed || strings.Contains(redacted, keyMaterial) || strings.Contains(redacted, apiSecret) {
+		t.Fatalf("inline block or sibling secret leaked: %q", redacted)
+	}
+	if !strings.Contains(redacted, "[REDACTED PRIVATE KEY]") || !strings.Contains(redacted, "API_KEY=[REDACTED]") ||
+		!strings.Contains(redacted, "before") || !strings.Contains(redacted, "after") {
+		t.Fatalf("inline block redaction altered surrounding content: %q", redacted)
+	}
+}
+
+func TestRedactContentUnquotedValuesWithSpacesAndShortAuthSchemes(t *testing.T) {
+	const passwordSecret = "synthetic-yaml-passphrase-111"
+	const apiSecret = "synthetic-yaml-api-value-222"
+	const basicSecret = "xy"
+	input := strings.Join([]string{
+		"password: " + passwordSecret + " with spaces in value",
+		"api_key = " + apiSecret + " trailing value",
+		"authorization: Bearer ab",
+		"proxy-authorization: Basic " + basicSecret,
+		"keep: safe value",
+	}, "\n")
+	redacted, changed := RedactContent(input)
+	if !changed {
+		t.Fatal("expected unquoted sensitive values to be redacted")
+	}
+	for _, secret := range []string{"with spaces in value", "trailing value", "Bearer ab", "Basic xy", passwordSecret, apiSecret} {
+		if strings.Contains(redacted, secret) {
+			t.Fatalf("unquoted redaction leaked %q: %q", secret, redacted)
+		}
+	}
+	for _, want := range []string{
+		"password: [REDACTED]",
+		"api_key = [REDACTED]",
+		"authorization: [REDACTED]",
+		"proxy-authorization: [REDACTED]",
+		"keep: safe value",
+	} {
+		if !strings.Contains(redacted, want) {
+			t.Fatalf("unquoted redaction missing %q: %q", want, redacted)
+		}
+	}
+	if again, changedAgain := RedactContent(redacted); changedAgain || again != redacted {
+		t.Fatalf("unquoted redaction is not idempotent: changed=%v\n%s", changedAgain, again)
+	}
+}
+
+func TestSanitizePreviewRespectsTinyBudgetsAndUTF8Boundaries(t *testing.T) {
+	content := strings.Repeat("é", 32) + "\nAPI_KEY=synthetic-preview-secret-444\n" + strings.Repeat("🙂", 16)
+	markerLen := len("[preview truncated]")
+	for _, limit := range []int{1, 2, 3, 4, 5, 7, 10, markerLen - 1, markerLen, markerLen + 1, 21} {
+		preview, changed := SanitizePreview(content, limit)
+		if len(preview) > limit {
+			t.Fatalf("SanitizePreview(limit=%d) returned %d bytes: %q", limit, len(preview), preview)
+		}
+		if !utf8.ValidString(preview) {
+			t.Fatalf("SanitizePreview(limit=%d) returned invalid UTF-8: %q", limit, preview)
+		}
+		if !changed {
+			t.Fatalf("SanitizePreview(limit=%d) did not report truncation/redaction", limit)
+		}
+		if strings.Contains(preview, "synthetic-preview-secret-444") {
+			t.Fatalf("SanitizePreview(limit=%d) leaked secret: %q", limit, preview)
+		}
+	}
+	preview, _ := SanitizePreview(strings.Repeat("🙂", 20), 7)
+	if len(preview) > 7 || !utf8.ValidString(preview) {
+		t.Fatalf("multibyte preview boundary = %q (%d bytes)", preview, len(preview))
 	}
 }
 

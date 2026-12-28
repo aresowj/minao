@@ -8,7 +8,7 @@ has `Git == nil` and is safe to use outside a repository.
 ## Input privacy and filtering
 
 All input sources (Git changes, staged index, base/branch and PR diffs, explicit
-files, folder walks, and stdin) share one privacy policy in
+files, folder walks, stdin, and image attachments) share one privacy policy in
 `internal/input/privacy` before material is passed to a provider:
 
 - Built-in sensitive paths are always skipped: `.env*` files (except
@@ -36,10 +36,19 @@ files, folder walks, and stdin) share one privacy policy in
   provider received. Git changed-file lists, stats, material labels, and
   limitation messages are content-redacted as well, and paths whose names
   match sensitive content are skipped with a secret-free limitation.
-- Skipped paths, redacted content, excluded paths, and ignored files are
-  reported in `ReviewContext.Limitations` with secret-free messages. A source
-  that collects nothing after filtering fails with `no review material
-  collected` rather than sending empty or secret material.
+- Image attachments are checked with the same path, trusted-exclusion, and
+  content-redaction rules; sensitive or excluded attachment paths are skipped
+  with secret-free limitations and never placed in provider context.
+- Skipped paths, redacted content, excluded paths, sensitive-content
+  attachment paths, and ignored files encountered by material folder walks are
+  reported in `ReviewContext.Limitations` with secret-free messages. A material
+  collector with no text or attachments after filtering fails with `no review
+  material collected` rather than sending empty or secret material. Git sources
+  keep a valid `(no reviewable changes)` context with the same secret-free
+  limitations when every changed file is filtered, and PR scope resolution
+  turns an empty reviewable range into an explicit skipped review. Built-in Git
+  pathspec exclusions and untracked files omitted by `.gitignore` are not
+  reported individually.
 - Filtered material and its limitations flow through the same structured
   result pipeline: prompts receive the redacted material and collection
   limitations, structured finding locations are validated against it with

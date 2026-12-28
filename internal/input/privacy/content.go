@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -24,11 +25,11 @@ var (
 
 	urlUserInfoPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@`)
 
-	authSchemePattern = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{4,})`)
-	basicAuthPattern  = regexp.MustCompile(`(?i)\b(Basic\s+)([A-Za-z0-9+/=]{4,})`)
+	authSchemePattern = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]+)`)
+	basicAuthPattern  = regexp.MustCompile(`(?i)\b(Basic\s+)([A-Za-z0-9+/=]+)`)
 
 	sensitiveQuotedKeyPattern   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(["']?[A-Za-z0-9_.-]*(?:api[-_]?key|secret[-_]?(?:access[-_]?)?key|access[-_]?key|private[-_]?key|auth[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|api[-_]?secret|token|secret|password|passwd|passphrase|credentials?|auth|authorization|cookie|set[-_]?cookie)["']?\s*(?::=|=>|[:=])\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[REDACTED[^\]]*\])`)
-	sensitiveUnquotedKeyPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(["']?[A-Za-z0-9_.-]*(?:api[-_]?key|secret[-_]?(?:access[-_]?)?key|access[-_]?key|private[-_]?key|auth[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|api[-_]?secret|token|secret|password|passwd|passphrase|credentials?|auth|authorization|cookie|set[-_]?cookie)["']?\s*(?:=|:)\s*)(\[REDACTED[^\]]*\]|[^\s,;(){}\[\]=][^\s,;(){}\[\]]*)`)
+	sensitiveUnquotedKeyPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(["']?[A-Za-z0-9_.-]*(?:api[-_]?key|secret[-_]?(?:access[-_]?)?key|access[-_]?key|private[-_]?key|auth[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|api[-_]?secret|token|secret|password|passwd|passphrase|credentials?|auth|authorization|cookie|set[-_]?cookie)["']?\s*(?:=|:)\s*)((?:\[REDACTED[^\]]*\](?:[ \t]+(?:\[REDACTED[^\]]*\]|[^\s,;(){}\[\]]+))*|[^\s,;(){}\[\]=][^\r\n,;(){}\"]*))`)
 )
 
 type lineReplacement struct {
@@ -113,7 +114,7 @@ func redactLine(line string, inBlock, preserveDiffPrefix bool) (string, bool, bo
 	if begin := privateKeyBegin.FindStringIndex(body); begin != nil {
 		if privateKeyEnd.MatchString(body[begin[1]:]) {
 			newBody := privateKeyBlock.ReplaceAllString(body, privateKeyMarker)
-			out := prefix + newBody
+			out := prefix + redactLineValues(newBody)
 			return out, out != line, false
 		}
 		newBody := body[:begin[0]] + privateKeyMarker
@@ -195,13 +196,27 @@ func SanitizePreview(content string, maxBytes int) (string, bool) {
 		changed = true
 		if len(out)+len(marker) <= maxBytes {
 			out += marker
+		} else if room := maxBytes - len(marker); room < 0 {
+			out = trimUTF8Bytes(marker, maxBytes)
 		} else {
-			cut := maxBytes - len(marker)
-			if cut < 0 {
-				cut = 0
-			}
-			out = out[:cut] + marker
+			out = trimUTF8Bytes(out, room) + marker
 		}
 	}
 	return out, changed
+}
+
+// trimUTF8Bytes returns a prefix of value no longer than maxBytes without
+// splitting a multibyte UTF-8 rune.
+func trimUTF8Bytes(value string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(value) <= maxBytes {
+		return value
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }

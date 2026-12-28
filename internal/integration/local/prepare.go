@@ -142,7 +142,7 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	if err != nil {
 		return nil, err
 	}
-	wrapped := wrapAttachments(source, target.Attachments, p.materialLimits())
+	wrapped := wrapAttachments(source, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
 	if changes.Empty() && len(target.Attachments) == 0 {
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
 		return &app.PreparedTarget{Request: request, Source: wrapped, Skip: &skip}, nil
@@ -210,7 +210,7 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 		}
 	}()
 	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
-	wrapped = wrapAttachments(wrapped, target.Attachments, p.materialLimits())
+	wrapped = wrapAttachments(wrapped, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
 	request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 		"input_mode": "base",
 		"base":       baseRef,

@@ -413,6 +413,68 @@ func TestReviewPrivacyLimitationsWithholdStructuredApproval(t *testing.T) {
 	}
 }
 
+func TestReviewAttachmentPrivacyAndTrustedExclusions(t *testing.T) {
+	const secret = "synthetic-cli-attachment-secret-864"
+	opts := isolatedOptions(t)
+	opts.Discovery = allAuthDiscovery(t)
+	opts.Stdin = strings.NewReader("")
+	t.Chdir(opts.WorkDir)
+	inputPath := filepath.Join(opts.WorkDir, "notes.txt")
+	writeCLIFile(t, inputPath, "safe text\n")
+	safeImage := filepath.Join(opts.WorkDir, "safe.png")
+	writeTestPNG(t, safeImage)
+	secretDirImage := filepath.Join(opts.WorkDir, "secrets", "shot.png")
+	if err := os.MkdirAll(filepath.Dir(secretDirImage), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, secretDirImage)
+	excludedImage := filepath.Join(opts.WorkDir, "private", "shot.png")
+	if err := os.MkdirAll(filepath.Dir(excludedImage), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, excludedImage)
+	sensitiveNameImage := filepath.Join(opts.WorkDir, "API_KEY="+secret+".png")
+	writeTestPNG(t, sensitiveNameImage)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", inputPath,
+		"--attach", safeImage,
+		"--attach", secretDirImage,
+		"--attach", excludedImage,
+		"--attach", sensitiveNameImage,
+		"--exclude", "private/**",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review attachments = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+		t.Fatalf("attachment secret leaked: stdout=%q stderr=%q", stdout, stderr)
+	}
+	captured := backend.captured()
+	if len(captured) != 1 {
+		t.Fatalf("backend calls = %d, want 1", len(captured))
+	}
+	attachments := captured[0].Context.Attachments
+	if len(attachments) != 1 || attachments[0].Name != "safe.png" {
+		t.Fatalf("attachments = %+v, want only safe.png", attachments)
+	}
+	limitations := strings.Join(captured[0].Context.Limitations, "\n")
+	if strings.Contains(limitations, secret) {
+		t.Fatalf("limitations leaked secret: %q", limitations)
+	}
+	for _, want := range []string{
+		`skipped secret directory attachment`,
+		`skipped excluded path attachment`,
+		`skipped sensitive-content attachment path`,
+	} {
+		if !strings.Contains(limitations, want) {
+			t.Fatalf("limitations missing %q: %q", want, limitations)
+		}
+	}
+}
+
 func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	opts := isolatedOptions(t)

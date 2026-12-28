@@ -550,3 +550,43 @@ func TestLocalSourcePrivacyFiltersSecretDirectoriesAndSecretPathNames(t *testing
 		}
 	}
 }
+
+func TestLocalSourceOnlySecretChangesKeepsLimitationsWithoutApproval(t *testing.T) {
+	ctx := context.Background()
+	const secret = "synthetic-only-secret-change-987"
+	repo := newTestRepo(t)
+	repo.commit(map[string]string{
+		".env.local": "TOKEN=base\n",
+		"safe.txt":   "base\n",
+	}, "base")
+	repo.writeFile(".env.local", "TOKEN="+secret+"\n")
+
+	source, err := NewLocalSource(LocalOptions{RepoDir: repo.dir, Mode: LocalChanges})
+	if err != nil {
+		t.Fatalf("NewLocalSource: %v", err)
+	}
+	changes, err := source.Changes(ctx)
+	if err != nil {
+		t.Fatalf("Changes: %v", err)
+	}
+	if len(changes.Files) != 0 || changes.Diff != "" || changes.Stat != "" {
+		t.Fatalf("secret-only change was not filtered: %+v", changes)
+	}
+	limitations := strings.Join(changes.Limitations, "\n")
+	if !strings.Contains(limitations, `skipped secret file Git path ".env.local"`) || strings.Contains(limitations, secret) {
+		t.Fatalf("limitations = %q", limitations)
+	}
+
+	collected, err := source.Collect(ctx, review.ReviewRequest{})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(collected.Text) != 1 || collected.Text[0].Label != "git:changed-files" ||
+		collected.Text[0].Text != "(no reviewable changes)" {
+		t.Fatalf("collected text = %+v", collected.Text)
+	}
+	if !strings.Contains(strings.Join(collected.Limitations, "\n"), `skipped secret file Git path ".env.local"`) ||
+		strings.Contains(strings.Join(collected.Limitations, "\n"), secret) {
+		t.Fatalf("collected limitations = %q", collected.Limitations)
+	}
+}

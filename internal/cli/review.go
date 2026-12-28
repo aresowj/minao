@@ -239,7 +239,7 @@ func (a *App) prepareLocalSource(ctx context.Context, cfg provider.Config, opts 
 		return nil, err
 	}
 	var wrapped review.InputSource = source
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
+	wrapped = wrapAttachments(wrapped, opts.Attachments, reviewExclusions(cfg, opts)...)
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
 		"input_mode": string(mode),
 	})
@@ -289,7 +289,7 @@ func (a *App) prepareBaseReview(ctx context.Context, cfg provider.Config, opts R
 		return nil, err
 	}
 	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
+	wrapped = wrapAttachments(wrapped, opts.Attachments, reviewExclusions(cfg, opts)...)
 	subject := fmt.Sprintf("local Git changes from %s", opts.Base)
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
 		"input_mode": "base",
@@ -484,13 +484,17 @@ type attachmentSource struct {
 	collector *material.Collector
 }
 
-func wrapAttachments(base review.InputSource, attachments []string) review.InputSource {
+func wrapAttachments(base review.InputSource, attachments []string, exclusions ...string) review.InputSource {
 	if len(attachments) == 0 {
 		return base
 	}
 	return attachmentSource{
-		base:      base,
-		collector: material.New(material.Options{Attachments: append([]string(nil), attachments...), Limits: material.DefaultLimits()}),
+		base: base,
+		collector: material.New(material.Options{
+			Attachments: append([]string(nil), attachments...),
+			Limits:      material.DefaultLimits(),
+			Exclusions:  append([]string(nil), exclusions...),
+		}),
 	}
 }
 
