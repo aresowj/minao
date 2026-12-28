@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	maxActionUntrackedFiles = 1024
-	maxActionUntrackedBytes = int64(8 << 20)
+	maxActionUntrackedFiles   = 1024
+	maxActionUntrackedBytes   = int64(8 << 20)
+	reasonWorkspaceSyncFailed = "workspace_sync_failed"
 )
 
 func (r *Runner) deliverLocalFix(ctx context.Context, state *PhaseState, cfg provider.Config, reg *provider.Registry, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, snapshot *workspace.Snapshot, fixAuth FixAuthorization, original *autofix.OriginalReview, observer review.Observer) autofix.Result {
@@ -118,23 +119,22 @@ func (r *Runner) actionFixOutcome(ctx context.Context, stateDir string, state *P
 	out := delivery.Outcome
 	if delivery.Err == nil && out.Status == review.FixStatusDelivered {
 		if err := r.synchronizeActionWorkspace(ctx, state.Workspace, snapshot.Dir(), state.HeadRef, out.CommitSHA); err != nil {
-			return actionFixFailure(out, autofix.ReasonChangesFailed, "delivered fix could not synchronize the action workspace: "+err.Error(), err)
+			out.ReasonCode = reasonWorkspaceSyncFailed
+			out.Reason = safeMessage(fmt.Errorf("delivered fix could not synchronize the action workspace: %w", err), r.secretValues())
+			return &out, review.WrapError(review.ClassIncomplete, "ci.autofix."+reasonWorkspaceSyncFailed,
+				fmt.Errorf("delivered fix could not synchronize the action workspace: %w", err))
 		}
 	}
 	return &out, delivery.Err
 }
 
 func (r *Runner) validateActionWorkspace(ctx context.Context, stateDir string, state *PhaseState) error {
-	if state.Hooks.Isolated {
-		if err := verifyEmptyHooksDir(filepath.Join(stateDir, "empty-hooks")); err != nil {
-			return fmt.Errorf("action workspace git hook isolation was modified: %w", err)
-		}
+	expectedHooks := filepath.Join(stateDir, "empty-hooks")
+	if err := verifyEmptyHooksDir(expectedHooks); err != nil {
+		return fmt.Errorf("action workspace git hook isolation was modified: %w", err)
 	}
-	if state.Hooks.ConfigSHA256 != "" {
-		digest, err := localGitConfigDigest(state.Workspace)
-		if err != nil || digest != state.Hooks.ConfigSHA256 {
-			return errors.New("action workspace git configuration was modified")
-		}
+	if err := r.validateActionWorkspaceConfig(ctx, state.Workspace, expectedHooks); err != nil {
+		return err
 	}
 	branch, err := r.gitOutput(ctx, state.Workspace, nil, "symbolic-ref", "--short", "HEAD")
 	if err != nil || branch != state.HeadRef {
@@ -149,12 +149,9 @@ func (r *Runner) validateActionWorkspace(ctx context.Context, stateDir string, s
 			return errors.New("action workspace HEAD is not descended from the prepared head")
 		}
 	}
-	if state.Hooks.Isolated {
-		hooksPath, err := r.gitOutput(ctx, state.Workspace, nil, "config", "--local", "--get", "core.hooksPath")
-		expected := filepath.Join(stateDir, "empty-hooks")
-		if err != nil || hooksPath != expected {
-			return errors.New("action workspace git hook isolation was modified")
-		}
+	hooksPath, err := r.gitOutput(ctx, state.Workspace, nil, "config", "--local", "--get", "core.hooksPath")
+	if err != nil || hooksPath != expectedHooks {
+		return errors.New("action workspace git hook isolation was modified")
 	}
 	return nil
 }

@@ -82,10 +82,13 @@ type ScopeState struct {
 // HooksState records the prior workspace core.hooksPath captured before a
 // phase neutralized untrusted hooks, so finalize can restore it.
 type HooksState struct {
-	Captured     bool   `json:"captured,omitempty"`
-	HadPrior     bool   `json:"had_prior,omitempty"`
-	PriorPath    string `json:"prior_path,omitempty"`
-	Isolated     bool   `json:"isolated,omitempty"`
+	Captured  bool   `json:"captured,omitempty"`
+	HadPrior  bool   `json:"had_prior,omitempty"`
+	PriorPath string `json:"prior_path,omitempty"`
+	Isolated  bool   `json:"isolated,omitempty"`
+	// ConfigSHA256 is retained for state-schema compatibility only. Action
+	// workspace validation does not trust integrity fields read from this
+	// same-user model-writable state file.
 	ConfigSHA256 string `json:"config_sha256,omitempty"`
 }
 

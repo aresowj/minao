@@ -156,8 +156,15 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 	}
 
 	var restoreErr error
+	if workspaceDir != "" {
+		if err := sanitizeWorkspaceHooksDir(workspaceDir); err != nil && restoreErr == nil {
+			restoreErr = err
+		}
+	}
 	if state.Hooks.Captured && workspaceDir != "" {
-		restoreErr = r.restoreWorkspaceHooks(finalizeCtx, stateDir, workspaceDir, state.Hooks)
+		if err := r.restoreWorkspaceHooks(finalizeCtx, stateDir, workspaceDir, state.Hooks); err != nil && restoreErr == nil {
+			restoreErr = err
+		}
 	}
 	cleaned := r.cleanupStateDir(stateDir, workspaceDir)
 	result.Cleaned = cleaned

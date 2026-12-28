@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -52,6 +54,19 @@ func (s *Snapshot) verifyTrustedGitState() error {
 	}
 	if !bytes.Equal(actual, trusted) {
 		return errors.New("git configuration was modified; refusing auto-fix delivery")
+	}
+	s.mu.Lock()
+	root := s.root
+	s.mu.Unlock()
+	if root != nil {
+		globalConfig := filepath.Join(root.Path(), "gitconfig")
+		if info, err := os.Lstat(globalConfig); err == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() != 0 {
+				return errors.New("global git configuration was modified; refusing auto-fix delivery")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("global git configuration could not be verified: %w", err)
+		}
 	}
 	if hooks == nil {
 		return errors.New("git hook isolation is not active")

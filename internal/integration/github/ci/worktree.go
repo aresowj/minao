@@ -2,9 +2,7 @@ package ci
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -155,26 +153,6 @@ func (r *Runner) prepareActionFixCheckout(ctx context.Context, stateDir, workspa
 	return grant, nil
 }
 
-func localGitConfigDigest(workspaceDir string) (string, error) {
-	configPath := filepath.Join(workspaceDir, ".git", "config")
-	info, err := os.Lstat(configPath)
-	if err != nil {
-		return "", err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", errors.New("git config is not a regular file")
-	}
-	if info.Size() > 1<<20 {
-		return "", errors.New("git config exceeds the size limit")
-	}
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]), nil
-}
-
 func verifyEmptyHooksDir(hooksDir string) error {
 	info, err := os.Lstat(hooksDir)
 	if err != nil {
@@ -189,6 +167,119 @@ func verifyEmptyHooksDir(hooksDir string) error {
 	}
 	if len(entries) != 0 {
 		return fmt.Errorf("hooks directory contains %d unexpected entries", len(entries))
+	}
+	return nil
+}
+
+func sanitizeWorkspaceHooksDir(workspaceDir string) error {
+	hooksDir := filepath.Join(workspaceDir, ".git", "hooks")
+	info, err := os.Lstat(hooksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("inspect workspace hooks directory: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		if err := os.RemoveAll(hooksDir); err != nil {
+			return fmt.Errorf("remove untrusted workspace hooks path: %w", err)
+		}
+		if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+			return fmt.Errorf("recreate workspace hooks directory: %w", err)
+		}
+		return nil
+	}
+	entries, err := os.ReadDir(hooksDir)
+	if err != nil {
+		return fmt.Errorf("read workspace hooks directory: %w", err)
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(hooksDir, entry.Name())); err != nil {
+			return fmt.Errorf("remove workspace hook %q: %w", entry.Name(), err)
+		}
+	}
+	return nil
+}
+
+func validateSafeConfigValue(key, value string) error {
+	if strings.ContainsAny(value, "\x00\r\n") {
+		return fmt.Errorf("unexpected local git configuration value for %s", key)
+	}
+	return nil
+}
+
+func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir, expectedHooksPath string) error {
+	configPath := filepath.Join(workspaceDir, ".git", "config")
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		return fmt.Errorf("inspect action workspace git config: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return errors.New("action workspace git config is not a regular file")
+	}
+	if info.Size() > 1<<20 {
+		return errors.New("action workspace git config exceeds the size limit")
+	}
+	out, err := r.gitOutput(ctx, workspaceDir, isolatedGitEnv(r.opts.Environ),
+		"config", "--file", configPath, "--no-includes", "--null", "--list")
+	if err != nil {
+		return fmt.Errorf("read action workspace git config: %w", err)
+	}
+	hooksPath := ""
+	foundHooksPath := false
+	for _, entry := range strings.Split(out, "\x00") {
+		if entry == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(entry, "\n")
+		if !ok {
+			value = ""
+		}
+		if err := validateSafeConfigValue(key, value); err != nil {
+			return err
+		}
+		lowerKey := strings.ToLower(key)
+		switch {
+		case lowerKey == "core.repositoryformatversion" || lowerKey == "core.filemode" ||
+			lowerKey == "core.bare" || lowerKey == "core.logallrefupdates" ||
+			lowerKey == "core.ignorecase" || lowerKey == "core.precomposeunicode":
+			// Standard repository format keys written by git init/clone.
+		case lowerKey == "core.hookspath":
+			if value != expectedHooksPath {
+				return errors.New("action workspace git hook isolation was modified")
+			}
+			hooksPath = value
+			foundHooksPath = true
+		case lowerKey == "user.name" || lowerKey == "user.email":
+			if strings.TrimSpace(value) == "" || len(value) > 512 {
+				return fmt.Errorf("unexpected local git configuration value for %s", key)
+			}
+		case lowerKey == "push.default":
+			if value != "current" {
+				return errors.New("action workspace git config modified push.default")
+			}
+		case lowerKey == "remote.origin.url":
+			if strings.TrimSpace(value) == "" || strings.Contains(value, "::") || strings.HasPrefix(value, "-") || len(value) > 4096 {
+				return errors.New("action workspace git config modified remote.origin.url")
+			}
+		case lowerKey == "remote.origin.fetch":
+			if strings.TrimSpace(value) == "" || strings.HasPrefix(value, "-") || len(value) > 4096 {
+				return errors.New("action workspace git config modified remote.origin.fetch")
+			}
+		case strings.HasPrefix(lowerKey, "branch.") && strings.HasSuffix(lowerKey, ".remote"):
+			if value != "origin" {
+				return errors.New("action workspace git config modified branch remote")
+			}
+		case strings.HasPrefix(lowerKey, "branch.") && strings.HasSuffix(lowerKey, ".merge"):
+			if !strings.HasPrefix(value, "refs/heads/") {
+				return errors.New("action workspace git config modified branch merge ref")
+			}
+		default:
+			return fmt.Errorf("unexpected local git configuration key %q", key)
+		}
+	}
+	if !foundHooksPath || hooksPath != expectedHooksPath {
+		return errors.New("action workspace git hook isolation is not active")
 	}
 	return nil
 }
@@ -345,6 +436,7 @@ func isolatedGitEnv(source []string) []string {
 	env = append(env,
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_PAGER=cat",

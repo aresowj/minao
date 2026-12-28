@@ -162,10 +162,6 @@ func buildIsolatedEnv(root *runtime.TempRoot, provided, source []string) ([]stri
 	if _, err := root.Dir("home/.cache"); err != nil {
 		return nil, err
 	}
-	gitConfig, err := root.WriteFile("gitconfig", nil, 0o600)
-	if err != nil {
-		return nil, err
-	}
 	tmpDir, err := root.Dir("tmp")
 	if err != nil {
 		return nil, err
@@ -180,8 +176,9 @@ func buildIsolatedEnv(root *runtime.TempRoot, provided, source []string) ([]stri
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"),
 		"XDG_STATE_HOME="+filepath.Join(home, ".local", "state"),
 		"XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
-		"GIT_CONFIG_GLOBAL="+gitConfig,
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"TMPDIR="+tmpDir,
 		"TEMP="+tmpDir,

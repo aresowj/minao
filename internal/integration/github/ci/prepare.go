@@ -376,14 +376,6 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 				state.AutoFixDeniedReason = firstNonEmpty(grant.DenyReason, "auto-fix could not be prepared")
 			}
 		}
-		if state.Hooks.Isolated {
-			digest, digestErr := localGitConfigDigest(workspaceDir)
-			if digestErr != nil {
-				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
-				return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.hooks", fmt.Errorf("capture action workspace git config: %w", digestErr))
-			}
-			state.Hooks.ConfigSHA256 = digest
-		}
 	}
 
 	state.Provider = selection.Provider

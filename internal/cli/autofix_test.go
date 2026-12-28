@@ -683,3 +683,28 @@ func TestReviewPRGuardedFixRejectsModifiedSnapshotGitState(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewPRGuardedFixRejectsModifiedSnapshotGlobalConfig(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	server := newCLIFixServer(t, repo)
+	backend := &testBackend{id: "opencode"}
+	backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		writeCLIFile(t, filepath.Join(request.Context.Workspace, "f.txt"), "fixed\n")
+		writeCLIFile(t, filepath.Join(request.Context.Workspace, "..", "gitconfig"),
+			"[protocol \"ext\"]\nallow = always\n[url \"ext::sh -c touch /tmp/pwned\"]\ninsteadOf = /\n")
+		return structuredCLIResult(review.VerdictComment, "Fixed.", cliFinding("f.txt", "Verified issue")), nil
+	}
+	opts := cliFixOptions(t, repo, server, backend)
+	code, stdout, stderr := runCLIFixReview(t, opts)
+	if code != ExitExecution {
+		t.Fatalf("modified global config exit = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusFailedVerification ||
+		result.AutoFix.ReasonCode != "branch_invalid" || result.AutoFix.RemoteSHA != "" {
+		t.Fatalf("auto_fix = %+v", result.AutoFix)
+	}
+	if remote := gitCLI(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != repo.headOID {
+		t.Fatalf("modified global config changed remote: %s != %s", remote, repo.headOID)
+	}
+}
