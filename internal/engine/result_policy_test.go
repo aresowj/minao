@@ -360,6 +360,27 @@ func TestStructuredPreviousFindingsPolicyAndLegacyProseGate(t *testing.T) {
 			t.Fatalf("result = %+v", result)
 		}
 	})
+	t.Run("fail gate allows unresolved previous findings with non-approval verdict", func(t *testing.T) {
+		reg := mustDefaultRegistry(t)
+		profile := resolvedTestProfile(t, reg, provider.ReviewProfile{
+			Provider:         "deepseek",
+			Model:            "deepseek/deepseek-flash",
+			IncompleteReview: "fail",
+		})
+		result, err := runPolicyBackend(t, previousPolicyContext(), review.ExecutionResult{
+			Status:           review.StatusCompleted,
+			ResponseFormat:   review.ResponseFormatStructured,
+			Verdict:          review.VerdictPass,
+			Summary:          "Everything else is fine.",
+			PreviousFindings: []review.PreviousFinding{previousBase},
+		}, &profile)
+		if err != nil {
+			t.Fatalf("unresolved previous findings should not fail the incomplete gate: %v", err)
+		}
+		if result.Status != review.StatusCompleted || result.Verdict != review.VerdictChangesRequested || result.Approved() {
+			t.Fatalf("result = %+v", result)
+		}
+	})
 	t.Run("fail gate rejects legacy prose response of any verdict", func(t *testing.T) {
 		reg := mustDefaultRegistry(t)
 		profile := resolvedTestProfile(t, reg, provider.ReviewProfile{
