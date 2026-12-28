@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -108,6 +109,55 @@ func dropOldestCheckpointResolved(state *State) bool {
 	return false
 }
 
+// decodeCheckpointState accepts the current lowercase-hex v1 payload and the
+// legacy base64url v1 payload that earlier builds published, selecting the
+// decoding that yields a valid scope-bound checksummed state.
+func decodeCheckpointState(scope Scope, encoded string) (State, error) {
+	var candidates [][]byte
+	if len(encoded)%2 == 0 {
+		if data, err := hex.DecodeString(encoded); err == nil {
+			candidates = append(candidates, data)
+		}
+	}
+	if data, err := base64.RawURLEncoding.DecodeString(encoded); err == nil {
+		candidates = append(candidates, data)
+	}
+	if len(candidates) == 0 {
+		return State{}, corrupt("checkpoint payload is not valid hex or base64url")
+	}
+	var lastErr error
+	for _, data := range candidates {
+		if len(data) > MaxCheckpointBytes {
+			lastErr = corrupt("checkpoint payload exceeds bound")
+			continue
+		}
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		var state State
+		if err := decoder.Decode(&state); err != nil {
+			lastErr = corrupt("checkpoint decode: %v", err)
+			continue
+		}
+		if err := ensureJSONEOF(decoder); err != nil {
+			lastErr = corrupt("checkpoint decode: %v", err)
+			continue
+		}
+		if err := state.Verify(scope); err != nil {
+			lastErr = err
+			continue
+		}
+		if err := validateRecords(state.Records); err != nil {
+			lastErr = corrupt("checkpoint records: %v", err)
+			continue
+		}
+		return state, nil
+	}
+	if lastErr == nil {
+		lastErr = corrupt("checkpoint payload is not valid hex or base64url")
+	}
+	return State{}, lastErr
+}
+
 // ExtractCheckpoint parses a structured checkpoint marker only when it starts
 // the published body. Prose elsewhere is never interpreted as state.
 func ExtractCheckpoint(scope Scope, body string) (State, bool, error) {
@@ -131,27 +181,9 @@ func ExtractCheckpoint(scope Scope, body string) (State, bool, error) {
 	if len(encoded) > payloadBudget {
 		return State{}, false, corrupt("checkpoint payload exceeds bound")
 	}
-	data, err := hex.DecodeString(encoded)
+	state, err := decodeCheckpointState(scope, encoded)
 	if err != nil {
-		return State{}, false, corrupt("checkpoint payload is not valid hex")
-	}
-	if len(data) > MaxCheckpointBytes {
-		return State{}, false, corrupt("checkpoint payload exceeds bound")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	var state State
-	if err := decoder.Decode(&state); err != nil {
-		return State{}, false, corrupt("checkpoint decode: %v", err)
-	}
-	if err := ensureJSONEOF(decoder); err != nil {
-		return State{}, false, corrupt("checkpoint decode: %v", err)
-	}
-	if err := state.Verify(scope); err != nil {
 		return State{}, false, err
-	}
-	if err := validateRecords(state.Records); err != nil {
-		return State{}, false, corrupt("checkpoint records: %v", err)
 	}
 	// Checkpoints are public; notes are never serialized, but defensively drop
 	// any note if an externally supplied marker carries one.

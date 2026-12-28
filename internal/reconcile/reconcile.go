@@ -482,38 +482,55 @@ func adjustVerdict(result *review.ReviewResult, records []Record, authoritative 
 		}
 	}
 	if hasBlocker {
-		updateReconciledVerdict(result, review.VerdictChangesRequested)
-		return
-	}
-	// Without an active medium-or-higher unsuppressed blocker, a blocking
-	// verdict is not justified. Preserve a plain-prose blocking verdict when
-	// no finding state is known at all; authoritative reviews and any known
-	// findings state downgrade to comment.
-	if result.Verdict == review.VerdictChangesRequested && (authoritative || len(records) > 0) {
-		updateReconciledVerdict(result, review.VerdictComment)
-		applyResultLimitations(result, []string{"Blocking verdict downgraded to comment because no unsuppressed active medium-or-higher finding remains."})
-	}
-	if result.Verdict == review.VerdictPass && (len(result.Findings) > 0 || len(result.Limitations) > 0) {
-		updateReconciledVerdict(result, review.VerdictComment)
-		if len(result.Findings) > 0 {
-			applyResultLimitations(result, []string{"approval withheld because active findings were carried forward."})
+		result.Verdict = review.VerdictChangesRequested
+	} else {
+		// Without an active medium-or-higher unsuppressed blocker, a blocking
+		// verdict is not justified. Preserve a plain-prose blocking verdict when
+		// no finding state is known at all; authoritative reviews and any known
+		// findings state downgrade to comment.
+		if result.Verdict == review.VerdictChangesRequested && (authoritative || len(records) > 0) {
+			result.Verdict = review.VerdictComment
+			applyResultLimitations(result, []string{"Blocking verdict downgraded to comment because no unsuppressed active medium-or-higher finding remains."})
+		}
+		if result.Verdict == review.VerdictPass && (len(result.Findings) > 0 || len(result.Limitations) > 0) {
+			result.Verdict = review.VerdictComment
+			if len(result.Findings) > 0 {
+				applyResultLimitations(result, []string{"approval withheld because active findings were carried forward."})
+			}
+		}
+		if result.Verdict == "" {
+			result.Verdict = review.VerdictComment
 		}
 	}
-	if result.Verdict == "" {
-		updateReconciledVerdict(result, review.VerdictComment)
-	}
+	updateReconciledVerdict(result, result.Verdict)
 }
 
 func updateReconciledVerdict(result *review.ReviewResult, verdict review.Verdict) {
-	if result == nil || result.Verdict == verdict {
+	if result == nil {
 		return
 	}
 	result.Verdict = verdict
+	if !result.Verdict.Valid() {
+		return
+	}
 	if strings.TrimSpace(result.Markdown) != "" {
 		result.Markdown = syncVerdictLine(result.Markdown, verdict)
 	}
 	if strings.Contains(result.Summary, "Review verdict:") {
-		result.Summary = syncVerdictLine(result.Summary, verdict)
+		if rewritten, found := rewriteStandaloneVerdictLines(result.Summary, verdict); found {
+			result.Summary = rewritten
+		}
+	}
+}
+
+func verdictCanonicalLine(verdict review.Verdict) string {
+	switch verdict {
+	case review.VerdictPass:
+		return "Review verdict: APPROVE"
+	case review.VerdictChangesRequested:
+		return "Review verdict: REQUEST_CHANGES"
+	default:
+		return "Review verdict: COMMENT"
 	}
 }
 
@@ -521,38 +538,128 @@ func syncVerdictLine(text string, verdict review.Verdict) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
-	label := "COMMENT"
-	switch verdict {
-	case review.VerdictPass:
-		label = "APPROVE"
-	case review.VerdictChangesRequested:
-		label = "REQUEST_CHANGES"
+	canonical := verdictCanonicalLine(verdict)
+	if rewritten, found := rewriteStandaloneVerdictLines(text, verdict); found {
+		return rewritten
 	}
-	canonical := "Review verdict: " + label
-	lines := strings.Split(text, "\n")
-	matches := 0
-	matchIndex := -1
-	for i, line := range lines {
-		if strings.Contains(line, "Review verdict:") {
-			matches++
-			matchIndex = i
-		}
-	}
-	if matches == 1 {
-		lines[matchIndex] = canonical
-		return strings.Join(lines, "\n")
-	}
-	filtered := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if !strings.Contains(line, "Review verdict:") {
-			filtered = append(filtered, line)
-		}
-	}
-	trimmed := strings.TrimRight(strings.Join(filtered, "\n"), "\n")
+	trimmed := strings.TrimRight(text, "\r\n")
 	if trimmed == "" {
 		return canonical
 	}
 	return trimmed + "\n\n" + canonical
+}
+
+// rewriteStandaloneVerdictLines replaces the first standalone verdict line
+// outside fenced code blocks with the canonical reconciled verdict and removes
+// any additional standalone verdict lines. Prose and fenced content are left
+// untouched. It reports whether at least one standalone verdict line existed.
+func rewriteStandaloneVerdictLines(text string, verdict review.Verdict) (string, bool) {
+	if strings.TrimSpace(text) == "" {
+		return text, false
+	}
+	lines := strings.Split(text, "\n")
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	matches := make(map[int]bool)
+	firstMatch := -1
+	for idx, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		if inFence {
+			if isVerdictFenceClose(line, fenceChar, fenceLen) {
+				inFence = false
+			}
+			continue
+		}
+		if ch, count, ok := verdictFenceOpen(line); ok {
+			inFence = true
+			fenceChar = ch
+			fenceLen = count
+			continue
+		}
+		if _, ok := normalizeStandaloneVerdictLine(line); ok {
+			matches[idx] = true
+			if firstMatch < 0 {
+				firstMatch = idx
+			}
+		}
+	}
+	if firstMatch < 0 {
+		return text, false
+	}
+	canonical := verdictCanonicalLine(verdict)
+	out := make([]string, 0, len(lines))
+	for idx, raw := range lines {
+		if idx == firstMatch {
+			if strings.HasSuffix(raw, "\r") {
+				canonical += "\r"
+			}
+			out = append(out, canonical)
+			continue
+		}
+		if matches[idx] {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return strings.Join(out, "\n"), true
+}
+
+func normalizeStandaloneVerdictLine(line string) (review.Verdict, bool) {
+	line = strings.ReplaceAll(line, "\r", "")
+	line = strings.ReplaceAll(line, "`", "")
+	line = strings.ReplaceAll(line, "*", "")
+	line = strings.TrimLeftFunc(line, unicode.IsSpace)
+	line = strings.TrimPrefix(line, "> ")
+	line = strings.TrimPrefix(line, "- ")
+	line = strings.TrimRightFunc(line, unicode.IsSpace)
+	line = strings.TrimSuffix(line, ".")
+	line = strings.TrimRightFunc(line, unicode.IsSpace)
+	switch line {
+	case "Review verdict: APPROVE":
+		return review.VerdictPass, true
+	case "Review verdict: COMMENT":
+		return review.VerdictComment, true
+	case "Review verdict: REQUEST_CHANGES":
+		return review.VerdictChangesRequested, true
+	default:
+		return "", false
+	}
+}
+
+func verdictFenceOpen(line string) (byte, int, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if len(trimmed) < 3 {
+		return 0, 0, false
+	}
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
+	}
+	count := 0
+	for count < len(trimmed) && trimmed[count] == ch {
+		count++
+	}
+	if count < 3 {
+		return 0, 0, false
+	}
+	info := trimmed[count:]
+	if ch == '`' && strings.ContainsRune(info, '`') {
+		return 0, 0, false
+	}
+	return ch, count, true
+}
+
+func isVerdictFenceClose(line string, ch byte, min int) bool {
+	trimmed := strings.TrimLeft(line, " \t")
+	count := 0
+	for count < len(trimmed) && trimmed[count] == ch {
+		count++
+	}
+	if count < min {
+		return false
+	}
+	return strings.TrimSpace(trimmed[count:]) == ""
 }
 
 func buildReport(scope Scope, state State, prior map[string]Record, target string, current map[string]bool, limitations []string, carried map[string]bool) Report {

@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -781,5 +782,134 @@ func TestCheckpointEncodingUsesHexPayload(t *testing.T) {
 	}
 	if _, found, err := ExtractCheckpoint(scope, marker+"\n## Review\n"); err != nil || !found {
 		t.Fatalf("hex checkpoint round trip found=%v err=%v", found, err)
+	}
+}
+
+func TestAdjustVerdictSynchronizesEqualAndPredowngradedMarkdown(t *testing.T) {
+	scope := testScope()
+	finding := testFinding("src/a.go", 10, review.SeverityHigh, "Missing timeout in outbound call.")
+
+	// The verdict field already equals the reconciled blocker verdict, but the
+	// model Markdown disagrees and must still be synchronized.
+	equal := completed(finding)
+	equal.Verdict = review.VerdictChangesRequested
+	equal.Markdown = "## Review\n\nBlocking issue.\n\nReview verdict: COMMENT\n"
+	equalOutcome := reconcile(t, State{}, scope, fixedNow(0), Observation{Result: equal, Target: "tree-1"})
+	if equalOutcome.Result.Verdict != review.VerdictChangesRequested {
+		t.Fatalf("equal verdict = %q", equalOutcome.Result.Verdict)
+	}
+	if !strings.Contains(equalOutcome.Result.Markdown, "Review verdict: REQUEST_CHANGES") ||
+		strings.Contains(equalOutcome.Result.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("equal-verdict Markdown not synchronized: %q", equalOutcome.Result.Markdown)
+	}
+
+	// A result already downgraded to comment before reconciliation still needs
+	// its Markdown APPROVE line rewritten.
+	predowngraded := review.ReviewResult{
+		Status:             review.StatusCompleted,
+		Verdict:            review.VerdictComment,
+		StructuredFindings: true,
+		Markdown:           "## Review\n\nApproval was downgraded.\n\nReview verdict: APPROVE\n",
+	}
+	commentOutcome := reconcile(t, State{}, scope, fixedNow(1), Observation{Result: predowngraded, Target: "tree-2"})
+	if commentOutcome.Result.Verdict != review.VerdictComment {
+		t.Fatalf("pre-downgraded verdict = %q", commentOutcome.Result.Verdict)
+	}
+	if !strings.Contains(commentOutcome.Result.Markdown, "Review verdict: COMMENT") ||
+		strings.Contains(commentOutcome.Result.Markdown, "Review verdict: APPROVE") {
+		t.Fatalf("pre-downgraded Markdown not synchronized: %q", commentOutcome.Result.Markdown)
+	}
+}
+
+func TestSyncVerdictLinePreservesProseAndFencedBlocks(t *testing.T) {
+	scope := testScope()
+	finding := testFinding("src/a.go", 10, review.SeverityHigh, "Missing timeout in outbound call.")
+	result := completed(finding)
+	result.Verdict = review.VerdictChangesRequested
+	result.Markdown = strings.Join([]string{
+		"## Review",
+		"",
+		"The CLI checks Review verdict: labels in prose.",
+		"",
+		"```json",
+		`{"markdown":"Review verdict: COMMENT"}`,
+		"```",
+		"",
+		"Review verdict: APPROVE",
+		"",
+	}, "\n")
+	outcome := reconcile(t, State{}, scope, fixedNow(0), Observation{Result: result, Target: "tree-1"})
+	md := outcome.Result.Markdown
+	for _, preserved := range []string{
+		"The CLI checks Review verdict: labels in prose.",
+		`{"markdown":"Review verdict: COMMENT"}`,
+	} {
+		if !strings.Contains(md, preserved) {
+			t.Fatalf("preserved content lost %q: %q", preserved, md)
+		}
+	}
+	if !strings.Contains(md, "Review verdict: REQUEST_CHANGES") || strings.Contains(md, "Review verdict: APPROVE") {
+		t.Fatalf("standalone verdict not rewritten: %q", md)
+	}
+	if strings.Count(md, "Review verdict: REQUEST_CHANGES") != 1 {
+		t.Fatalf("expected exactly one canonical verdict line: %q", md)
+	}
+
+	// With no standalone verdict line, prose and fenced JSON must remain intact
+	// and the canonical line is appended.
+	noStandalone := review.ReviewResult{
+		Status:             review.StatusCompleted,
+		Verdict:            review.VerdictComment,
+		StructuredFindings: true,
+		Markdown: strings.Join([]string{
+			"## Review",
+			"",
+			"```json",
+			`{"markdown":"Review verdict: REQUEST_CHANGES"}`,
+			"```",
+			"",
+			"Prose mentions Review verdict: labels.",
+			"",
+		}, "\n"),
+	}
+	outcome = reconcile(t, State{}, scope, fixedNow(1), Observation{Result: noStandalone, Target: "tree-2"})
+	md = outcome.Result.Markdown
+	if !strings.Contains(md, `{"markdown":"Review verdict: REQUEST_CHANGES"}`) ||
+		!strings.Contains(md, "Prose mentions Review verdict: labels.") {
+		t.Fatalf("fenced or prose content corrupted: %q", md)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(md), "Review verdict: COMMENT") {
+		t.Fatalf("canonical verdict was not appended: %q", md)
+	}
+
+	// Conflicting standalone verdict lines collapse to one canonical line.
+	conflicting := review.ReviewResult{
+		Status:             review.StatusCompleted,
+		Verdict:            review.VerdictComment,
+		StructuredFindings: true,
+		Markdown:           "## Review\n\nReview verdict: APPROVE\nReview verdict: REQUEST_CHANGES\n",
+	}
+	outcome = reconcile(t, State{}, scope, fixedNow(2), Observation{Result: conflicting, Target: "tree-3"})
+	if got := strings.Count(outcome.Result.Markdown, "Review verdict:"); got != 1 ||
+		!strings.Contains(outcome.Result.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("conflicting verdict lines not collapsed: %q", outcome.Result.Markdown)
+	}
+}
+
+func TestCheckpointExtractAcceptsLegacyBase64V1Marker(t *testing.T) {
+	scope := Scope{Repository: "owner/name", Kind: ScopeKindPR, Name: "42"}
+	finding := testFinding("src/a.go", 10, review.SeverityHigh, "Missing authorization check.")
+	outcome := reconcile(t, State{}, scope, fixedNow(0), Observation{Result: completed(finding), Target: "head-1"})
+	data, err := json.Marshal(outcome.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := checkpointPrefix + base64.RawURLEncoding.EncodeToString(data) + checkpointSuffix
+	extracted, found, err := ExtractCheckpoint(scope, legacy+"\n## Review\n")
+	if err != nil || !found {
+		t.Fatalf("legacy base64 v1 checkpoint found=%v err=%v", found, err)
+	}
+	if len(extracted.Records) != 1 || extracted.Records[0].ID != outcome.State.Records[0].ID {
+		t.Fatalf("legacy checkpoint records = %+v", extracted.Records)
 	}
 }
