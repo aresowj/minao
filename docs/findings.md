@@ -51,8 +51,8 @@ When the local diff target is unchanged and there are no attachments,
 policy to decide the blocking exit code, and carries canonical Markdown
 generated with `output.CanonicalReviewMarkdown`.
 
-State updates are serialized per scope under a short file lock and re-read the
-latest state before merging, so concurrent local runs cannot silently lose each
+State updates are serialized per scope under a kernel advisory file lock and
+re-read the latest state before merging, so concurrent local runs cannot silently lose each
 other's active findings. Reviews with attachments update state with an
 attachment marker and are never skipped as attachment-free.
 

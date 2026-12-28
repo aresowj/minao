@@ -68,6 +68,16 @@ func TestStableIdentityDeduplicatesAndReusesPriorID(t *testing.T) {
 	if Fingerprint(portA) == Fingerprint(portB) {
 		t.Fatal("host port numbers were stripped from fingerprint")
 	}
+	dottedA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.com:8080 lacks timeout.")
+	dottedB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.com:9090 lacks timeout.")
+	if Fingerprint(dottedA) == Fingerprint(dottedB) {
+		t.Fatal("dotted host port numbers were stripped from fingerprint")
+	}
+	fileA := testFinding("src/a.go", 10, review.SeverityHigh, "Failure at main.go:10.")
+	fileB := testFinding("src/a.go", 10, review.SeverityHigh, "Failure at main.go:20.")
+	if Fingerprint(fileA) != Fingerprint(fileB) {
+		t.Fatal("recognized file extension line suffix was not normalized")
+	}
 	timeA := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:30.")
 	timeB := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:45.")
 	if Fingerprint(timeA) == Fingerprint(timeB) {
@@ -297,7 +307,7 @@ func TestStoreUpdateSerializesConcurrentWriters(t *testing.T) {
 	}
 }
 
-func TestStoreLockOwnershipTokenAndStaleRecovery(t *testing.T) {
+func TestStoreAdvisoryLockIgnoresStaleLockFile(t *testing.T) {
 	root := t.TempDir()
 	scope := Scope{Repository: "/repo", Name: "changes"}
 	store, err := NewStore(root, scope)
@@ -310,30 +320,7 @@ func TestStoreLockOwnershipTokenAndStaleRecovery(t *testing.T) {
 	if err := ensurePrivateDir(store.repositoryDir()); err != nil {
 		t.Fatal(err)
 	}
-	tokenA, err := newLockToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tokenB, err := newLockToken()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.tryAcquireLock(tokenA); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.releaseLock(tokenB); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(store.lockPath()); err != nil {
-		t.Fatalf("wrong token removed another owner's lock: %v", err)
-	}
-	if err := store.releaseLock(tokenA); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(store.lockPath()); !os.IsNotExist(err) {
-		t.Fatalf("release did not remove owned lock: %v", err)
-	}
-	if err := store.tryAcquireLock(tokenA); err != nil {
+	if err := os.WriteFile(store.lockPath(), []byte("abandoned"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-10 * time.Minute)
@@ -341,14 +328,30 @@ func TestStoreLockOwnershipTokenAndStaleRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
-	finding := testFinding("src/a.go", 1, review.SeverityHigh, "Recovered after stale lock.")
-	if _, err := store.Update(func(current State) (State, error) {
-		return UpdateState(scope, current, "target", false, []review.Finding{finding}, nil, now), nil
-	}); err != nil {
-		t.Fatalf("Update with stale lock: %v", err)
+	const writers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		finding := testFinding(fmt.Sprintf("src/file%d.go", i), 1, review.SeverityHigh, fmt.Sprintf("Recovered finding %d after stale lock.", i))
+		wg.Add(1)
+		go func(f review.Finding) {
+			defer wg.Done()
+			_, err := store.Update(func(current State) (State, error) {
+				preserved := MergePrevious(current.Findings, nil)
+				return UpdateState(scope, current, "target", false, []review.Finding{f}, preserved, now), nil
+			})
+			errs <- err
+		}(finding)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("Update with stale lock file: %v", err)
+		}
 	}
 	loaded, exists, err := store.Load()
-	if err != nil || !exists || len(loaded.Findings) != 1 {
-		t.Fatalf("state after stale recovery = %+v exists=%v err=%v", loaded.Findings, exists, err)
+	if err != nil || !exists || len(loaded.Findings) != writers {
+		t.Fatalf("state after stale lock file = %+v exists=%v err=%v", len(loaded.Findings), exists, err)
 	}
 }
