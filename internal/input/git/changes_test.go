@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,5 +50,45 @@ func TestLocalCollectExposesStructuredChangesForRenameAndDelete(t *testing.T) {
 	}
 	if !rename || !deleted || !modified {
 		t.Fatalf("structured changes = %+v (rename=%v delete=%v modify=%v)", collected.Changes, rename, deleted, modified)
+	}
+}
+
+func TestReviewChangesBoundsMetadataAndReportsLimitations(t *testing.T) {
+	changes := make([]Change, 0, review.MaxReviewChanges+3)
+	changes = append(changes, Change{Status: "A", Path: strings.Repeat("x", review.MaxChangedPathBytes+1)})
+	for i := 0; i < review.MaxReviewChanges+2; i++ {
+		changes = append(changes, Change{Status: "M", Path: fmt.Sprintf("dir/file-%05d.go", i)})
+	}
+	got, limitations := ChangeSet{Changes: changes}.ReviewChanges()
+	if len(got) != review.MaxReviewChanges {
+		t.Fatalf("retained changes = %d, want %d", len(got), review.MaxReviewChanges)
+	}
+	if len(limitations) != 2 ||
+		!strings.Contains(limitations[0], "invalid or oversized") ||
+		!strings.Contains(limitations[1], "truncated") {
+		t.Fatalf("limitations = %v", limitations)
+	}
+	if !strings.Contains(limitations[1], "truncated at 10000 entries; 2 entries") {
+		t.Fatalf("truncation limitation = %q", limitations[1])
+	}
+	ctx := review.ReviewContext{
+		Text:        []review.LabeledText{{Label: "git:changed-files", Text: "dir/file-00000.go"}},
+		Changes:     got,
+		Limitations: limitations,
+	}
+	if err := ctx.Validate(); err != nil {
+		t.Fatalf("bounded review context invalid: %v", err)
+	}
+
+	small, smallLimitations := ChangeSet{Changes: []Change{
+		{Status: "M", Path: "keep.go"},
+		{Status: "A", Path: strings.Repeat("x", review.MaxChangedPathBytes+1)},
+		{Status: "M", Path: "bad\x00path"},
+	}}.ReviewChanges()
+	if len(small) != 1 || small[0].Path != "keep.go" {
+		t.Fatalf("small bounded changes = %+v", small)
+	}
+	if len(smallLimitations) != 1 || !strings.Contains(smallLimitations[0], "omitted 2 invalid or oversized") {
+		t.Fatalf("small limitations = %v", smallLimitations)
 	}
 }

@@ -38,7 +38,11 @@ func changesContext(changes gitinput.ChangeSet) review.ReviewContext {
 	if len(changes.Files) > 0 {
 		files = strings.Join(changes.Files, "\n")
 	}
-	collected := review.ReviewContext{Changes: changes.ReviewChanges()}
+	reviewChanges, changeLimitations := changes.ReviewChanges()
+	collected := review.ReviewContext{
+		Changes:     reviewChanges,
+		Limitations: changeLimitations,
+	}
 	collected.Text = append(collected.Text, review.LabeledText{Label: "git:changed-files", Text: files})
 	if changes.Stat != "" {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:stat", Text: changes.Stat})

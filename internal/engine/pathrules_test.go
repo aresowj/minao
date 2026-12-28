@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/provider"
@@ -422,6 +423,26 @@ func TestEnginePathMatchedReviewUsesCanonicalContractAndTrustedPolicy(t *testing
 	}
 	if strings.Contains(legacyOutcome.Result.Markdown, "Review verdict: APPROVE") {
 		t.Fatalf("legacy approval survived canonical Markdown: %q", legacyOutcome.Result.Markdown)
+	}
+}
+
+func TestPreviewChangeLabelTruncatesUTF8Safely(t *testing.T) {
+	longDir := strings.Repeat("日", 80)
+	label := previewChangeLabel(rules.Change{
+		Path:    longDir + "/new/charge.go",
+		OldPath: longDir + "/old/charge.go",
+	})
+	if len(label) > 200 {
+		t.Fatalf("preview label bytes = %d, want <= 200", len(label))
+	}
+	if !strings.HasSuffix(label, "...") {
+		t.Fatalf("preview label missing ellipsis: %q", label)
+	}
+	if !utf8.ValidString(label) {
+		t.Fatalf("preview label is not valid UTF-8: %q", label)
+	}
+	if strings.ContainsRune(label, utf8.RuneError) {
+		t.Fatalf("preview label contains replacement rune: %q", label)
 	}
 }
 

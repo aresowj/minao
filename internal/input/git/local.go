@@ -163,7 +163,12 @@ func (s *LocalSource) Collect(ctx context.Context, _ review.ReviewRequest) (revi
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
-	context := review.ReviewContext{Git: collected.git, Changes: collected.changes.ReviewChanges()}
+	changes, changeLimitations := collected.changes.ReviewChanges()
+	context := review.ReviewContext{
+		Git:         collected.git,
+		Changes:     changes,
+		Limitations: changeLimitations,
+	}
 	filesText := "(no reviewable changes)"
 	if len(collected.changes.Files) > 0 {
 		filesText = strings.Join(collected.changes.Files, "\n")

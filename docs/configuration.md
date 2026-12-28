@@ -487,9 +487,11 @@ Inheritance and deterministic precedence:
    32 rules are accepted per config layer/profile and up to 64 effective rules
    after inheritance; exceeding a bound fails validation.
 
-Matching uses structured changed-path metadata collected from Git, never
-target-provided instructions or config. A rule applies when any changed file
-matches one of its `paths` (and not `excludePaths`). For renames, both the
+Matching uses bounded structured changed-path metadata collected from Git,
+never target-provided instructions or config; Git collections over the
+10000-entry metadata bound are truncated and discarded invalid entries are
+recorded as limitations. A rule applies when any changed file matches one of
+its `paths` (and not `excludePaths`). For renames, both the
 destination and old path are matched, so moving a file into or out of a
 sensitive directory triggers that directory's rules. Any Git-reported copy
 entry carrying an old path is matched the same way, but Git collection

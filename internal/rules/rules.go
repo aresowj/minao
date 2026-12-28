@@ -26,6 +26,9 @@ const (
 	MaxRuleIDBytes = 64
 	// MaxInstructionsRunes bounds one rule's trusted review instructions.
 	MaxInstructionsRunes = 4096
+	// maxMatchedChangesPerRule bounds retained hit details per matched rule.
+	// Matching still checks every change; preview only needs the first labels.
+	maxMatchedChangesPerRule = 64
 )
 
 // Rule is one trusted path-scoped review rule. Paths are repository-relative
@@ -251,25 +254,120 @@ func Merge(base, overlay []Rule) ([]Rule, error) {
 	return out, nil
 }
 
+type compiledPattern struct {
+	segments []string
+}
+
+type compiledRule struct {
+	include []compiledPattern
+	exclude []compiledPattern
+}
+
+type compiledChange struct {
+	change     Change
+	path       []string
+	oldPath    []string
+	hasPath    bool
+	hasOldPath bool
+}
+
+func compileRule(rule Rule) (compiledRule, bool) {
+	if err := Validate(rule); err != nil {
+		return compiledRule{}, false
+	}
+	compile := func(patterns []string) []compiledPattern {
+		out := make([]compiledPattern, len(patterns))
+		for i, pattern := range patterns {
+			out[i] = compiledPattern{segments: strings.Split(pattern, "/")}
+		}
+		return out
+	}
+	return compiledRule{
+		include: compile(rule.Paths),
+		exclude: compile(rule.ExcludePaths),
+	}, true
+}
+
+func compileChange(change Change) compiledChange {
+	out := compiledChange{change: change}
+	if segments, ok := splitMatchPath(change.Path); ok {
+		out.path = segments
+		out.hasPath = true
+	}
+	if change.OldPath != "" && change.OldPath != change.Path {
+		if segments, ok := splitMatchPath(change.OldPath); ok {
+			out.oldPath = segments
+			out.hasOldPath = true
+		}
+	}
+	return out
+}
+
+func splitMatchPath(path string) ([]string, bool) {
+	if path == "" || strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
+		return nil, false
+	}
+	return strings.Split(path, "/"), true
+}
+
+func (r compiledRule) matchesPath(path []string) bool {
+	included := false
+	for _, pattern := range r.include {
+		if matchSegments(pattern.segments, path) {
+			included = true
+			break
+		}
+	}
+	if !included {
+		return false
+	}
+	for _, pattern := range r.exclude {
+		if matchSegments(pattern.segments, path) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r compiledRule) matchesChange(change compiledChange) bool {
+	if change.hasPath && r.matchesPath(change.path) {
+		return true
+	}
+	if change.hasOldPath && r.matchesPath(change.oldPath) {
+		return true
+	}
+	return false
+}
+
 // Match evaluates rules in order against changed entries. Rules without a
-// matching path are omitted; changed entries are preserved in source order.
-// A rule matches when either the current path or the old path (rename/copy)
-// satisfies its include patterns and does not satisfy its exclude patterns.
+// matching path are omitted; retained changed entries are preserved in source
+// order up to the internal per-rule preview bound. A rule matches when either
+// the current path or the old path (rename/copy) satisfies its include
+// patterns and does not satisfy its exclude patterns. Patterns and paths are
+// validated and split once per call rather than per rule/path pair.
 func Match(rules []Rule, changes []Change) []Matched {
 	if len(rules) == 0 || len(changes) == 0 {
 		return nil
 	}
+	compiledChanges := make([]compiledChange, len(changes))
+	for i, change := range changes {
+		compiledChanges[i] = compileChange(change)
+	}
 	var matched []Matched
 	for _, rule := range rules {
-		if err := Validate(rule); err != nil {
+		compiled, ok := compileRule(rule)
+		if !ok {
 			continue
 		}
 		var hits []Change
-		for _, change := range changes {
-			if !ChangeMatches(rule, change) {
+		for _, change := range compiledChanges {
+			if !compiled.matchesChange(change) {
 				continue
 			}
-			hits = append(hits, change)
+			hits = append(hits, change.change)
+			if len(hits) >= maxMatchedChangesPerRule {
+				break
+			}
 		}
 		if len(hits) > 0 {
 			matched = append(matched, Matched{Rule: rule, Changes: hits})
@@ -280,32 +378,11 @@ func Match(rules []Rule, changes []Change) []Matched {
 
 // ChangeMatches reports whether one changed entry matches rule.Path.
 func ChangeMatches(rule Rule, change Change) bool {
-	if change.Path != "" && ruleMatchesPath(rule, change.Path) {
-		return true
-	}
-	if change.OldPath != "" && change.OldPath != change.Path && ruleMatchesPath(rule, change.OldPath) {
-		return true
-	}
-	return false
-}
-
-func ruleMatchesPath(rule Rule, path string) bool {
-	included := false
-	for _, pattern := range rule.Paths {
-		if MatchPath(pattern, path) {
-			included = true
-			break
-		}
-	}
-	if !included {
+	compiled, ok := compileRule(rule)
+	if !ok {
 		return false
 	}
-	for _, pattern := range rule.ExcludePaths {
-		if MatchPath(pattern, path) {
-			return false
-		}
-	}
-	return true
+	return compiled.matchesChange(compileChange(change))
 }
 
 // MatchPath reports whether a repository-relative slash path matches a
@@ -314,71 +391,77 @@ func MatchPath(pattern, path string) bool {
 	if err := ValidatePattern(pattern); err != nil {
 		return false
 	}
-	if path == "" || strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
+	target, ok := splitMatchPath(path)
+	if !ok {
 		return false
 	}
-	p := strings.Split(pattern, "/")
-	t := strings.Split(path, "/")
-	memo := make(map[[2]int]bool)
-	known := make(map[[2]int]bool)
-	return matchSegments(p, t, 0, 0, memo, known)
+	return matchSegments(strings.Split(pattern, "/"), target)
 }
 
-func matchSegments(p, t []string, pi, ti int, memo, known map[[2]int]bool) bool {
-	key := [2]int{pi, ti}
-	if known[key] {
-		return memo[key]
-	}
-	result := false
-	switch {
-	case pi == len(p):
-		result = ti == len(t)
-	case p[pi] == "**":
-		for next := ti; next <= len(t); next++ {
-			if matchSegments(p, t, pi+1, next, memo, known) {
-				result = true
-				break
-			}
+func matchSegments(pattern, path []string) bool {
+	pi, ti := 0, 0
+	starPi, starTi := -1, -1
+	for ti < len(path) {
+		if pi < len(pattern) && pattern[pi] == "**" {
+			starPi = pi
+			starTi = ti
+			pi++
+			continue
 		}
-	case ti == len(t):
-		result = false
-	default:
-		if matchSegment(p[pi], t[ti]) {
-			result = matchSegments(p, t, pi+1, ti+1, memo, known)
+		if pi < len(pattern) && matchSegment(pattern[pi], path[ti]) {
+			pi++
+			ti++
+			continue
 		}
+		if starPi >= 0 {
+			starTi++
+			ti = starTi
+			pi = starPi + 1
+			continue
+		}
+		return false
 	}
-	known[key] = true
-	memo[key] = result
-	return result
+	for pi < len(pattern) && pattern[pi] == "**" {
+		pi++
+	}
+	return pi == len(pattern)
 }
 
 func matchSegment(pattern, segment string) bool {
+	if pattern == segment {
+		return true
+	}
+	if !strings.ContainsAny(pattern, "*?") {
+		return false
+	}
 	p := []rune(pattern)
 	s := []rune(segment)
-	memo := make(map[[2]int]bool)
-	known := make(map[[2]int]bool)
-	var match func(int, int) bool
-	match = func(pi, si int) bool {
-		key := [2]int{pi, si}
-		if known[key] {
-			return memo[key]
+	pi, si := 0, 0
+	starPi, starSi := -1, -1
+	for si < len(s) {
+		if pi < len(p) && (p[pi] == '?' || p[pi] == s[si]) {
+			pi++
+			si++
+			continue
 		}
-		var result bool
-		switch {
-		case pi == len(p):
-			result = si == len(s)
-		case p[pi] == '*':
-			result = match(pi+1, si) || (si < len(s) && match(pi, si+1))
-		case p[pi] == '?':
-			result = si < len(s) && match(pi+1, si+1)
-		default:
-			result = si < len(s) && p[pi] == s[si] && match(pi+1, si+1)
+		if pi < len(p) && p[pi] == '*' {
+			starPi = pi
+			starSi = si
+			pi++
+			continue
 		}
-		known[key] = true
-		memo[key] = result
-		return result
+		if starPi >= 0 {
+			pi = starPi + 1
+			starSi++
+			si = starSi
+			continue
+		}
+		return false
 	}
-	return match(0, 0)
+	for pi < len(p) && p[pi] == '*' {
+		pi++
+	}
+	return pi == len(p)
 }
 
 // RenderTrustedMarkdown renders applicable rules as trusted instruction text.

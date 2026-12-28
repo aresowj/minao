@@ -1,9 +1,11 @@
 package target
 
 import (
+	"strings"
 	"testing"
 
 	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/review"
 )
 
 func TestChangesContextCarriesStructuredRenameAndDeletion(t *testing.T) {
@@ -26,5 +28,22 @@ func TestChangesContextCarriesStructuredRenameAndDeletion(t *testing.T) {
 	}
 	if collected.Changes[1].Status != "D" || collected.Changes[1].Path != "db/migrations/001_init.sql" {
 		t.Fatalf("deletion change = %+v", collected.Changes[1])
+	}
+}
+
+func TestChangesContextPreservesChangeTruncationLimitation(t *testing.T) {
+	changes := gitinput.ChangeSet{
+		Changes: []gitinput.Change{{
+			Status: "A",
+			Path:   strings.Repeat("x", review.MaxChangedPathBytes+1),
+		}},
+	}
+	collected := changesContext(changes)
+	if err := collected.Validate(); err != nil {
+		t.Fatalf("changesContext invalid with omitted oversized path: %v", err)
+	}
+	if len(collected.Changes) != 0 || len(collected.Limitations) != 1 ||
+		!strings.Contains(collected.Limitations[0], "invalid or oversized") {
+		t.Fatalf("changes context = %+v", collected)
 	}
 }

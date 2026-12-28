@@ -179,6 +179,48 @@ func TestMatchPathGlobSemantics(t *testing.T) {
 	}
 }
 
+func TestMatchPathComplexDoublestarAndSegmentWildcards(t *testing.T) {
+	tests := []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{"a/**/b/**/c", "a/b/c", true},
+		{"a/**/b/**/c", "a/x/b/y/z/c", true},
+		{"a/**/b/**/c", "a/x/b/y/z/d", false},
+		{"src/*/test?.go", "src/pkg/test1.go", true},
+		{"src/*/test?.go", "src/pkg/test12.go", false},
+		{"docs/日本語/**", "docs/日本語/深/section.md", true},
+		{"**/a/**", "a", true},
+		{"**/a/**", "x/a/y", true},
+		{"**/a/**", "x/b/y", false},
+	}
+	for _, tc := range tests {
+		if got := MatchPath(tc.pattern, tc.path); got != tc.want {
+			t.Errorf("MatchPath(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
+		}
+		if err := ValidatePattern(tc.pattern); err != nil {
+			t.Errorf("ValidatePattern(%q) = %v", tc.pattern, err)
+		}
+	}
+}
+
+func TestMatchBoundsRetainedChangesPerRule(t *testing.T) {
+	changes := make([]Change, maxMatchedChangesPerRule+20)
+	for i := range changes {
+		changes[i] = Change{Status: "M", Path: fmt.Sprintf("src/file-%03d.go", i)}
+	}
+	matched := Match([]Rule{validRule("src", "src/**")}, changes)
+	if len(matched) != 1 || len(matched[0].Changes) != maxMatchedChangesPerRule {
+		t.Fatalf("bounded matches = %+v", matched)
+	}
+	if matched[0].Changes[0].Path != "src/file-000.go" ||
+		matched[0].Changes[maxMatchedChangesPerRule-1].Path != fmt.Sprintf("src/file-%03d.go", maxMatchedChangesPerRule-1) {
+		t.Fatalf("matched change order changed: first=%q last=%q",
+			matched[0].Changes[0].Path, matched[0].Changes[maxMatchedChangesPerRule-1].Path)
+	}
+}
+
 func TestMatchIncludeExcludeRenameDeletionAndOrder(t *testing.T) {
 	ruleList := []Rule{
 		{

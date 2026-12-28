@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/policy"
@@ -334,11 +335,21 @@ func safeText(value string) string {
 }
 
 func safeLabel(value string) string {
-	cleaned := safeText(value)
-	if len(cleaned) > 200 {
-		cleaned = cleaned[:197] + "..."
+	return truncateLabel(safeText(value), 200)
+}
+
+func truncateLabel(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
 	}
-	return cleaned
+	if maxBytes <= 3 {
+		return ""
+	}
+	cut := maxBytes - 3
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "..."
 }
 
 func isTimeoutError(err error) bool {

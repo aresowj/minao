@@ -77,20 +77,64 @@ func (c ChangeSet) Empty() bool {
 
 // ReviewChanges converts the collected change entries into the shared
 // untrusted ReviewContext changed-file metadata, preserving status and rename
-// source paths.
-func (c ChangeSet) ReviewChanges() []review.ChangedFile {
+// source paths. Entries are bounded to the ReviewContext limit and invalid or
+// oversized entries are omitted; any omission is reported as a limitation so
+// validation never fails a previously reviewable large diff. Callers must
+// append the returned limitations to the review context.
+func (c ChangeSet) ReviewChanges() ([]review.ChangedFile, []string) {
 	if len(c.Changes) == 0 {
-		return nil
+		return nil, nil
 	}
-	out := make([]review.ChangedFile, 0, len(c.Changes))
+	limit := review.MaxReviewChanges
+	out := make([]review.ChangedFile, 0, min(len(c.Changes), limit))
+	truncated := 0
+	invalid := 0
 	for _, change := range c.Changes {
+		if len(out) >= limit {
+			truncated++
+			continue
+		}
+		if !validReviewChangePath(change.Path) ||
+			(change.OldPath != "" && !validReviewChangePath(change.OldPath)) ||
+			!validReviewChangeStatus(change.Status) {
+			invalid++
+			continue
+		}
 		out = append(out, review.ChangedFile{
 			Status:  change.Status,
 			Path:    change.Path,
 			OldPath: change.OldPath,
 		})
 	}
-	return out
+	var limitations []string
+	if invalid > 0 {
+		limitations = append(limitations,
+			fmt.Sprintf("Structured changed-path metadata omitted %d invalid or oversized entries.", invalid))
+	}
+	if truncated > 0 {
+		limitations = append(limitations,
+			fmt.Sprintf("Structured changed-path metadata was truncated at %d entries; %d entries were not checked against path-specific review rules.", limit, truncated))
+	}
+	return out, limitations
+}
+
+func validReviewChangePath(path string) bool {
+	return strings.TrimSpace(path) != "" &&
+		len(path) <= review.MaxChangedPathBytes &&
+		!strings.ContainsRune(path, 0)
+}
+
+func validReviewChangeStatus(status string) bool {
+	if len(status) > 16 {
+		return false
+	}
+	for i := 0; i < len(status); i++ {
+		c := status[i]
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
 }
 
 type gitRepo struct {

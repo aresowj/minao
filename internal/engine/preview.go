@@ -156,10 +156,7 @@ func previewPathRules(matched []rules.Matched) []PreviewPathRule {
 func previewChangeLabel(change rules.Change) string {
 	label := safeLabel(change.Path)
 	if change.OldPath != "" && change.OldPath != change.Path {
-		label = safeLabel(change.OldPath) + " -> " + label
-		if len(label) > 200 {
-			label = label[:197] + "..."
-		}
+		label = truncateLabel(safeLabel(change.OldPath)+" -> "+label, 200)
 	}
 	return label
 }

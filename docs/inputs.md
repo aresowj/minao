@@ -30,7 +30,10 @@ ctx, err := collector.Collect(reqCtx, reviewRequest)
   Control characters in labels and attachment names are escaped (`\n`, `\u001b`).
 - Git sources also attach bounded `ReviewContext.Changes` metadata (status,
   path, and optional old path for renames/copies) as untrusted changed-path
-  data. Trusted path-specific review rules use it for matching only; non-Git
+  data. Lists over the `ReviewContext` limit are truncated and invalid or
+  oversized entries are omitted, with every omission recorded as a
+  `ReviewContext.Limitations` entry rather than failing the review. Trusted
+  path-specific review rules use this metadata for matching only; non-Git
   material reviews have no changed-path metadata and therefore match no path
   rules. Findings remain validated against the collected `git:changed-files`
   and diff scope by the canonical structured result contract.
