@@ -76,6 +76,7 @@ type Options struct {
 
 // ReviewOptions is the parsed review invocation.
 type ReviewOptions struct {
+	UseProfileAuth  bool
 	Inputs          []string
 	Changes         bool
 	Staged          bool
@@ -210,13 +211,14 @@ func (o ReviewOptions) reviewPermissions() (provider.ReviewPermissions, error) {
 
 // DoctorOptions is the parsed doctor invocation.
 type DoctorOptions struct {
-	Provider      string
-	Model         string
-	Effort        string
-	DiscoveryOnly bool
-	Format        output.Format
-	Timeout       time.Duration
-	ProjectRoot   string
+	UseProfileAuth bool
+	Provider       string
+	Model          string
+	Effort         string
+	DiscoveryOnly  bool
+	Format         output.Format
+	Timeout        time.Duration
+	ProjectRoot    string
 }
 
 // ProvidersOptions is the parsed providers invocation.
@@ -250,6 +252,12 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 		}
 		name, inline, hasEq := splitFlag(arg)
 		switch name {
+		case "use-profile-auth":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.UseProfileAuth = v
 		case "help":
 			if _, err := boolValue(name, inline, hasEq); err != nil {
 				return ReviewOptions{}, err
@@ -432,6 +440,12 @@ func parseDoctorArgs(args []string) (DoctorOptions, error) {
 		}
 		name, inline, hasEq := splitFlag(arg)
 		switch name {
+		case "use-profile-auth":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return DoctorOptions{}, err
+			}
+			opts.UseProfileAuth = v
 		case "help":
 			if _, err := boolValue(name, inline, hasEq); err != nil {
 				return DoctorOptions{}, err

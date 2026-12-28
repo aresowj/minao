@@ -69,6 +69,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
+	bs.allowProfileAuth = opts.UseProfileAuth
 	permissions, err := opts.reviewPermissions()
 	if err != nil {
 		app.fail(err)
@@ -143,6 +144,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	}
 	repoProvider, repoModel := cfg.RepoOverride()
 	runOpts := engine.RunOptions{
+		Check:            provider.CheckOptions{FreshOpenCode: bs.freshOpenCode, DisableProfileAuth: !bs.allowProfileAuth},
 		ExplicitProvider: opts.Provider,
 		ExplicitModel:    opts.Model,
 		RepoProvider:     repoProvider,
