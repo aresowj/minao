@@ -10,8 +10,10 @@ findings across runs. The feature is opt-in for local Git scopes via
 
 Each finding ID is `f-` plus 16 hex characters derived from the normalized
 repository-relative path and normalized description. Line numbers, line
-ranges, severity, recommendation text, explicit line references in the
-description, punctuation, casing, and whitespace do not change the ID. Duplicate observations in the same review merge
+ranges, severity, recommendation text, explicit line markers in the description
+(or path-qualified line suffixes matching the finding's own path), punctuation,
+casing, and whitespace do not change the ID. Host:port pairs, timestamps, and
+unrelated paths remain identity-significant. Duplicate observations in the same review merge
 deterministically (keeping the higher severity, the richer text, and the
 combined line range). When a finding is reworded in the same file, Minao can
 reuse the prior ID when the descriptions are sufficiently similar and unique.

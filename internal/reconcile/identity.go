@@ -34,10 +34,9 @@ func NormalizePath(value string) string {
 }
 
 // NormalizeDescription canonicalizes description text for stable matching
-// across punctuation, casing, whitespace, and line-reference shifts.
+// across punctuation, casing, whitespace, and explicit line-reference shifts.
 func NormalizeDescription(value string) string {
-	tokens := textTokens(value)
-	return strings.Join(tokens, " ")
+	return strings.Join(rawTextTokens(normalizeLineMarkers(value)), " ")
 }
 
 var (
@@ -45,12 +44,18 @@ var (
 	pathLineSuffixPattern = regexp.MustCompile(`([A-Za-z0-9_./\\-]+):(\d+(?:-\d+)?)\b`)
 )
 
-func normalizeDescriptionInput(value string) string {
-	value = lineReferencePattern.ReplaceAllString(value, " ")
-	return stripPathLineSuffixes(value)
+func normalizeLineMarkers(value string) string {
+	return lineReferencePattern.ReplaceAllString(value, " ")
 }
 
-func stripPathLineSuffixes(value string) string {
+// stripKnownPathLineSuffixes removes path:line suffixes only when the path
+// token matches the finding's own location path (or a suffix of it). This
+// keeps host:port pairs, timestamps, and arbitrary paths in prose intact.
+func stripKnownPathLineSuffixes(value, locationPath string) string {
+	normalizedLocation := NormalizePath(locationPath)
+	if normalizedLocation == "" {
+		return value
+	}
 	matches := pathLineSuffixPattern.FindAllStringSubmatchIndex(value, -1)
 	if len(matches) == 0 {
 		return value
@@ -61,7 +66,20 @@ func stripPathLineSuffixes(value string) string {
 		end := match[1]
 		tokenStart, tokenEnd := match[2], match[3]
 		token := value[tokenStart:tokenEnd]
-		if !pathLikeLineSuffixContext(value, tokenStart, token) {
+		tokenPath := NormalizePath(token)
+		if tokenPath == "" {
+			continue
+		}
+		if tokenPath != normalizedLocation && !strings.HasSuffix(normalizedLocation, "/"+tokenPath) {
+			continue
+		}
+		if tokenStart > 0 {
+			switch value[tokenStart-1] {
+			case '@', ':', '=':
+				continue
+			}
+		}
+		if tokenStart >= 2 && value[tokenStart-2:tokenStart] == "//" {
 			continue
 		}
 		b.WriteString(value[last:tokenEnd])
@@ -74,71 +92,17 @@ func stripPathLineSuffixes(value string) string {
 	return b.String()
 }
 
-var recognizedFileExtensions = map[string]bool{
-	"go": true, "mod": true, "sum": true, "txt": true, "markdown": true,
-	"json": true, "yaml": true, "yml": true, "toml": true, "xml": true, "csv": true,
-	"ts": true, "tsx": true, "js": true, "jsx": true, "mjs": true, "cjs": true,
-	"rb": true, "java": true, "kt": true, "kts": true,
-	"c": true, "h": true, "cpp": true, "cxx": true, "hpp": true,
-	"php": true, "swift": true, "bash": true, "zsh": true, "fish": true, "ps1": true,
-	"sql": true, "html": true, "htm": true, "css": true, "scss": true, "sass": true,
-	"less": true, "vue": true, "svelte": true, "hcl": true, "proto": true,
-	"graphql": true, "gql": true, "lock": true, "env": true, "ini": true, "cfg": true,
-	"conf": true, "properties": true, "dockerfile": true, "makefile": true,
-	"gradle": true, "groovy": true, "scala": true, "dart": true, "lua": true,
-	"erl": true, "hrl": true, "fs": true, "fsx": true, "vb": true, "asm": true,
-	"cmake": true, "rst": true, "adoc": true, "tex": true,
-	"pdf": true, "png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true,
-	"webp": true, "wasm": true,
+func normalizedDescriptionTokens(finding review.Finding) []string {
+	value := normalizeLineMarkers(finding.Description)
+	value = stripKnownPathLineSuffixes(value, finding.Location.Path)
+	return rawTextTokens(value)
 }
 
-// Extensions that are also delegated DNS TLDs cannot safely be treated as
-// file extensions unless the token has an explicit path separator and is not
-// multi-dot host-shaped.
-var ambiguousTLDExtensions = map[string]bool{
-	"sh": true, "py": true, "pl": true, "rs": true, "cc": true, "md": true,
-	"mk": true, "mm": true, "tf": true, "cs": true, "ex": true,
+func normalizedFindingDescription(finding review.Finding) string {
+	return strings.Join(normalizedDescriptionTokens(finding), " ")
 }
 
-func pathLikeLineSuffixContext(text string, tokenStart int, token string) bool {
-	hasSeparator := strings.ContainsAny(token, `/\`)
-	dot := strings.LastIndex(token, ".")
-	if dot <= 0 || dot == len(token)-1 {
-		return false
-	}
-	ext := strings.ToLower(token[dot+1:])
-	if !recognizedFileExtensions[ext] {
-		return false
-	}
-	if ambiguousTLDExtensions[ext] && !hasSeparator {
-		return false
-	}
-	if !hasSeparator && strings.Count(token, ".") > 1 {
-		return false
-	}
-	hasLetter := false
-	for _, r := range token {
-		if unicode.IsLetter(r) {
-			hasLetter = true
-			break
-		}
-	}
-	if !hasLetter {
-		return false
-	}
-	if tokenStart > 0 {
-		switch text[tokenStart-1] {
-		case '@', ':', '=':
-			return false
-		}
-	}
-	if tokenStart >= 2 && text[tokenStart-2:tokenStart] == "//" {
-		return false
-	}
-	return true
-}
-func textTokens(value string) []string {
-	value = normalizeDescriptionInput(value)
+func rawTextTokens(value string) []string {
 	var tokens []string
 	var b strings.Builder
 	flush := func() {
@@ -158,9 +122,9 @@ func textTokens(value string) []string {
 	return tokens
 }
 
-func significantTokens(value string) map[string]bool {
+func significantTokens(finding review.Finding) map[string]bool {
 	set := make(map[string]bool)
-	for _, token := range textTokens(value) {
+	for _, token := range normalizedDescriptionTokens(finding) {
 		if len([]rune(token)) < 3 || stopWords[token] {
 			continue
 		}
@@ -173,7 +137,7 @@ func significantTokens(value string) map[string]bool {
 // It excludes line numbers, severity, and recommendation so line shifts or
 // severity changes do not create a new identity.
 func Fingerprint(finding review.Finding) string {
-	material := NormalizePath(finding.Location.Path) + "\x00" + NormalizeDescription(finding.Description)
+	material := NormalizePath(finding.Location.Path) + "\x00" + normalizedFindingDescription(finding)
 	sum := sha256.Sum256([]byte(material))
 	return "f-" + hex.EncodeToString(sum[:8])
 }
@@ -194,16 +158,16 @@ func similarity(a, b review.Finding) float64 {
 	if NormalizePath(a.Location.Path) != NormalizePath(b.Location.Path) {
 		return 0
 	}
-	na := NormalizeDescription(a.Description)
-	nb := NormalizeDescription(b.Description)
+	na := normalizedFindingDescription(a)
+	nb := normalizedFindingDescription(b)
 	if na == "" || nb == "" {
 		return 0
 	}
 	if na == nb {
 		return 1
 	}
-	ta := significantTokens(a.Description)
-	tb := significantTokens(b.Description)
+	ta := significantTokens(a)
+	tb := significantTokens(b)
 	if len(ta) < 2 || len(tb) < 2 {
 		return 0
 	}

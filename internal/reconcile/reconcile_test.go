@@ -47,7 +47,8 @@ func TestStableIdentityDeduplicatesAndReusesPriorID(t *testing.T) {
 		t.Fatalf("reworded finding did not reuse stable ID: %+v", reused)
 	}
 
-	// Explicit line references inside descriptions do not change identity.
+	// Explicit line markers and path-qualified suffixes for the finding's own
+	// path do not change identity.
 	lineA := testFinding("src/a.go", 10, review.SeverityHigh, "Error at line 100 in parser.")
 	lineB := testFinding("src/a.go", 80, review.SeverityHigh, "Error at lines 100-120 in parser.")
 	if Fingerprint(lineA) != Fingerprint(lineB) {
@@ -56,52 +57,48 @@ func TestStableIdentityDeduplicatesAndReusesPriorID(t *testing.T) {
 	pathLineA := testFinding("src/a.go", 10, review.SeverityHigh, "Error at src/a.go:100 in parser.")
 	pathLineB := testFinding("src/a.go", 10, review.SeverityHigh, "Error at src/a.go:200 in parser.")
 	if Fingerprint(pathLineA) != Fingerprint(pathLineB) {
-		t.Fatalf("path line suffix changed fingerprint: %s != %s", Fingerprint(pathLineA), Fingerprint(pathLineB))
+		t.Fatalf("known path line suffix changed fingerprint: %s != %s", Fingerprint(pathLineA), Fingerprint(pathLineB))
+	}
+	for _, tc := range []struct{ path, a, b string }{
+		{"src/deploy.sh", "Failure at src/deploy.sh:10.", "Failure at src/deploy.sh:20."},
+		{"src/app.py", "Failure at src/app.py:10.", "Failure at src/app.py:20."},
+		{"README.md", "Failure at README.md:10.", "Failure at README.md:20."},
+		{"src/main.m", "Failure at src/main.m:10.", "Failure at src/main.m:20."},
+		{"src/main.r", "Failure at src/main.r:10.", "Failure at src/main.r:20."},
+		{"src/main.s", "Failure at src/main.s:10.", "Failure at src/main.s:20."},
+		{"src/main.exs", "Failure at src/main.exs:10.", "Failure at src/main.exs:20."},
+	} {
+		if Fingerprint(testFinding(tc.path, 1, review.SeverityHigh, tc.a)) != Fingerprint(testFinding(tc.path, 1, review.SeverityHigh, tc.b)) {
+			t.Fatalf("known path line suffix not normalized for %s", tc.path)
+		}
 	}
 	http500 := testFinding("src/a.go", 10, review.SeverityHigh, "Request failed with HTTP 500.")
 	http400 := testFinding("src/a.go", 10, review.SeverityHigh, "Request failed with HTTP 400.")
 	if Fingerprint(http500) == Fingerprint(http400) {
 		t.Fatal("meaningful non-line digits were stripped from fingerprint")
 	}
-	portA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to localhost:8080 lacks timeout.")
-	portB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to localhost:9090 lacks timeout.")
-	if Fingerprint(portA) == Fingerprint(portB) {
-		t.Fatal("host port numbers were stripped from fingerprint")
+	unknownA := testFinding("src/a.go", 10, review.SeverityHigh, "Failure at other.go:10.")
+	unknownB := testFinding("src/a.go", 10, review.SeverityHigh, "Failure at other.go:20.")
+	if Fingerprint(unknownA) == Fingerprint(unknownB) {
+		t.Fatal("unrelated path line suffix was stripped from fingerprint")
 	}
-	dottedA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.com:8080 lacks timeout.")
-	dottedB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.com:9090 lacks timeout.")
-	if Fingerprint(dottedA) == Fingerprint(dottedB) {
-		t.Fatal("dotted host port numbers were stripped from fingerprint")
-	}
-	fileA := testFinding("src/a.go", 10, review.SeverityHigh, "Failure at main.go:10.")
-	fileB := testFinding("src/a.go", 10, review.SeverityHigh, "Failure at main.go:20.")
-	if Fingerprint(fileA) != Fingerprint(fileB) {
-		t.Fatal("recognized file extension line suffix was not normalized")
-	}
-	tldA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.sh:8080 lacks timeout.")
-	tldB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.sh:9090 lacks timeout.")
-	if Fingerprint(tldA) == Fingerprint(tldB) {
-		t.Fatal("hostname with TLD-overlapping extension had port stripped")
-	}
-	tldPyA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.py:8080 lacks timeout.")
-	tldPyB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.py:9090 lacks timeout.")
-	if Fingerprint(tldPyA) == Fingerprint(tldPyB) {
-		t.Fatal("single-dot hostname ending in .py had port stripped")
-	}
-	multiA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.go:8080 lacks timeout.")
-	multiB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.go:9090 lacks timeout.")
-	if Fingerprint(multiA) == Fingerprint(multiB) {
-		t.Fatal("multi-dot hostname had port stripped")
-	}
-	timeA := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:30.")
-	timeB := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:45.")
-	if Fingerprint(timeA) == Fingerprint(timeB) {
-		t.Fatal("timestamp digits were stripped from fingerprint")
-	}
-	levelA := testFinding("src/a.go", 10, review.SeverityHigh, "Log level L2 is emitted twice.")
-	levelB := testFinding("src/a.go", 10, review.SeverityHigh, "Log level L3 is emitted twice.")
-	if Fingerprint(levelA) == Fingerprint(levelB) {
-		t.Fatal("bare L<digits> reference was normalized as a line reference")
+	for _, pair := range [][2]string{
+		{"Connection to localhost:8080 lacks timeout.", "Connection to localhost:9090 lacks timeout."},
+		{"Connection to api.example.com:8080 lacks timeout.", "Connection to api.example.com:9090 lacks timeout."},
+		{"Connection to api.example.sh:8080 lacks timeout.", "Connection to api.example.sh:9090 lacks timeout."},
+		{"Connection to api.py:8080 lacks timeout.", "Connection to api.py:9090 lacks timeout."},
+		{"Connection to api.properties:8080 lacks timeout.", "Connection to api.properties:9090 lacks timeout."},
+		{"Connection to api.java:8080 lacks timeout.", "Connection to api.java:9090 lacks timeout."},
+		{"Connection to api.fish:8080 lacks timeout.", "Connection to api.fish:9090 lacks timeout."},
+		{"Connection to api.example.go:8080 lacks timeout.", "Connection to api.example.go:9090 lacks timeout."},
+		{"Timeout observed at 10:30.", "Timeout observed at 10:45."},
+		{"Log level L2 is emitted twice.", "Log level L3 is emitted twice."},
+	} {
+		a := testFinding("src/a.go", 10, review.SeverityHigh, pair[0])
+		b := testFinding("src/a.go", 10, review.SeverityHigh, pair[1])
+		if Fingerprint(a) == Fingerprint(b) {
+			t.Fatalf("distinct findings collapsed: %q vs %q", pair[0], pair[1])
+		}
 	}
 }
 
