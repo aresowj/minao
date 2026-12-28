@@ -13,8 +13,9 @@ provider.
   16 MiB total patch evidence, 128 KiB per hunk/header, and 1 MiB for the legacy
   joined `git:diff` text string.
 - `internal/input/material` collects directory files deterministically into
-  bounded text and units, deduplicating repeated or overlapping input labels
-  so the same file is not counted or sent twice. Default limits are 2000 files
+  bounded text and units, deduplicating repeated or overlapping input sources
+  by canonical path while disambiguating colliding display labels so distinct
+  files and stdin are never dropped silently. Default limits are 2000 files
   and 16 MiB total text (256 KiB per file). Secret/ignored/excluded directories
   and unsupported binary files are deliberate exclusions; oversized files and
   cap stops are truncated coverage gaps.

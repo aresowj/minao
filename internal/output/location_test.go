@@ -374,3 +374,24 @@ func TestValidateLocationsStructuredGitUnitsProvideHunkScope(t *testing.T) {
 		t.Fatal("location outside unit hunks must be rejected")
 	}
 }
+
+func TestValidateLocationsPureDeletionZeroCountPosition(t *testing.T) {
+	material := review.ReviewContext{
+		Git: &review.GitScope{
+			BaseSHA: "1111111111111111111111111111111111111111",
+			HeadSHA: "2222222222222222222222222222222222222222",
+		},
+		Text: []review.LabeledText{{Label: "git:changed-files", Text: "edited.go"}},
+		Units: []review.ReviewUnit{{
+			ID: "edited.go#1", Label: "git:diff:edited.go#1", SourceLabel: "git:diff", Path: "edited.go",
+			Kind: "hunk", Index: 1, Count: 1,
+			Text: "diff --git a/edited.go b/edited.go\n--- a/edited.go\n+++ b/edited.go\n@@ -20,2 +19,0 @@\n-old one\n-old two\n",
+		}},
+	}
+	if err := ValidateLocations(review.ExecutionResult{Findings: []review.Finding{findingAt("edited.go", 19, 19)}}, material); err != nil {
+		t.Fatalf("standard zero-count deletion position rejected: %v", err)
+	}
+	if err := ValidateLocations(review.ExecutionResult{Findings: []review.Finding{findingAt("edited.go", 20, 20)}}, material); err == nil {
+		t.Fatal("off-by-one deletion position was accepted")
+	}
+}

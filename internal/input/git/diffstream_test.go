@@ -283,8 +283,22 @@ func TestLargeHunkContinuationAdjustsLineCoordinates(t *testing.T) {
 		if !ok {
 			t.Fatalf("segment %d invalid header %q", i, headerLine)
 		}
-		if oldStart != oldCursor || newStart != newCursor {
-			t.Fatalf("segment %d starts old=%d new=%d, want old=%d new=%d (header %q)", i, oldStart, newStart, oldCursor, newCursor, headerLine)
+		wantOldStart := oldCursor
+		if oldCount == 0 {
+			wantOldStart = oldCursor - 1
+			if wantOldStart < 0 {
+				wantOldStart = 0
+			}
+		}
+		wantNewStart := newCursor
+		if newCount == 0 {
+			wantNewStart = newCursor - 1
+			if wantNewStart < 0 {
+				wantNewStart = 0
+			}
+		}
+		if oldStart != wantOldStart || newStart != wantNewStart {
+			t.Fatalf("segment %d starts old=%d new=%d, want old=%d new=%d (header %q)", i, oldStart, newStart, wantOldStart, wantNewStart, headerLine)
 		}
 		gotOld, gotNew := 0, 0
 		for _, line := range lines[headerIdx+1:] {
@@ -420,5 +434,104 @@ func TestDiffStoredUnitsStayWithinTotalPatchBudget(t *testing.T) {
 	}
 	if len(changes.Limitations) == 0 || !strings.Contains(strings.Join(changes.Limitations, " "), "patch limit") {
 		t.Fatalf("limitations = %v", changes.Limitations)
+	}
+}
+
+func TestLargeDeletionHunkContinuationUsesZeroCountNewPosition(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	var base strings.Builder
+	base.WriteString("base\n")
+	for i := 0; i < 120; i++ {
+		base.WriteString(fmt.Sprintf("del-%03d %s\n", i, strings.Repeat("x", 12)))
+	}
+	c1 := repo.commit(map[string]string{"big.txt": base.String()}, "base")
+	repo.writeFile("big.txt", "base\n")
+	c2 := repo.commit(nil, "large deletion")
+
+	changes, err := DiffCommits(ctx, repo.dir, c1, c2, DiffOptions{MaxHunkBytes: 400, MaxLegacyDiffBytes: 256})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if len(changes.Units) < 3 {
+		t.Fatalf("expected split deletion segments, got %d", len(changes.Units))
+	}
+	seenDeleted := map[string]bool{}
+	oldCursor, newCursor := 1, 1
+	sawZeroNew := false
+	for i, unit := range changes.Units {
+		if unit.Truncated {
+			t.Fatalf("segment %d unexpectedly truncated: %q", i, unit.Text)
+		}
+		lines := strings.Split(unit.Text, "\n")
+		headerLine := ""
+		headerIdx := -1
+		for idx, line := range lines {
+			if strings.HasPrefix(line, "@@ ") {
+				headerLine = line
+				headerIdx = idx
+				break
+			}
+		}
+		if headerIdx < 0 {
+			t.Fatalf("segment %d missing hunk header: %q", i, unit.Text)
+		}
+		oldStart, oldCount, newStart, newCount, ok := parseTestHunkHeader(headerLine)
+		if !ok {
+			t.Fatalf("segment %d invalid header %q", i, headerLine)
+		}
+		wantOldStart := oldCursor
+		if oldCount == 0 {
+			wantOldStart = oldCursor - 1
+			if wantOldStart < 0 {
+				wantOldStart = 0
+			}
+		}
+		wantNewStart := newCursor
+		if newCount == 0 {
+			sawZeroNew = true
+			wantNewStart = newCursor - 1
+			if wantNewStart < 0 {
+				wantNewStart = 0
+			}
+		}
+		if oldStart != wantOldStart || newStart != wantNewStart {
+			t.Fatalf("segment %d starts old=%d new=%d, want old=%d new=%d (header %q)", i, oldStart, newStart, wantOldStart, wantNewStart, headerLine)
+		}
+		gotOld, gotNew := 0, 0
+		for _, line := range lines[headerIdx+1:] {
+			if line == "" {
+				continue
+			}
+			if strings.HasPrefix(line, `\`) {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(line, "+"):
+				gotNew++
+			case strings.HasPrefix(line, "-"):
+				gotOld++
+			default:
+				gotOld++
+				gotNew++
+			}
+			if strings.HasPrefix(line, "-del-") {
+				seenDeleted[strings.TrimPrefix(line, "-")] = true
+			}
+		}
+		if gotOld != oldCount || gotNew != newCount {
+			t.Fatalf("segment %d header counts old=%d new=%d, body counts old=%d new=%d (header %q)", i, oldCount, newCount, gotOld, gotNew, headerLine)
+		}
+		oldCursor += oldCount
+		newCursor += newCount
+	}
+	if !sawZeroNew {
+		t.Fatal("expected at least one continuation segment with zero new lines")
+	}
+	if oldCursor != 122 || newCursor != 2 {
+		t.Fatalf("final cursor old=%d new=%d, want 122/2", oldCursor, newCursor)
+	}
+	if len(seenDeleted) != 120 {
+		t.Fatalf("split deletion segments lost lines: got %d, want 120", len(seenDeleted))
 	}
 }

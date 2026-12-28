@@ -281,18 +281,19 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 			}
 			continue
 		}
-		if err := s.collectWalkFile(ctx, effectivePath, label, effectiveInfo, op); err != nil {
+		if err := s.collectWalkFile(ctx, effectivePath, absEntry, label, effectiveInfo, op); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *collectState) collectWalkFile(ctx context.Context, absPath, label string, info os.FileInfo, op string) error {
+func (s *collectState) collectWalkFile(ctx context.Context, absPath, sourcePath, label string, info os.FileInfo, op string) error {
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
 	}
-	if s.hasLabel(label) {
+	sourceID := canonicalSourceIdentity(sourcePath)
+	if s.hasSource(sourceID) {
 		return nil
 	}
 	if info.Size() > s.limits.MaxTextBytes {
@@ -358,9 +359,8 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		}
 		return nil
 	}
-	if !s.addText(label, string(data)) {
-		return nil
-	}
+	s.markSource(sourceID)
+	s.addText(label, string(data))
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil

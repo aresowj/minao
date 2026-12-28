@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/aresowj/minao/internal/review"
@@ -143,12 +144,17 @@ func TestCollectDeduplicatesRepeatedAndOverlappingInputs(t *testing.T) {
 	writeMaterialFile(t, root, "src/a.txt", []byte("a\n"))
 	writeMaterialFile(t, root, "src/b.txt", []byte("b\n"))
 
+	absA, err := filepath.Abs(filepath.Join(root, "src/a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name   string
 		inputs []string
 	}{
 		{name: "repeated explicit file", inputs: []string{"src/a.txt", "src/a.txt", "src/b.txt"}},
 		{name: "directory plus explicit overlap", inputs: []string{"src", "src/a.txt", "src/b.txt"}},
+		{name: "relative and absolute overlap", inputs: []string{"src/a.txt", absA, "src/b.txt"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -171,4 +177,61 @@ func TestCollectDeduplicatesRepeatedAndOverlappingInputs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCollectDisambiguatesLabelCollisionsWithoutDroppingContent(t *testing.T) {
+	t.Run("sanitized filename collision", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("newline in filename is not portable to Windows")
+		}
+		root := t.TempDir()
+		t.Chdir(root)
+		newlineName := "line\nbreak.txt"
+		literalName := `line\nbreak.txt`
+		writeMaterialFile(t, root, newlineName, []byte("newline-content\n"))
+		writeMaterialFile(t, root, literalName, []byte("literal-content\n"))
+		ctx, err := collectMaterial(t, Options{Inputs: []string{newlineName, literalName}})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if len(ctx.Text) != 2 || len(ctx.Units) != 2 {
+			t.Fatalf("text/units = %d/%d, want 2/2", len(ctx.Text), len(ctx.Units))
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 2 || ctx.Coverage.Truncated != 0 || ctx.Coverage.Failed != 0 {
+			t.Fatalf("coverage = %+v", ctx.Coverage)
+		}
+		if ctx.Text[0].Label == ctx.Text[1].Label {
+			t.Fatalf("colliding labels were not disambiguated: %+v", ctx.Text)
+		}
+		joined := ctx.Text[0].Text + ctx.Text[1].Text
+		if !strings.Contains(joined, "newline-content") || !strings.Contains(joined, "literal-content") {
+			t.Fatalf("colliding files dropped content: %+v", ctx.Text)
+		}
+	})
+	t.Run("stdin label collides with file label", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("file-body\n"))
+		ctx, err := collectMaterial(t, Options{
+			Inputs:     []string{"a.txt", "-"},
+			Stdin:      strings.NewReader("stdin-body\n"),
+			StdinLabel: "a.txt",
+		})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if len(ctx.Text) != 2 || len(ctx.Units) != 2 {
+			t.Fatalf("text/units = %d/%d, want 2/2", len(ctx.Text), len(ctx.Units))
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 2 || ctx.Coverage.Truncated != 0 || ctx.Coverage.Failed != 0 {
+			t.Fatalf("coverage = %+v", ctx.Coverage)
+		}
+		if ctx.Text[0].Label == ctx.Text[1].Label {
+			t.Fatalf("stdin/file labels collide: %+v", ctx.Text)
+		}
+		joined := ctx.Text[0].Text + ctx.Text[1].Text
+		if !strings.Contains(joined, "file-body") || !strings.Contains(joined, "stdin-body") {
+			t.Fatalf("stdin or file content dropped: %+v", ctx.Text)
+		}
+	})
 }

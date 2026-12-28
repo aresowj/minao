@@ -240,19 +240,29 @@ func hunkLineCounts(line string) (oldLines, newLines int) {
 }
 
 type patchHunk struct {
-	body      strings.Builder
-	bytes     int64
-	truncated bool
-	continued bool
-	oldStart  int
-	newStart  int
-	oldCount  int
-	newCount  int
-	suffix    string
+	body          strings.Builder
+	bytes         int64
+	truncated     bool
+	continued     bool
+	oldStart      int
+	newStart      int
+	oldEmptyStart int
+	newEmptyStart int
+	oldCount      int
+	newCount      int
+	suffix        string
 }
 
 func (h *patchHunk) headerLine() string {
-	return fmt.Sprintf("@@ -%d,%d +%d,%d @@%s", h.oldStart, h.oldCount, h.newStart, h.newCount, h.suffix)
+	oldStart := h.oldStart
+	if h.oldCount == 0 {
+		oldStart = h.oldEmptyStart
+	}
+	newStart := h.newStart
+	if h.newCount == 0 {
+		newStart = h.newEmptyStart
+	}
+	return fmt.Sprintf("@@ -%d,%d +%d,%d @@%s", oldStart, h.oldCount, newStart, h.newCount, h.suffix)
 }
 
 func (h *patchHunk) totalBytes() int64 {
@@ -356,6 +366,30 @@ func appendHunkText(h *patchHunk, line string, max int64, lineTruncated bool) {
 	h.bytes += int64(len(line))
 }
 
+func (c *patchChunk) segmentStarts(consumedOld, consumedNew int) (oldStart, newStart, oldEmpty, newEmpty int) {
+	if c.hunkOldCount == 0 {
+		oldStart = c.hunkOldStart
+		oldEmpty = c.hunkOldStart
+	} else {
+		oldStart = c.hunkOldStart + consumedOld
+		oldEmpty = oldStart - 1
+		if oldEmpty < 0 {
+			oldEmpty = 0
+		}
+	}
+	if c.hunkNewCount == 0 {
+		newStart = c.hunkNewStart
+		newEmpty = c.hunkNewStart
+	} else {
+		newStart = c.hunkNewStart + consumedNew
+		newEmpty = newStart - 1
+		if newEmpty < 0 {
+			newEmpty = 0
+		}
+	}
+	return oldStart, newStart, oldEmpty, newEmpty
+}
+
 func (c *patchChunk) startHunk(line string, max int64, lineTruncated bool) {
 	oldStart, oldCount, newStart, newCount, suffix, ok := parseHunkHeaderLine(line)
 	if !ok {
@@ -369,8 +403,7 @@ func (c *patchChunk) startHunk(line string, max int64, lineTruncated bool) {
 	c.consumedOld = 0
 	c.consumedNew = 0
 	h := c.newHunkSegment()
-	h.oldStart = oldStart
-	h.newStart = newStart
+	h.oldStart, h.newStart, h.oldEmptyStart, h.newEmptyStart = c.segmentStarts(0, 0)
 	h.suffix = suffix
 	if lineTruncated {
 		h.truncated = true
@@ -387,8 +420,7 @@ func (c *patchChunk) appendHunk(line string, max int64, lineTruncated bool) {
 		// with adjusted old/new line coordinates for the remaining lines.
 		h = c.newHunkSegment()
 		h.continued = true
-		h.oldStart = c.hunkOldStart + c.consumedOld
-		h.newStart = c.hunkNewStart + c.consumedNew
+		h.oldStart, h.newStart, h.oldEmptyStart, h.newEmptyStart = c.segmentStarts(c.consumedOld, c.consumedNew)
 		h.suffix = c.hunkSuffix
 	}
 	oldLines, newLines := hunkLineCounts(line)

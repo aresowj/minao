@@ -67,7 +67,7 @@ func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (
 		return review.ReviewContext{}, invalidError(op, "too many attachments: %d provided, maximum is %d", len(c.opts.Attachments), limits.MaxAttachments)
 	}
 
-	state := &collectState{limits: limits, seenLabels: map[string]bool{}}
+	state := &collectState{limits: limits, seenSources: map[string]bool{}, usedLabels: map[string]bool{}}
 	stdinUsed := false
 	for _, input := range c.opts.Inputs {
 		if err := ctx.Err(); err != nil {
@@ -139,7 +139,8 @@ type collectState struct {
 	units       []review.ReviewUnit
 	coverage    review.Coverage
 	limitations []string
-	seenLabels  map[string]bool
+	seenSources map[string]bool
+	usedLabels  map[string]bool
 
 	fileCount            int
 	textBytes            int64
@@ -147,18 +148,39 @@ type collectState struct {
 	stopped              bool
 }
 
-func (s *collectState) hasLabel(label string) bool {
-	return s.seenLabels != nil && s.seenLabels[label]
+func canonicalSourceIdentity(path string) string {
+	abs, err := filepath.Abs(path)
+	if err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
 }
 
-func (s *collectState) addText(label, text string) bool {
-	if s.seenLabels == nil {
-		s.seenLabels = map[string]bool{}
+func (s *collectState) hasSource(identity string) bool {
+	return s.seenSources != nil && s.seenSources[identity]
+}
+
+func (s *collectState) markSource(identity string) {
+	if s.seenSources == nil {
+		s.seenSources = map[string]bool{}
 	}
-	if s.seenLabels[label] {
-		return false
+	s.seenSources[identity] = true
+}
+
+func (s *collectState) uniqueLabel(label string) string {
+	if s.usedLabels == nil {
+		s.usedLabels = map[string]bool{}
 	}
-	s.seenLabels[label] = true
+	candidate := label
+	for suffix := 2; s.usedLabels[candidate]; suffix++ {
+		candidate = fmt.Sprintf("%s (%d)", label, suffix)
+	}
+	s.usedLabels[candidate] = true
+	return candidate
+}
+
+func (s *collectState) addText(desiredLabel, text string) {
+	label := s.uniqueLabel(desiredLabel)
 	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
 	s.units = append(s.units, review.ReviewUnit{
 		ID:          label,
@@ -171,7 +193,6 @@ func (s *collectState) addText(label, text string) bool {
 		Count:       1,
 	})
 	s.coverage.Selected++
-	return true
 }
 
 func (s *collectState) addLimitation(format string, args ...any) {
@@ -190,8 +211,8 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
 	}
-	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
-	if s.hasLabel(label) {
+	sourceID := canonicalSourceIdentity(path)
+	if s.hasSource(sourceID) {
 		return nil
 	}
 	if s.fileCount >= s.limits.MaxFiles {
@@ -224,9 +245,9 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if err := validateTextBytes(data); err != nil {
 		return invalidError(op, "input %q %v", path, err)
 	}
-	if !s.addText(label, string(data)) {
-		return nil
-	}
+	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
+	s.markSource(sourceID)
+	s.addText(label, string(data))
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil
@@ -254,9 +275,6 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 		label = "stdin"
 	}
 	label = sanitizeLabel(label)
-	if s.hasLabel(label) {
-		return nil
-	}
 	data, tooLarge, err := readLimited(ctx, r, limit)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -273,9 +291,7 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 	if err := validateTextBytes(data); err != nil {
 		return invalidError(op, "standard input %v", err)
 	}
-	if !s.addText(label, string(data)) {
-		return nil
-	}
+	s.addText(label, string(data))
 	s.fileCount++
 	s.textBytes += int64(len(data))
 	return nil
