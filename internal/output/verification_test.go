@@ -62,6 +62,33 @@ func TestParseResponseExtendedFindingFieldsReuseEnvelope(t *testing.T) {
 	}
 }
 
+func TestRenderJSONStripsInternalCandidateID(t *testing.T) {
+	target := extendedFinding()
+	target.CandidateID = "candidate-0"
+	untargeted := extendedFinding()
+	untargeted.Location.Path = "internal/other/other.go"
+	untargeted.Description = "Untargeted low-severity issue."
+	untargeted.Severity = review.SeverityLow
+	untargeted.CandidateID = "candidate-injected"
+	result := review.ReviewResult{
+		Status:   review.StatusCompleted,
+		Verdict:  review.VerdictChangesRequested,
+		Summary:  "Verified issue.",
+		Findings: []review.Finding{target, untargeted},
+		Attempts: []review.Attempt{{Backend: "fake", Status: review.StatusCompleted, Verdict: review.VerdictChangesRequested}},
+	}
+	jsonOut, err := RenderJSON(result, RenderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(jsonOut), "candidate_id") {
+		t.Fatalf("JSON leaked internal candidate_id: %s", jsonOut)
+	}
+	if result.Findings[1].CandidateID != "candidate-injected" {
+		t.Fatal("RenderJSON mutated caller findings")
+	}
+}
+
 func TestRenderExtendedFindingFieldsAndRedaction(t *testing.T) {
 	secret := "sk-abcdefgh1234567890"
 	result := review.ReviewResult{

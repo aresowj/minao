@@ -505,6 +505,11 @@ func (r ReviewResult) Approved() bool {
 func (r ReviewResult) Normalize() ReviewResult {
 	n := r
 	n.Findings = append([]Finding(nil), r.Findings...)
+	for i := range n.Findings {
+		// CandidateID is internal verifier identity and must never reach
+		// published results, even if a model supplied one in its output.
+		n.Findings[i].CandidateID = ""
+	}
 	n.Limitations = append([]string(nil), r.Limitations...)
 	n.Attempts = make([]Attempt, len(r.Attempts))
 	copy(n.Attempts, r.Attempts)
