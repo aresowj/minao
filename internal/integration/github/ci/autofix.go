@@ -133,7 +133,7 @@ func (r *Runner) validateActionWorkspace(ctx context.Context, stateDir string, s
 	if err := verifyEmptyHooksDir(expectedHooks); err != nil {
 		return fmt.Errorf("action workspace git hook isolation was modified: %w", err)
 	}
-	if err := r.validateActionWorkspaceConfig(ctx, state.Workspace, expectedHooks); err != nil {
+	if err := r.validateActionWorkspaceConfig(ctx, state.Workspace, expectedHooks, state.OriginURL, state.OriginFetch); err != nil {
 		return err
 	}
 	branch, err := r.gitOutput(ctx, state.Workspace, nil, "symbolic-ref", "--short", "HEAD")

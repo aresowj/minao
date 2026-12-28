@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -156,14 +157,25 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 	}
 
 	var restoreErr error
+	if workspaceDir != "" && (state.AuthMode == AuthModeOAuth || state.AuthMode == AuthModeWIF) {
+		if err := r.validateActionWorkspaceConfig(finalizeCtx, workspaceDir,
+			filepath.Join(stateDir, "empty-hooks"), state.OriginURL, state.OriginFetch); err != nil && restoreErr == nil {
+			restoreErr = err
+		}
+	}
 	if workspaceDir != "" {
 		if err := sanitizeWorkspaceHooksDir(workspaceDir); err != nil && restoreErr == nil {
 			restoreErr = err
 		}
 	}
 	if state.Hooks.Captured && workspaceDir != "" {
-		if err := r.restoreWorkspaceHooks(finalizeCtx, stateDir, workspaceDir, state.Hooks); err != nil && restoreErr == nil {
+		if err := r.restoreWorkspaceHooks(finalizeCtx, stateDir, workspaceDir, state.HeadSHA, state.Hooks); err != nil && restoreErr == nil {
 			restoreErr = err
+		}
+	} else if workspaceDir != "" && (state.AuthMode == AuthModeOAuth || state.AuthMode == AuthModeWIF) {
+		if current, err := r.gitOutput(finalizeCtx, workspaceDir, nil, "config", "--local", "--get", "core.hooksPath"); err == nil &&
+			current == filepath.Join(stateDir, "empty-hooks") {
+			_, _ = r.gitOutput(finalizeCtx, workspaceDir, nil, "config", "--local", "--unset", "core.hooksPath")
 		}
 	}
 	cleaned := r.cleanupStateDir(stateDir, workspaceDir)

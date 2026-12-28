@@ -151,22 +151,23 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		}
 	}
 
-	snapshot, source, err := r.buildPhaseSource(ctx, stateDir, &state, client)
-	if err != nil {
-		return RunResult{Phase: phase}, err
-	}
-	defer func() { _ = snapshot.Close() }()
-
-	// Validate any action-mode fix checkout target before running. Local
-	// commits or working-tree edits are accepted only on the vetted branch and
-	// descended from the pinned head; delivery still routes through runner
-	// validation, checks, re-review, commit, and verified push.
+	// Validate any action-mode fix checkout target before building snapshots or
+	// running remote verification. Local commits or working-tree edits are
+	// accepted only on the vetted branch and descended from the pinned head;
+	// delivery still routes through runner validation, checks, re-review,
+	// commit, and verified push.
 	if actionMode && state.AutoFix {
 		if err := r.validateActionWorkspace(ctx, stateDir, &state); err != nil {
 			return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci.resume.fix",
 				fmt.Errorf("auto-fix workspace is not a valid guarded target: %w", err))
 		}
 	}
+
+	snapshot, source, err := r.buildPhaseSource(ctx, stateDir, &state, client)
+	if err != nil {
+		return RunResult{Phase: phase}, err
+	}
+	defer func() { _ = snapshot.Close() }()
 
 	fixAuth := FixAuthorization{Requested: state.AutoFixRequested, Authorized: false, Grant: state.FixGrant}
 	if !actionMode && state.AutoFix && state.FixGrant.AllowFix {

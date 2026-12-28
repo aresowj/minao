@@ -180,6 +180,8 @@ type PhaseState struct {
 	HeadRef        string `json:"head_ref,omitempty"`
 	BaseRef        string `json:"base_ref,omitempty"`
 	HeadRepository string `json:"head_repository,omitempty"`
+	OriginURL      string `json:"origin_url,omitempty"`
+	OriginFetch    string `json:"origin_fetch,omitempty"`
 	Fork           bool   `json:"fork,omitempty"`
 	TrustedHead    bool   `json:"trusted_head,omitempty"`
 	CheckoutRef    string `json:"checkout_ref,omitempty"`

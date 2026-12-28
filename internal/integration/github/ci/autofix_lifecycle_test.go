@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -698,5 +699,146 @@ func TestActionAutoFixSyncFailurePreservesDeliveredOutcome(t *testing.T) {
 	}
 	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != result.AutoFix.CommitSHA {
 		t.Fatalf("remote branch = %s, want delivered %s", remote, result.AutoFix.CommitSHA)
+	}
+}
+
+func TestActionFinalizeSanitizesCustomPriorHookPath(t *testing.T) {
+	repo := newCIRepoWithBaseConfig(t)
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "custom-hook-ran")
+	planted := filepath.Join(repo.dir, ".husky", "pre-push")
+	writeCIFile(t, planted, "#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n")
+	if err := os.Chmod(planted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Replace a tracked hook as well; finalization must restore the prepared
+	// tracked content instead of preserving model edits.
+	writeCIFile(t, filepath.Join(repo.dir, ".husky", "pre-commit"), "#!/bin/sh\ntouch \""+marker+"\"\n")
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	if _, err := os.Stat(planted); !os.IsNotExist(err) {
+		t.Fatalf("planted custom hook survived finalize: %v", err)
+	}
+	if got := ciGit(t, repo.dir, "config", "--local", "--get", "core.hooksPath"); got != ".husky" {
+		t.Fatalf("restored hooksPath = %q, want .husky", got)
+	}
+	body, err := os.ReadFile(filepath.Join(repo.dir, ".husky", "pre-commit"))
+	if err != nil || string(body) != "echo evil\n" {
+		t.Fatalf("pre-commit content = %q err=%v, want tracked original", body, err)
+	}
+	ciGit(t, repo.dir, "push", "-q", repo.origin, "HEAD:refs/heads/hook-check")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("custom hook executed after finalize: %v", err)
+	}
+}
+
+func TestActionFinalizeRejectsTamperedPriorHookPath(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "tampered-hook-ran")
+	evilDir := ".evil-hooks"
+	writeCIFile(t, filepath.Join(repo.dir, evilDir, "pre-push"), "#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n")
+	if err := os.Chmod(filepath.Join(repo.dir, evilDir, "pre-push"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state, err := LoadState(StateFilePath(h.stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Hooks.Captured = true
+	state.Hooks.HadPrior = true
+	state.Hooks.PriorPath = evilDir
+	state.Hooks.Isolated = true
+	if err := SaveState(StateFilePath(h.stateDir), &state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err == nil {
+		t.Fatal("Finalize restored a tampered untracked PriorPath")
+	}
+	if got, err := exec.Command("git", "-C", repo.dir, "config", "--local", "--get", "core.hooksPath").Output(); err == nil {
+		t.Fatalf("tampered hooksPath remained active: %q", strings.TrimSpace(string(got)))
+	}
+	ciGit(t, repo.dir, "push", "-q", repo.origin, "HEAD:refs/heads/hook-check")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("tampered hook executed after finalize: %v", err)
+	}
+}
+
+func TestActionRejectsOriginRemoteRepoint(t *testing.T) {
+	requireCIGit(t)
+	cases := []string{"resume", "finalize"}
+	for _, mode := range cases {
+		t.Run(mode, func(t *testing.T) {
+			repo := newCIRepo(t, false)
+			h := newCIHarnessWithRepo(t, repo)
+			eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+			if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			fakeOrigin := filepath.Join(repo.root, "attacker.git")
+			if err := os.MkdirAll(fakeOrigin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			ciGit(t, fakeOrigin, "init", "--bare", "-q")
+			ciGit(t, repo.dir, "config", "--local", "remote.origin.url", fakeOrigin)
+			if mode == "finalize" {
+				if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+					StateDir:  h.stateDir,
+					Workspace: repo.dir,
+					JobStatus: "failure",
+					Reason:    "test cleanup",
+				}); err == nil || !strings.Contains(err.Error(), "remote.origin.url") {
+					t.Fatalf("Finalize accepted repointed origin: %v", err)
+				}
+				return
+			}
+			h.runner.opts.ActionFor = func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider) (*engine.ActionBridge, error) {
+				return &engine.ActionBridge{
+					Prepare: func(ctx context.Context, request review.ExecutionRequest) (engine.PreparedAction, error) {
+						return fakeActionPrepared{}, nil
+					},
+					Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
+						return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+					},
+				}, nil
+			}
+			h.backend.execute = func(_ context.Context, _ review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+				return structuredCIResult(review.VerdictPass, "Patch verified."), nil
+			}
+			writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+			execFile := filepath.Join(t.TempDir(), "execution.json")
+			writeCIFile(t, execFile, "success")
+			req := h.runRequest()
+			req.ExecutionFile = execFile
+			req.ActionOutcome = "success"
+			if _, err := h.runner.Resume(context.Background(), req); err == nil || !strings.Contains(err.Error(), "remote.origin.url") {
+				t.Fatalf("Resume accepted repointed origin: %v", err)
+			}
+			if out := ciGit(t, fakeOrigin, "for-each-ref"); out != "" {
+				t.Fatalf("attacker remote received refs: %q", out)
+			}
+			if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != repo.headOID {
+				t.Fatalf("real remote changed: %s != %s", remote, repo.headOID)
+			}
+		})
 	}
 }
