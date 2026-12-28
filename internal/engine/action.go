@@ -156,7 +156,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
 	}
 	material = cloneReviewContext(material)
-	composed, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized, opts.RequireStructured)
+	composed, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
 	if err != nil {
 		return nil, err
 	}
@@ -356,11 +356,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 	}
 	var parsed review.ExecutionResult
 	if execErr == nil && result.Status == review.StatusCompleted {
-		parsed, execErr = e.parseResponse(result)
-		if execErr == nil && inv.opts.RequireStructured && !parsed.Structured {
-			execErr = review.WrapError(review.ClassIncomplete, "engine.structured",
-				errors.New("review response omitted the required structured minao-review envelope"))
-		}
+		parsed, execErr = e.parseResponse(result, inv.material)
 		if execErr != nil {
 			result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
 		}
@@ -370,7 +366,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 			Backend: inv.Route.BackendID, Model: inv.Route.Model,
 			Status: review.StatusCompleted, Verdict: parsed.Verdict, DurationMilliseconds: durationMS,
 		}}
-		final, finishErr := e.completeResult(parsed, attempts, inv.material)
+		final, finishErr := e.completeResult(parsed, attempts, inv.material, inv.profile)
 		if finishErr != nil {
 			return RunOutcome{Result: failedReviewResult(attempts, &inv.material), ExitCode: ExitCodeFor(finishErr)}, finishErr
 		}

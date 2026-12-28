@@ -41,6 +41,7 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 	statePath := StateFilePath(stateDir)
 	_, stateErr := os.Lstat(statePath)
 	if errors.Is(stateErr, os.ErrNotExist) {
+		r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
 		// A status handle without state is only possible after an interrupted
 		// prepare; update it as failed rather than leaving it in progress.
 		if handle, loadErr := LoadStatusHandle(stateDir); loadErr == nil && handle.CommentID > 0 {
@@ -67,6 +68,7 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 		return FinalizeResult{Finalized: false, Cleaned: cleaned}, nil
 	}
 	if stateErr != nil {
+		r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
 		return FinalizeResult{}, stateErr
 	}
 	state, err := r.loadRunnerState(stateDir)
@@ -224,7 +226,7 @@ func (r *Runner) markFailure(ctx context.Context, stateDir string, state *PhaseS
 	}
 	state.UpdatedAt = r.nowString()
 	path := StateFilePath(stateDir)
-	_ = saveAuthenticatedState(path, state, r.storedStateKey(stateDir))
+	_ = saveAuthenticatedState(path, state, r.storedStateKey())
 }
 
 func (r *Runner) markFinish(stateDir string, state *PhaseState, phase StatePhase, resultState *ResultState, finalized bool) {

@@ -166,6 +166,7 @@ func isolatedOptions(t *testing.T, env ...string) Options {
 		"GIT_CONFIG_GLOBAL=" + os.DevNull,
 		"GIT_CONFIG_SYSTEM=" + os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
+		"MINAO_STATE_KEY=cli-test-state-key-0123456789abcdef",
 	}
 	environ = append(environ, env...)
 	return Options{

@@ -78,6 +78,11 @@ finalize flags:
   --reason <text>         Failure/cancellation reason.
   --exit-code <n>         Failure exit code.
 
+Environment:
+  MINAO_STATE_KEY         Per-run secret (>=32 chars) required by Claude
+                          action oauth/wif prepare/resume/execute/finalize; the
+                          reference workflow generates it outside the model step.
+
 Exit codes: 0 completed (including non-blocking or blocking verdict), explicit
 skip, or success; 1 never used as a transport failure; 2 invalid; 3 execution,
 publication, timeout, or cancellation failure; 4 unavailable capability.
@@ -298,9 +303,9 @@ func planClaudeAction(in ci.ActionPlanInput) (ci.ActionPlan, error) {
 	args := prepared.ClaudeArgs
 	if in.AutoFix {
 		// The external Claude Action may edit the checkout, but commits and
-		// pushes are runner-controlled after guarded verification.
+		// pushes are runner-controlled after guarded verification. The
+		// canonical output contract is already appended by the prompt builder.
 		prompt += " Do not commit, push, or change branches; leave your edits in the workspace for runner verification and delivery."
-		prompt += " After the review Markdown, include exactly one fenced `minao-review` JSON block: {\"verdict\":\"pass|comment|changes_requested\",\"summary\":\"...\",\"findings\":[{\"severity\":\"critical|high|medium|low\",\"location\":{\"path\":\"exact/path\",\"start_line\":1,\"end_line\":2},\"description\":\"...\",\"recommendation\":\"...\"}],\"limitations\":[]}. List every verified issue you fixed with exact path and line locations; an empty findings array when files changed is rejected. The envelope verdict must match the standalone Review verdict line."
 		args = strings.Replace(args, " 'Bash(git push)'", "", 1)
 		args = strings.Replace(args, "--disallowedTools ", "--disallowedTools 'Bash(git push)' ", 1)
 	}
@@ -709,7 +714,10 @@ func appendGitHubOutputs(path string, outputs [][2]string) error {
 		if strings.ContainsAny(key, "=\r\n\x00") || key == "" {
 			return fmt.Errorf("invalid output key %q", key)
 		}
-		if !strings.ContainsAny(value, "\r\n") {
+		// Heredoc-encode multiline values and any value containing "<<":
+		// GITHUB_OUTPUT reserves key<<delimiter for multiline syntax, so
+		// encoding both avoids ambiguity for single-line values.
+		if !strings.ContainsAny(value, "\r\n") && !strings.Contains(value, "<<") {
 			if _, err := fmt.Fprintf(f, "%s=%s\n", key, value); err != nil {
 				return err
 			}

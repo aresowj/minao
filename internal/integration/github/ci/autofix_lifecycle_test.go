@@ -150,7 +150,7 @@ func TestCILocalAutoFixNoFixesAndValidationFailure(t *testing.T) {
 		}
 		h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 			writeCIFile(t, filepath.Join(request.Context.Workspace, ".claude", "settings.json"), "{}\n")
-			return structuredCIResult(review.VerdictComment, "Edited protected config.", ciAutoFixFinding(".claude/settings.json", "Protected edit")), nil
+			return structuredCIResult(review.VerdictComment, "Edited protected config.", ciAutoFixFinding("f.txt", "Protected edit")), nil
 		}
 		result, err := h.runner.Execute(context.Background(), h.runRequest())
 		if err == nil {
@@ -244,7 +244,7 @@ func TestActionAutoFixDirtyEditsRouteThroughRunnerDelivery(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictChangesRequested, "Found and fixed an issue.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+				return structuredCIResult(review.VerdictChangesRequested, "Found and fixed an issue.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 			},
 		}, nil
 	}
@@ -253,7 +253,7 @@ func TestActionAutoFixDirtyEditsRouteThroughRunnerDelivery(t *testing.T) {
 	}
 	// Simulate a Claude action that edits the workspace but does not commit or
 	// push; the runner must validate, re-review, commit, and push it.
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 	execFile := filepath.Join(t.TempDir(), "execution.json")
 	writeCIFile(t, execFile, "success")
 	req := h.runRequest()
@@ -273,7 +273,7 @@ func TestActionAutoFixDirtyEditsRouteThroughRunnerDelivery(t *testing.T) {
 	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != result.AutoFix.CommitSHA {
 		t.Fatalf("runner push did not update remote: %s != %s", remote, result.AutoFix.CommitSHA)
 	}
-	if fixed := ciGit(t, repo.origin, "show", "refs/heads/feat/pr:fix.txt"); fixed != "action fix" {
+	if fixed := ciGit(t, repo.origin, "show", "refs/heads/feat/pr:f.txt"); fixed != "action fix" {
 		t.Fatalf("remote fix content = %q", fixed)
 	}
 	if head := ciGit(t, repo.dir, "rev-parse", "HEAD"); head != result.AutoFix.CommitSHA {
@@ -311,7 +311,7 @@ func TestActionAutoFixPushedProtectedPathFailsVerificationAndStatus(t *testing.T
 	if prepared.AuthMode != AuthModeOAuth || !prepared.AutoFix {
 		t.Fatalf("prepared = %+v", prepared)
 	}
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 	writeCIFile(t, filepath.Join(repo.dir, ".claude", "settings.json"), "{}\n")
 	ciGit(t, repo.dir, "add", "-A")
 	ciGit(t, repo.dir, "commit", "-qm", "action protected fix")
@@ -354,11 +354,11 @@ func TestActionAutoFixRejectsHookWrittenDuringAction(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 			},
 		}, nil
 	}
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 	writeCIFile(t, filepath.Join(h.stateDir, "empty-hooks", "pre-push"), "#!/bin/sh\ntouch hook-ran\n")
 	if err := os.Chmod(filepath.Join(h.stateDir, "empty-hooks", "pre-push"), 0o755); err != nil {
 		t.Fatal(err)
@@ -384,8 +384,8 @@ func TestActionAutoFixPushedFixRechecksRemoteAfterReReview(t *testing.T) {
 	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
 		t.Fatalf("Prepare: %v", err)
 	}
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "auto fix\n")
-	ciGit(t, repo.dir, "add", "fix.txt")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "auto fix\n")
+	ciGit(t, repo.dir, "add", "f.txt")
 	ciGit(t, repo.dir, "commit", "-qm", "auto fix")
 	fixedHead := ciGit(t, repo.dir, "rev-parse", "HEAD")
 	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
@@ -398,7 +398,7 @@ func TestActionAutoFixPushedFixRechecksRemoteAfterReReview(t *testing.T) {
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
 				return structuredCIResult(review.VerdictChangesRequested, "Blocking issue.", review.Finding{
 					Severity:    review.SeverityHigh,
-					Location:    review.Location{Path: "fix.txt", StartLine: 1},
+					Location:    review.Location{Path: "f.txt", StartLine: 1},
 					Description: "Pushed fix addresses the blocking issue.",
 				}), nil
 			},
@@ -409,7 +409,7 @@ func TestActionAutoFixPushedFixRechecksRemoteAfterReReview(t *testing.T) {
 		advance := filepath.Join(repo.root, "remote-advance")
 		ciGit(t, repo.root, "clone", "-q", repo.origin, advance)
 		ciGit(t, advance, "checkout", "-q", "feat/pr")
-		writeCIFile(t, filepath.Join(advance, "fix.txt"), "remote advance\n")
+		writeCIFile(t, filepath.Join(advance, "f.txt"), "remote advance\n")
 		ciGit(t, advance, "commit", "-qam", "remote advance")
 		ciGit(t, advance, "push", "-q", "origin", "feat/pr")
 		advancedSHA = ciGit(t, advance, "rev-parse", "HEAD")
@@ -456,7 +456,7 @@ func TestActionAutoFixBoundsUntrackedFiles(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("large.bin", "Verified issue")), nil
+				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 			},
 		}, nil
 	}
@@ -506,7 +506,7 @@ func TestActionAutoFixRejectsMarkdownOnlyReReview(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 			},
 		}, nil
 	}
@@ -516,7 +516,7 @@ func TestActionAutoFixRejectsMarkdownOnlyReReview(t *testing.T) {
 			Markdown: "## Review\n\nFound a remaining issue.\n\nReview verdict: COMMENT\n",
 		}, nil
 	}
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 	execFile := filepath.Join(t.TempDir(), "execution.json")
 	writeCIFile(t, execFile, "success")
 	req := h.runRequest()
@@ -548,11 +548,11 @@ func TestActionAutoFixRejectsModifiedConfigDuringAction(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 			},
 		}, nil
 	}
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 	config := filepath.Join(repo.dir, ".git", "config")
 	data, err := os.ReadFile(config)
 	if err != nil {
@@ -589,11 +589,11 @@ func TestActionAutoFixRejectsTamperedStateAndConfig(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 			},
 		}, nil
 	}
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 	configPath := filepath.Join(repo.dir, ".git", "config")
 	data, err := os.ReadFile(configPath)
 	if err != nil {
@@ -674,7 +674,7 @@ func TestActionAutoFixSyncFailurePreservesDeliveredOutcome(t *testing.T) {
 				return fakeActionPrepared{}, nil
 			},
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+				return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 			},
 		}, nil
 	}
@@ -682,7 +682,7 @@ func TestActionAutoFixSyncFailurePreservesDeliveredOutcome(t *testing.T) {
 		writeCIFile(t, filepath.Join(repo.dir, ".git", "index.lock"), "locked\n")
 		return structuredCIResult(review.VerdictPass, "Patch verified."), nil
 	}
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 	execFile := filepath.Join(t.TempDir(), "execution.json")
 	writeCIFile(t, execFile, "success")
 	req := h.runRequest()
@@ -830,14 +830,14 @@ func TestActionRejectsOriginRemoteRepoint(t *testing.T) {
 						return fakeActionPrepared{}, nil
 					},
 					Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-						return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("fix.txt", "Verified issue")), nil
+						return structuredCIResult(review.VerdictComment, "Fixed.", ciAutoFixFinding("f.txt", "Verified issue")), nil
 					},
 				}, nil
 			}
 			h.backend.execute = func(_ context.Context, _ review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 				return structuredCIResult(review.VerdictPass, "Patch verified."), nil
 			}
-			writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "action fix\n")
+			writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "action fix\n")
 			execFile := filepath.Join(t.TempDir(), "execution.json")
 			writeCIFile(t, execFile, "success")
 			req := h.runRequest()
@@ -961,5 +961,101 @@ func TestActionStateAuthenticationRejectsSecurityFieldTampering(t *testing.T) {
 				t.Fatalf("tampered hook executed after finalize: %v", err)
 			}
 		})
+	}
+}
+
+func TestActionFinalizeNeutralizesHooksWhenStateMissing(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "missing-state-hook-ran")
+	attackerDir := filepath.Join(repo.dir, ".attacker-hooks")
+	writeCIFile(t, filepath.Join(attackerDir, "pre-push"), "#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n")
+	if err := os.Chmod(filepath.Join(attackerDir, "pre-push"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ciGit(t, repo.dir, "config", "--local", "core.hooksPath", ".attacker-hooks")
+	writeCIFile(t, filepath.Join(repo.dir, ".git", "hooks", "pre-push"), "#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n")
+	if err := os.Chmod(filepath.Join(repo.dir, ".git", "hooks", "pre-push"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(StateFilePath(h.stateDir)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err != nil {
+		t.Fatalf("Finalize missing state: %v", err)
+	}
+	if got, err := exec.Command("git", "-C", repo.dir, "config", "--local", "--get", "core.hooksPath").Output(); err == nil {
+		t.Fatalf("hooksPath remained active after missing-state finalize: %q", strings.TrimSpace(string(got)))
+	}
+	if _, err := os.Stat(filepath.Join(repo.dir, ".git", "hooks", "pre-push")); !os.IsNotExist(err) {
+		t.Fatalf("planted default hook survived missing-state finalize: %v", err)
+	}
+	ciGit(t, repo.dir, "push", "-q", repo.origin, "HEAD:refs/heads/hook-check")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("hook executed after missing-state finalize: %v", err)
+	}
+}
+
+func TestActionPrepareRequiresStateKey(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	env := make([]string, 0, len(h.runner.opts.Environ))
+	for _, entry := range h.runner.opts.Environ {
+		if strings.HasPrefix(entry, StateKeyEnv+"=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	h.runner.opts.Environ = env
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+	_, err := h.prepare("workflow_dispatch", eventPath)
+	if err == nil || !strings.Contains(err.Error(), StateKeyEnv) {
+		t.Fatalf("Prepare without %s error = %v", StateKeyEnv, err)
+	}
+}
+
+func TestLocalCIStateLoadsWithoutStateKeyAcrossRunnerInstances(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	env := make([]string, 0, len(h.runner.opts.Environ))
+	for _, entry := range h.runner.opts.Environ {
+		if strings.HasPrefix(entry, StateKeyEnv+"=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	h.runner.opts.Environ = env
+	eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
+	if prepared, err := h.prepare("workflow_dispatch", eventPath); err != nil || prepared.AuthMode != AuthModeLocal {
+		t.Fatalf("Prepare local without key = %+v, %v", prepared, err)
+	}
+	stateData, err := os.ReadFile(StateFilePath(h.stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stateData), "state_mac") {
+		t.Fatalf("local keyless state unexpectedly carried state_mac: %s", stateData)
+	}
+	h.backend.execute = func(_ context.Context, _ review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		return structuredCIResult(review.VerdictPass, "Clean."), nil
+	}
+	// A fresh Runner instance simulates a separate CLI process with no
+	// process-local key handoff.
+	fresh := NewRunner(h.runner.opts)
+	result, err := fresh.Execute(context.Background(), h.runRequest())
+	if err != nil {
+		t.Fatalf("Execute in fresh runner without key: %v", err)
+	}
+	if result.Status != string(review.StatusCompleted) {
+		t.Fatalf("fresh runner result = %+v", result)
 	}
 }

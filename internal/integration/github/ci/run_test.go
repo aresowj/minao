@@ -207,6 +207,8 @@ type ciRepoFixture struct {
 	headOID string
 }
 
+const testStateKey = "minao-ci-test-state-key-0123456789abcdef"
+
 func requireCIGit(t *testing.T) {
 	t.Helper()
 	path, err := exec.LookPath("git")
@@ -437,6 +439,7 @@ func newCIHarnessWithRepo(t *testing.T, repo *ciRepoFixture, envNames ...string)
 		"GH_TOKEN=ghp_ci_secret_canary_123456",
 		"GITHUB_TOKEN=ghp_ci_secret_canary_123456",
 		"GITHUB_ACTOR=octocat",
+		"MINAO_STATE_KEY=" + testStateKey,
 		"DEEPSEEK_API_KEY=ci-canary-deepseek-secret",
 		"COMMANDCODE_API_KEY=ci-canary-commandcode-secret",
 		"CLAUDE_CODE_OAUTH_TOKEN=ci-canary-oauth-secret",
@@ -1068,8 +1071,8 @@ func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
 		t.Fatalf("prepared = %+v", prepared)
 	}
 	// Simulate the Claude action committing and pushing its guarded fix.
-	writeCIFile(t, filepath.Join(repo.dir, "fix.txt"), "auto fix\n")
-	ciGit(t, repo.dir, "add", "fix.txt")
+	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "auto fix\n")
+	ciGit(t, repo.dir, "add", "f.txt")
 	ciGit(t, repo.dir, "commit", "-qm", "auto fix")
 	fixedHead := ciGit(t, repo.dir, "rev-parse", "HEAD")
 	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
@@ -1083,7 +1086,7 @@ func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
 				return structuredCIResult(review.VerdictChangesRequested, "Blocking issue.", review.Finding{
 					Severity:    review.SeverityHigh,
-					Location:    review.Location{Path: "fix.txt", StartLine: 1},
+					Location:    review.Location{Path: "f.txt", StartLine: 1},
 					Description: "Pushed fix addresses the blocking issue.",
 				}), nil
 			},

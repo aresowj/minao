@@ -236,8 +236,11 @@ jobs:
     name: Run On-Demand AI PR Review
     needs: [debounce, gate]
     # The only job that writes comments/reviews, pushes guarded fixes, or mints
-    # a WIF token. Runners matching this label must be isolated and destroyed
-    # after one job; untrusted PR content is treated as data.
+    # a WIF token. Runners matching this label must be isolated, disposable,
+    # and destroyed after one job: the Claude action runs untrusted model/code
+    # on the same runner user, so no process may survive between steps or read
+    # later steps' MINAO_STATE_KEY/state. Do not use a shared runner for
+    # guarded auto-fix. Untrusted PR content is treated as data.
     permissions:
       contents: write
       issues: write

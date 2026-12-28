@@ -251,8 +251,11 @@ reference with trigger gating, debounce, publication, guarded fixes, failover,
 and Claude Action compatibility.
 
 Every job requires a self-hosted runner labeled `self-hosted` and `linux`.
-Use an isolated runner for each job and discard it afterward so untrusted
-PR content cannot persist into later jobs. Equip each runner with Bash, Git,
+Use an isolated, disposable runner for each job and discard it afterward so
+untrusted PR content cannot persist into later jobs. Guarded Claude action
+auto-fix also assumes no same-user process survives between steps to read the
+later steps' `MINAO_STATE_KEY` or rewrite phase state; do not run it on a
+shared runner. Equip each runner with Bash, Git,
 `curl`, `jq`, GitHub CLI (`gh`), GNU tar, gzip, sha256sum, Node.js, and npm.
 The workflow extracts the Claude composite action from the verified release
 archive and stages it for Claude reviews.

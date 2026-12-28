@@ -141,20 +141,19 @@ type RunOptions struct {
 	Profile *provider.ResolvedProfile
 	// ProfileName is the trusted configured name to report for a run-level
 	// Profile in safe previews.
-	ProfileName       string
-	Excludes          []string
-	Check             provider.CheckOptions
-	MaxAttempts       int
-	StepBudget        time.Duration
-	TimeoutOverride   time.Duration
-	DryRun            bool
-	OfferHandoff      bool
-	AutoFix           bool
-	FixAuthorized     bool
-	FixGrant          policy.FixGrant
-	RequireStructured bool
-	AuthorizePublish  bool
-	ActionCompletion  *ActionCompletion
+	ProfileName      string
+	Excludes         []string
+	Check            provider.CheckOptions
+	MaxAttempts      int
+	StepBudget       time.Duration
+	TimeoutOverride  time.Duration
+	DryRun           bool
+	OfferHandoff     bool
+	AutoFix          bool
+	FixAuthorized    bool
+	FixGrant         policy.FixGrant
+	AuthorizePublish bool
+	ActionCompletion *ActionCompletion
 }
 
 // effectiveProfile is the validated, canonical routing and prompt policy
@@ -187,6 +186,8 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 		MaxAttempts:           input.MaxAttempts,
 		AttemptTimeoutSeconds: input.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    input.TotalBudgetSeconds,
+		BlockingSeverity:      input.BlockingSeverity,
+		IncompleteReview:      input.IncompleteReview,
 	}
 	if input.FallbackExplicit || input.FallbackList != nil {
 		raw.FallbackList = make([]provider.FallbackEntry, len(input.FallbackList))
@@ -211,7 +212,8 @@ func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
 	if a.Provider != b.Provider || a.Model != b.Model || a.Effort != b.Effort ||
 		a.Focus != b.Focus || a.Criteria != b.Criteria ||
 		a.MaxAttempts != b.MaxAttempts || a.AttemptTimeoutSeconds != b.AttemptTimeoutSeconds ||
-		a.TotalBudgetSeconds != b.TotalBudgetSeconds || len(a.FallbackList) != len(b.FallbackList) {
+		a.TotalBudgetSeconds != b.TotalBudgetSeconds || a.BlockingSeverity != b.BlockingSeverity ||
+		a.IncompleteReview != b.IncompleteReview || len(a.FallbackList) != len(b.FallbackList) {
 		return false
 	}
 	for i := range a.FallbackList {
@@ -281,17 +283,17 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized, requireStructured bool) (prompt.Composition, error) {
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized bool) (prompt.Composition, error) {
 	if profile == nil {
-		return e.composePrompt(request, material, fixAuthorized, requireStructured)
+		return e.composePrompt(request, material, fixAuthorized)
 	}
 	effective := e.promptOptionsFor(profile)
 	if effective.Focus == e.opts.Prompt.Focus && effective.Criteria == e.opts.Prompt.Criteria {
-		return e.composePrompt(request, material, fixAuthorized, requireStructured)
+		return e.composePrompt(request, material, fixAuthorized)
 	}
 	cloned := *e
 	cloned.opts.Prompt = effective
-	return cloned.composePrompt(request, material, fixAuthorized, requireStructured)
+	return cloned.composePrompt(request, material, fixAuthorized)
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {

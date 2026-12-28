@@ -130,7 +130,7 @@ func TestReviewPRGuardedFixDeliversDirtyFixAndReReviews(t *testing.T) {
 	if !strings.Contains(captured[0].Instructions, "Guarded Auto-Fix Review Instructions") ||
 		!strings.Contains(captured[0].Instructions, "explicitly authorized") ||
 		!strings.Contains(captured[0].Instructions, "minao-review") ||
-		!strings.Contains(captured[0].Instructions, "fenced JSON code block") ||
+		!strings.Contains(captured[0].Instructions, "fenced code block tagged") ||
 		strings.Contains(captured[0].Instructions, "high-signal, read-only review") ||
 		strings.Contains(captured[0].Instructions, "Do not modify files") {
 		t.Fatalf("fix prompt did not explicitly authorize edits: %q", captured[0].Instructions)
@@ -277,7 +277,7 @@ func TestReviewPRGuardedFixFailsVerificationBeforeDelivery(t *testing.T) {
 				backend := &testBackend{id: "opencode"}
 				backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 					writeCLIFile(t, filepath.Join(request.Context.Workspace, ".claude", "settings.json"), "{}\n")
-					return structuredCLIResult(review.VerdictComment, "Changed config.", cliFinding(".claude/settings.json", "Protected edit")), nil
+					return structuredCLIResult(review.VerdictComment, "Changed config.", cliFinding("f.txt", "Protected edit")), nil
 				}
 				return backend, func() {}
 			},
@@ -427,11 +427,16 @@ func TestReviewPRGuardedFixTrustedCheckFailure(t *testing.T) {
 
 func TestReviewPRGuardedFixRejectsUnrelatedPatch(t *testing.T) {
 	repo := newCLIRepoFixture(t)
+	writeCLIFile(t, filepath.Join(repo.dir, "g.txt"), "changed file\n")
+	gitCLI(t, repo.dir, "add", "g.txt")
+	gitCLI(t, repo.dir, "commit", "-qm", "add g.txt")
+	gitCLI(t, repo.dir, "push", "-q", "origin", "feat/pr")
+	repo.headOID = gitCLI(t, repo.dir, "rev-parse", "HEAD")
 	server := newCLIFixServer(t, repo)
 	backend := &testBackend{id: "opencode"}
 	backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 		writeCLIFile(t, filepath.Join(request.Context.Workspace, "f.txt"), "unrelated edit\n")
-		return structuredCLIResult(review.VerdictComment, "Edited unrelated file.", cliFinding("other.txt", "Verified issue elsewhere")), nil
+		return structuredCLIResult(review.VerdictComment, "Edited unrelated file.", cliFinding("g.txt", "Verified issue elsewhere")), nil
 	}
 	opts := cliFixOptions(t, repo, server, backend)
 	code, stdout, stderr := runCLIFixReview(t, opts)
@@ -488,7 +493,7 @@ func TestReviewPRGuardedFixPublishFailureTerminalizesStatus(t *testing.T) {
 	backend := &testBackend{id: "opencode"}
 	backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 		writeCLIFile(t, filepath.Join(request.Context.Workspace, ".claude", "settings.json"), "{}\n")
-		return structuredCLIResult(review.VerdictComment, "Changed protected config.", cliFinding(".claude/settings.json", "Protected edit")), nil
+		return structuredCLIResult(review.VerdictComment, "Changed protected config.", cliFinding("f.txt", "Protected edit")), nil
 	}
 	opts := isolatedOptions(t,
 		"MINAO_GITHUB_API_URL="+server.URL,

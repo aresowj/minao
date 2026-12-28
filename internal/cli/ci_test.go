@@ -156,13 +156,26 @@ func readGitHubOutputs(t *testing.T, path string) map[string]string {
 		t.Fatalf("read GITHUB_OUTPUT: %v", err)
 	}
 	out := make(map[string]string)
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		if line == "" {
 			continue
 		}
-		key, value, ok := strings.Cut(line, "=")
-		if ok {
-			out[key] = value
+		eq := strings.IndexByte(line, '=')
+		heredoc := strings.Index(line, "<<")
+		if heredoc >= 0 && (eq < 0 || heredoc < eq) {
+			key := line[:heredoc]
+			delimiter := strings.TrimSpace(line[heredoc+2:])
+			var body []string
+			for i++; i < len(lines) && lines[i] != delimiter; i++ {
+				body = append(body, lines[i])
+			}
+			out[key] = strings.Join(body, "\n")
+			continue
+		}
+		if eq >= 0 {
+			out[line[:eq]] = line[eq+1:]
 		}
 	}
 	return out
@@ -470,7 +483,7 @@ func TestCICLIResumeOAuthActionPublishesApproval(t *testing.T) {
 	}
 
 	executionFile := filepath.Join(t.TempDir(), "execution.json")
-	writeCLIFile(t, executionFile, `{"type":"result","subtype":"success","is_error":false,"result":"## Review\n\nLooks fine.\n\nReview verdict: APPROVE\n"}`)
+	writeCLIFile(t, executionFile, `{"type":"result","subtype":"success","is_error":false,"result":"## Review\n\n~~~minao-review\n{\"version\":1,\"verdict\":\"pass\",\"summary\":\"Looks fine.\",\"findings\":[],\"limitations\":[]}\n~~~\n"}`)
 	code, stdout, stderr = runCLIWithRegistry(t, opts, reg,
 		"ci", "resume",
 		"--state-dir", stateDir,
@@ -554,11 +567,25 @@ func TestReferenceWorkflowPreservesWContractAndTrustedComposite(t *testing.T) {
 		"reviewers:",
 		"operator only",
 		"MINAO_STATE_DIR",
+		"MINAO_STATE_KEY: ${{ steps.trusted.outputs.state_key }}",
+		"guarded auto-fix",
+		"same runner user",
 		"reviewers",
 	} {
 		if !strings.Contains(yml, want) {
 			t.Errorf("reference workflow missing %q", want)
 		}
+	}
+	claudeStart := strings.Index(yml, "id: claude_review")
+	if claudeStart < 0 {
+		t.Fatal("reference workflow missing claude action step")
+	}
+	claudeEnd := strings.Index(yml[claudeStart:], "\n      - name:")
+	if claudeEnd < 0 {
+		claudeEnd = len(yml) - claudeStart
+	}
+	if strings.Contains(yml[claudeStart:claudeStart+claudeEnd], "MINAO_STATE_KEY") {
+		t.Error("reference workflow must not expose MINAO_STATE_KEY to the Claude model action step")
 	}
 	for _, forbidden := range []string{
 		"pull_request_target",
@@ -668,9 +695,11 @@ func TestPlanClaudeActionAutoFixPreventsExternalPush(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Do not commit, push, or change branches",
-		"fenced `minao-review` JSON block",
+		"canonical structured result",
+		"fenced code block tagged",
+		"minao-review",
 		"\"findings\":[",
-		"exact path and line locations",
+		"Guarded fix mode",
 	} {
 		if !strings.Contains(plan.Prompt, want) {
 			t.Fatalf("auto-fix action prompt missing %q: %q", want, plan.Prompt)
@@ -706,5 +735,47 @@ func TestPlanClaudeActionAutoFixPreventsExternalPush(t *testing.T) {
 	}
 	if !foundDeny {
 		t.Fatalf("auto-fix action missing explicit push deny: %v", tokens)
+	}
+}
+
+func TestAppendGitHubOutputsEncodesSingleLineDoubleAngle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-output")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	value := "C++ stream cout << value and delimiter MINAO_EOF"
+	if err := appendGitHubOutputs(path, [][2]string{
+		{"claude_prompt", value},
+		{"claude_args", "single=line"},
+		{"plain", "ok"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "claude_prompt="+value) {
+		t.Fatalf("single-line << value was emitted as ambiguous key=value: %q", text)
+	}
+	if !strings.HasPrefix(text, "claude_prompt<<MINAO_EOF_X\n") ||
+		!strings.Contains(text, "\nMINAO_EOF_X\nclaude_args=single=line\nplain=ok\n") {
+		t.Fatalf("unexpected heredoc output: %q", text)
+	}
+	parsed := readGitHubOutputs(t, path)
+	if parsed["claude_prompt"] != value || parsed["claude_args"] != "single=line" || parsed["plain"] != "ok" {
+		t.Fatalf("parsed outputs = %#v", parsed)
+	}
+}
+
+func TestReadGitHubOutputsMatchesRunnerEqualsPrecedence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-output")
+	if err := os.WriteFile(path, []byte("plain=value<<notdelimiter\nother=ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parsed := readGitHubOutputs(t, path)
+	if parsed["plain"] != "value<<notdelimiter" || parsed["other"] != "ok" {
+		t.Fatalf("parsed outputs = %#v", parsed)
 	}
 }

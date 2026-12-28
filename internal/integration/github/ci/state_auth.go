@@ -2,14 +2,12 @@ package ci
 
 import (
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"path/filepath"
+	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -19,54 +17,18 @@ import (
 // receive this value.
 const StateKeyEnv = "MINAO_STATE_KEY"
 
-var stateKeyRegistry = struct {
-	sync.Mutex
-	keys map[string][]byte
-}{keys: make(map[string][]byte)}
-
-func normalizedStateDirKey(stateDir string) string {
-	abs, err := filepath.Abs(stateDir)
-	if err != nil {
-		return filepath.Clean(stateDir)
-	}
-	return filepath.Clean(abs)
-}
-
-func lookupRegisteredStateKey(stateDir string) []byte {
-	key := normalizedStateDirKey(stateDir)
-	stateKeyRegistry.Lock()
-	defer stateKeyRegistry.Unlock()
-	stored := stateKeyRegistry.keys[key]
-	if len(stored) == 0 {
-		return nil
-	}
-	return append([]byte(nil), stored...)
-}
-
-func registerStateKey(stateDir string, key []byte) {
-	dirKey := normalizedStateDirKey(stateDir)
-	stateKeyRegistry.Lock()
-	defer stateKeyRegistry.Unlock()
-	stateKeyRegistry.keys[dirKey] = append([]byte(nil), key...)
-}
-
-func (r *Runner) storedStateKey(stateDir string) []byte {
+func (r *Runner) storedStateKey() []byte {
 	if value := strings.TrimSpace(r.env(StateKeyEnv)); value != "" {
 		return []byte(value)
 	}
-	return lookupRegisteredStateKey(stateDir)
+	return nil
 }
 
-func (r *Runner) ensureStateKey(stateDir string) ([]byte, error) {
-	if key := r.storedStateKey(stateDir); len(key) > 0 {
-		registerStateKey(stateDir, key)
-		return key, nil
+func (r *Runner) requireActionStateKey() ([]byte, error) {
+	key := r.storedStateKey()
+	if len(key) < 32 {
+		return nil, fmt.Errorf("%s must be set to at least 32 characters for Claude action runs", StateKeyEnv)
 	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, review.WrapError(review.ClassInternal, "ci.state", err)
-	}
-	registerStateKey(stateDir, key)
 	return key, nil
 }
 
@@ -126,9 +88,9 @@ func loadAuthenticatedState(path string, key []byte) (PhaseState, error) {
 }
 
 func (r *Runner) loadRunnerState(stateDir string) (PhaseState, error) {
-	return loadAuthenticatedState(StateFilePath(stateDir), r.storedStateKey(stateDir))
+	return loadAuthenticatedState(StateFilePath(stateDir), r.storedStateKey())
 }
 
 func (r *Runner) saveRunnerState(stateDir string, state *PhaseState) error {
-	return saveAuthenticatedState(StateFilePath(stateDir), state, r.storedStateKey(stateDir))
+	return saveAuthenticatedState(StateFilePath(stateDir), state, r.storedStateKey())
 }

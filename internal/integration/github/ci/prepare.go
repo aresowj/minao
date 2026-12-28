@@ -47,9 +47,6 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	if err := validateTrustedRoots(trustedRoot, policyRoot, workspaceDir, stateDir); err != nil {
 		return PrepareResult{}, err
 	}
-	if _, err := r.ensureStateKey(stateDir); err != nil {
-		return PrepareResult{}, err
-	}
 	if err := EnsureStateDir(stateDir); err != nil {
 		return PrepareResult{}, err
 	}
@@ -299,6 +296,9 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		}
 	}
 	if authMode == AuthModeOAuth || authMode == AuthModeWIF {
+		if _, err := r.requireActionStateKey(); err != nil {
+			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.state_key", err)
+		}
 		if err := validateTrustedComposite(trustedRoot); err != nil {
 			return PrepareResult{}, err
 		}

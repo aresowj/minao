@@ -128,13 +128,13 @@ func TestComposeWithoutGitOrOptionalLayers(t *testing.T) {
 			t.Errorf("prompt unexpectedly contains %q", unwanted)
 		}
 	}
-	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract", "Return the review as Markdown only", "Do not include a fenced minao-review JSON"} {
+	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract", "canonical structured result", "fenced code block", "minao-review", `"version":1`, "previous_findings", "limitations"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("prompt missing %q", want)
 		}
 	}
-	if strings.Contains(out, "place exactly one fenced code block") {
-		t.Error("default output contract must not request an optional structured JSON block")
+	if strings.Contains(out, "Return the review as Markdown only") || strings.Contains(out, "Do not include a fenced minao-review JSON") {
+		t.Error("default output contract must require the structured minao-review block")
 	}
 }
 
@@ -262,10 +262,13 @@ func TestComposeAuthorizedFixExplicitWhileDefaultReadOnly(t *testing.T) {
 		"Do not commit, amend commits, push",
 		"The runner validates",
 		"Guarded fix mode",
-		"fenced JSON code block tagged 'minao-review'",
+		"canonical structured result",
+		"fenced code block tagged",
+		"minao-review",
+		"\"version\":1",
 		"\"verdict\":\"pass|comment|changes_requested\"",
 		"\"findings\":[",
-		"fails closed when",
+		"Guarded fix mode",
 	} {
 		if !strings.Contains(authorized, want) {
 			t.Fatalf("authorized fix prompt missing %q", want)

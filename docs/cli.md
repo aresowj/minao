@@ -70,6 +70,15 @@ Review flags:
   Requires `--publish` with `--pr`.
 - `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
 
+Reviews use a canonical structured result contract: prompts require one
+versioned fenced `minao-review` JSON envelope with validated summary, findings,
+and limitations; the parser validates locations against the collected material
+or pinned Git scope, generates deterministic Markdown with a single matching
+verdict line, and rejects or downgrades malformed, incomplete, or legacy prose
+so it cannot approve. Selected trusted profiles may set `blockingSeverity`
+(default `high`) to escalate blocking findings to `changes_requested` and
+`incompleteReview` (`comment` default or `fail`) to gate incomplete results.
+
 `--publish`, `--reviewer`, `--fix`, and all input-mode combinations are
 validated before collection or transport I/O. Fork or untrusted PR heads and
 fork/cross-repository fix targets are rejected. `--fix` resolves a
@@ -78,18 +87,20 @@ downgrades to a read-only review with a limitation when metadata, protected
 paths, refs, or the target are not authorized. Backends that are not
 fix-capable fail with an unavailable-capability exit.
 
-Normal reviews keep the trusted read-only prompt and Markdown-only output
-contract. Only an explicitly authorized fix run receives the guarded auto-fix
-prompt, which authorizes focused workspace edits for verified issues while
-still forbidding commits, pushes, branch changes, comments, and edits to
-protected paths. Authorized fix prompts on CLI, local CI backends, and the
-Claude Action transport also require one fenced `minao-review` JSON envelope
-with validated structured findings (severity, exact path and line location,
-description, recommendation) alongside the Markdown verdict. The runner
-parses that envelope through the normal response parser and fails closed on
-missing or invalid structured evidence; normal read-only Markdown reviews are
-unaffected. The model never publishes the fix: the runner owns the complete
-guarded lifecycle:
+Normal read-only reviews and authorized guarded-fix runs share the same
+canonical structured result contract: one versioned `minao-review` envelope
+validated by `output.ParseResponse`, `output.NormalizeExecutionResult`,
+`output.ValidateLocations`, and the engine's `parseResponse`/`completeResult`,
+with canonical Markdown and the single verdict line generated from validated
+fields. Only an explicitly authorized fix run receives the guarded auto-fix
+instructions, which authorize focused workspace edits for verified issues
+while still forbidding commits, pushes, branch changes, comments, and edits to
+protected paths; its output contract changes only the edit-permission bullet.
+The Claude Action transport appends the same canonical contract (and its fix
+variant for auto-fix). The runner parses re-review responses through the same
+parser, location validation, normalization, and verdict path; legacy prose or
+missing/invalid structured evidence fails closed for re-review delivery. The
+model never publishes the fix: the runner owns the complete guarded lifecycle:
 
 1. Revalidate the active fix branch, pinned ancestry, hook isolation, and
    origin remote target.
@@ -144,6 +155,12 @@ Machine output distinguishes guarded fix outcomes through an additive
 `--json` output and as `auto_fix_status`, `auto_fix_reason_code`,
 `auto_fix_reason`, `auto_fix_commit_sha`, and `auto_fix_remote_sha` outputs.
 CI local execution uses the same lifecycle and checks as CLI `--pr --fix`.
+Claude action (OAuth/WIF) CI phases require a runner-supplied
+`MINAO_STATE_KEY` of at least 32 characters; the reference workflow generates
+a masked per-run key and exposes it only to prepare, resume/execute, and
+finalize. Action-mode CI state is HMAC-authenticated and requires a
+disposable, isolated runner boundary with no surviving cross-step processes;
+see [architecture](architecture.md#guarded-auto-fix-state-and-runner-isolation).
 On CLI `--fix` verification failures the JSON/Markdown result still reports
 the completed review alongside `failed_verification`, while the process exits
 with the execution failure code. If the review was already published, the

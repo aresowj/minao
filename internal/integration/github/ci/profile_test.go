@@ -35,7 +35,9 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 	      "criteria": "ci original criteria canary",
 	      "maxAttempts": 2,
 	      "attemptTimeoutSeconds": 30,
-	      "totalBudgetSeconds": 120
+	      "totalBudgetSeconds": 120,
+	      "blockingSeverity": "critical",
+	      "incompleteReview": "fail"
 	    }
 	  }
 	}`)
@@ -58,7 +60,8 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 	if snapshot.Provider != "deepseek" || snapshot.Model != "deepseek/deepseek-flash" || snapshot.Effort != "high" ||
 		snapshot.MaxAttempts != 2 || snapshot.AttemptTimeoutSeconds != 30 || snapshot.TotalBudgetSeconds != 120 ||
 		len(snapshot.FallbackList) != 1 || snapshot.FallbackList[0].Provider != "openrouter" ||
-		snapshot.Focus != "ci original focus canary" || snapshot.Criteria != "ci original criteria canary" {
+		snapshot.Focus != "ci original focus canary" || snapshot.Criteria != "ci original criteria canary" ||
+		snapshot.BlockingSeverity != "critical" || snapshot.IncompleteReview != "fail" {
 		t.Fatalf("profile snapshot = %+v", snapshot)
 	}
 	scanDirFor(t, h.stateDir, "ghp_ci_secret_canary_123456")
@@ -88,9 +91,10 @@ func TestCIProfileSnapshotCarriesThroughExecuteAfterConfigChange(t *testing.T) {
 		review.NotifyObserver(observer, review.Progress{Stage: "opencode.error", Message: "provider failed ci-canary-deepseek-secret"})
 		capturedReq = request
 		return review.ExecutionResult{
-			Status:   review.StatusCompleted,
-			Verdict:  review.VerdictComment,
-			Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+			Status:         review.StatusCompleted,
+			ResponseFormat: review.ResponseFormatStructured,
+			Verdict:        review.VerdictComment,
+			Summary:        "Looks fine.",
 		}, nil
 	}
 	result, err := h.runner.Execute(context.Background(), h.runRequest())
@@ -345,24 +349,8 @@ func TestStateProfileSnapshotContractAndUnprofiledCompatibility(t *testing.T) {
 func writeLegacyV1StateFile(t *testing.T, path string, state PhaseState) {
 	t.Helper()
 	state.Version = legacyStateVersionV1
-	if key := lookupRegisteredStateKey(filepath.Dir(path)); len(key) > 0 {
-		if err := saveAuthenticatedState(path, &state, key); err != nil {
-			t.Fatalf("save legacy v1 state: %v", err)
-		}
-		return
-	}
-	state.Integrity = ""
-	sum, err := checksumState(&state)
-	if err != nil {
-		t.Fatalf("checksum legacy v1 state: %v", err)
-	}
-	state.Integrity = sum
-	data, err := json.MarshalIndent(&state, "", "  ")
-	if err != nil {
-		t.Fatalf("marshal legacy v1 state: %v", err)
-	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-		t.Fatalf("write legacy v1 state: %v", err)
+	if err := saveAuthenticatedState(path, &state, []byte(testStateKey)); err != nil {
+		t.Fatalf("save legacy v1 state: %v", err)
 	}
 }
 

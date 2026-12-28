@@ -258,8 +258,9 @@ Before enabling either workflow, [verify the archive against an independent chec
 
 - **Read-only reviews** — Start with the [minimal Ubuntu workflow](docs/release.md#minimal-public-read-only-setup).
   It runs a review without posting findings or applying fixes.
-- **On-demand PR reviews** — Set up isolated, single-job Linux runners
-  labeled `self-hosted` and `linux`. Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
+- **On-demand PR reviews** — Set up isolated, disposable, single-job Linux
+  runners labeled `self-hosted` and `linux`; guarded Claude action auto-fix
+  requires no surviving cross-step processes or shared-runner state access. Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
   and [pin the version and SHA-256 checksum](docs/release.md#configuring-the-advanced-consumer-workflow).
   Automatic reviews, `/review`, and manual dispatch only review PRs targeting
   the repository default branch. Set the Actions variable `PR_REVIEW_BASE_BRANCH`

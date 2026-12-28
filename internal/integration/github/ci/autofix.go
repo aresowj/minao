@@ -58,10 +58,9 @@ func (r *Runner) reReviewFixPatch(ctx context.Context, state *PhaseState, cfg pr
 		return review.ReviewResult{}, err
 	}
 	runOpts := engine.RunOptions{
-		Profile:           profile,
-		ProfileName:       profileName,
-		Check:             provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
-		RequireStructured: true,
+		Profile:     profile,
+		ProfileName: profileName,
+		Check:       provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
 	}
 	if !state.ProfileRoute {
 		runOpts.ExplicitProvider = state.Provider
