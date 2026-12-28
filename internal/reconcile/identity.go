@@ -6,6 +6,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/aresowj/minao/internal/review"
@@ -70,12 +71,24 @@ func significantTokens(value string) map[string]bool {
 }
 
 // Fingerprint returns the content-derived stable identifier for a finding.
-// It intentionally excludes line numbers, severity, and recommendation so
-// line shifts or severity changes do not create a new identity.
+// It excludes line numbers, severity, and recommendation so line shifts or
+// severity changes do not create a new identity.
 func Fingerprint(finding review.Finding) string {
 	material := NormalizePath(finding.Location.Path) + "\x00" + NormalizeDescription(finding.Description)
 	sum := sha256.Sum256([]byte(material))
 	return "f-" + hex.EncodeToString(sum[:8])
+}
+
+func validFindingID(id string) bool {
+	if len(id) != len("f-")+16 || !strings.HasPrefix(id, "f-") {
+		return false
+	}
+	for _, c := range id[2:] {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func similarity(a, b review.Finding) float64 {
@@ -117,8 +130,6 @@ func minInt(a, b int) int {
 	return b
 }
 
-// mergeDuplicate chooses the stronger of two duplicate observations while
-// keeping deterministic field ownership.
 func mergeDuplicate(base, incoming review.Finding) review.Finding {
 	out := base
 	if severityRank(incoming.Severity) > severityRank(out.Severity) {
@@ -144,25 +155,7 @@ func mergeDuplicate(base, incoming review.Finding) review.Finding {
 			out.Location.EndLine = incomingEnd
 		}
 	}
-	out.ID = ""
-	out.State = ""
-	out.Feedback = ""
 	return out
-}
-
-func severityRank(severity review.Severity) int {
-	switch severity {
-	case review.SeverityCritical:
-		return 4
-	case review.SeverityHigh:
-		return 3
-	case review.SeverityMedium:
-		return 2
-	case review.SeverityLow:
-		return 1
-	default:
-		return 0
-	}
 }
 
 type matchCandidate struct {
@@ -174,9 +167,8 @@ type matchCandidate struct {
 // matchFindings maps current findings onto prior records. Exact fingerprints
 // match first; unmatched findings may reuse a stable prior ID when the same
 // file contains a high-similarity description (for example minor rewording).
-func matchFindings(prior []Record, current []review.Finding) (matchedIDs map[int]string, matchedPrior map[int]int) {
-	matchedIDs = make(map[int]string)
-	matchedPrior = make(map[int]int)
+func matchFindings(prior []Record, current []review.Finding) map[int]string {
+	matchedIDs := make(map[int]string)
 	usedPrior := make(map[int]bool)
 
 	priorByID := make(map[string]int, len(prior))
@@ -185,16 +177,13 @@ func matchFindings(prior []Record, current []review.Finding) (matchedIDs map[int
 			priorByID[record.ID] = i
 		}
 	}
-	// First pass: exact ID matches.
 	for ci, finding := range current {
 		id := Fingerprint(finding)
 		if pi, ok := priorByID[id]; ok && !usedPrior[pi] {
 			matchedIDs[ci] = prior[pi].ID
-			matchedPrior[ci] = pi
 			usedPrior[pi] = true
 		}
 	}
-	// Second pass: fuzzy same-path similarity with unique greedy matching.
 	var candidates []matchCandidate
 	for ci, finding := range current {
 		if _, ok := matchedIDs[ci]; ok {
@@ -227,25 +216,21 @@ func matchFindings(prior []Record, current []review.Finding) (matchedIDs map[int
 			continue
 		}
 		matchedIDs[candidate.current] = prior[candidate.prior].ID
-		matchedPrior[candidate.current] = candidate.prior
 		usedPrior[candidate.prior] = true
 	}
-	// Third pass: deduplicate unmatched current findings against each other.
-	assigned := make(map[string]int)
-	for ci, id := range matchedIDs {
-		assigned[id] = ci
+	assigned := make(map[string]bool)
+	for _, id := range matchedIDs {
+		assigned[id] = true
 	}
 	for ci, finding := range current {
 		if _, ok := matchedIDs[ci]; ok {
 			continue
 		}
 		id := Fingerprint(finding)
-		if existing, ok := assigned[id]; ok {
-			_ = existing
+		if assigned[id] {
 			matchedIDs[ci] = id
 			continue
 		}
-		// Fuzzy dedupe against earlier matched current findings on same path.
 		duplicateID := ""
 		for otherCI := 0; otherCI < ci; otherCI++ {
 			otherID, ok := matchedIDs[otherCI]
@@ -262,7 +247,123 @@ func matchFindings(prior []Record, current []review.Finding) (matchedIDs map[int
 			continue
 		}
 		matchedIDs[ci] = id
-		assigned[id] = ci
+		assigned[id] = true
 	}
-	return matchedIDs, matchedPrior
+	return matchedIDs
+}
+
+// Deduplicate assigns stable IDs and merges duplicate observations.
+func Deduplicate(prior []Record, findings []review.Finding, now time.Time) []Record {
+	if len(findings) == 0 {
+		return nil
+	}
+	matched := matchFindings(prior, findings)
+	order := make([]string, 0, len(findings))
+	byID := make(map[string]review.Finding, len(findings))
+	for i, finding := range findings {
+		id := matched[i]
+		if existing, ok := byID[id]; ok {
+			byID[id] = mergeDuplicate(existing, finding)
+			continue
+		}
+		byID[id] = finding
+		order = append(order, id)
+	}
+	at := nowString(now)
+	records := make([]Record, 0, len(order))
+	for _, id := range order {
+		records = append(records, Record{ID: id, Finding: byID[id], UpdatedAt: at})
+	}
+	return records
+}
+
+// Findings returns copies of the recorded active findings in state order.
+func Findings(records []Record) []review.Finding {
+	if len(records) == 0 {
+		return nil
+	}
+	out := make([]review.Finding, 0, len(records))
+	for _, record := range records {
+		out = append(out, record.Finding)
+	}
+	return out
+}
+
+func findingFromPrevious(previous review.PreviousFinding) review.Finding {
+	return review.Finding{
+		Severity:       previous.Severity,
+		Location:       previous.Location,
+		Description:    previous.Description,
+		Recommendation: previous.Recommendation,
+	}
+}
+
+// MergePrevious preserves prior active findings that the model did not report
+// on in its previous_findings list, so unresolved blockers are never silently
+// dropped.
+func MergePrevious(prior []Record, provided []review.PreviousFinding) []review.PreviousFinding {
+	if len(prior) == 0 {
+		return provided
+	}
+	matchedPrior := make([]bool, len(prior))
+	for _, previous := range provided {
+		finding := findingFromPrevious(previous)
+		best := -1
+		bestScore := 0.0
+		exact := false
+		for i, record := range prior {
+			if matchedPrior[i] {
+				continue
+			}
+			if Fingerprint(finding) == record.ID {
+				best = i
+				exact = true
+				break
+			}
+			if score := similarity(finding, record.Finding); score > bestScore {
+				bestScore = score
+				best = i
+			}
+		}
+		if best >= 0 && (exact || bestScore >= 0.68) {
+			matchedPrior[best] = true
+		}
+	}
+	out := append([]review.PreviousFinding(nil), provided...)
+	for i, record := range prior {
+		if matchedPrior[i] {
+			continue
+		}
+		out = append(out, review.PreviousFinding{
+			Severity:       record.Finding.Severity,
+			Location:       record.Finding.Location,
+			Description:    record.Finding.Description,
+			Recommendation: record.Finding.Recommendation,
+			Status:         review.PreviousFindingUnclear,
+			Evidence:       "Preserved from prior local review state because this review did not re-evaluate it.",
+		})
+	}
+	return out
+}
+
+// UpdateState records the active findings from a completed incremental review.
+// Current findings and unresolved previous findings stay active; explicitly
+// addressed previous findings are dropped.
+func UpdateState(scope Scope, prior State, target string, findings []review.Finding, previous []review.PreviousFinding, now time.Time) State {
+	active := append([]review.Finding(nil), findings...)
+	for _, previousFinding := range previous {
+		if previousFinding.Status == review.PreviousFindingAddressed {
+			continue
+		}
+		active = append(active, findingFromPrevious(previousFinding))
+	}
+	return State{
+		Version:          StateVersion,
+		RepositoryDigest: scope.RepositoryDigest(),
+		ScopeDigest:      scope.ScopeDigest(),
+		Name:             scope.Name,
+		Target:           target,
+		UpdatedAt:        nowString(now),
+		Findings:         Deduplicate(prior.Findings, active, now),
+	}
 }

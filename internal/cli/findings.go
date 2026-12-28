@@ -6,49 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
-	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/reconcile"
 	"github.com/aresowj/minao/internal/review"
 	rt "github.com/aresowj/minao/internal/runtime"
 )
 
-type findingsContext struct {
-	mu sync.Mutex
-
-	scope               reconcile.Scope
-	store               *reconcile.Store
-	prior               reconcile.State
-	priorExists         bool
-	target              string
-	incremental         bool
-	scopeIncremental    bool
-	fixAttempted        bool
-	guidanceActive      bool
-	includePriorContext bool
-	embedCheckpoint     bool
-	storageOK           bool
-	loadErr             string
-	now                 func() time.Time
-
-	reconciled  bool
-	lastResult  review.ReviewResult
-	lastOutcome *reconcile.Outcome
-}
-
-func (a *App) findingsNow() func() time.Time {
+func (a *App) findingsNow() time.Time {
 	if a.opts.Now != nil {
-		return a.opts.Now
+		return a.opts.Now()
 	}
-	return time.Now
+	return time.Now()
 }
 
 func (a *App) localRepositoryKey(ctx context.Context) (string, error) {
@@ -62,149 +37,140 @@ func (a *App) localRepositoryKey(ctx context.Context) (string, error) {
 	return filepath.Clean(root), nil
 }
 
-func (a *App) newFindingsContext(scope reconcile.Scope, target string, incremental bool) (*findingsContext, error) {
+func localTargetDigest(changes gitinput.ChangeSet) string {
+	return reconcile.TargetDigest(strings.Join(changes.Files, "\n"), changes.Stat, changes.Diff)
+}
+
+func localFindingsScopeName(opts ReviewOptions) string {
+	switch {
+	case opts.BaseSet:
+		return "base:" + strings.TrimSpace(opts.Base)
+	case opts.Staged:
+		return "staged"
+	default:
+		return "changes"
+	}
+}
+
+func validLocalFindingsScope(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "changes" || name == "staged" {
+		return true
+	}
+	return strings.HasPrefix(name, "base:") && strings.TrimSpace(strings.TrimPrefix(name, "base:")) != ""
+}
+
+type localFindingsSession struct {
+	scope     reconcile.Scope
+	store     *reconcile.Store
+	state     reconcile.State
+	exists    bool
+	target    string
+	storageOK bool
+	loadErr   string
+	now       func() time.Time
+}
+
+func (a *App) newLocalFindingsSession(ctx context.Context, opts ReviewOptions, target string) (*localFindingsSession, error) {
+	repository, err := a.localRepositoryKey(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scope := reconcile.Scope{Repository: repository, Name: localFindingsScopeName(opts)}
 	if err := scope.Validate(); err != nil {
 		return nil, err
 	}
-	ctx := &findingsContext{
-		scope:           scope,
-		target:          target,
-		incremental:     incremental,
-		guidanceActive:  incremental,
-		embedCheckpoint: scope.Kind == reconcile.ScopeKindPR,
-		now:             a.findingsNow(),
+	session := &localFindingsSession{
+		scope:  scope,
+		state:  reconcile.NewState(scope),
+		target: target,
+		now:    a.findingsNow,
 	}
 	root, err := reconcile.RootFromEnv(a.environ(), a.home())
 	if err != nil {
-		ctx.loadErr = "Finding state directory is unavailable: " + err.Error()
-		ctx.prior = reconcile.NewState(scope)
-		return ctx, nil
+		session.loadErr = "Finding state directory is unavailable: " + err.Error()
+		return session, nil
 	}
 	store, err := reconcile.NewStore(root, scope)
 	if err != nil {
-		return nil, err
+		session.loadErr = "Finding state is unavailable: " + err.Error()
+		return session, nil
 	}
-	ctx.store = store
+	session.store = store
 	state, exists, err := store.Load()
 	if err != nil {
-		ctx.loadErr = "Finding state could not be read and will not be overwritten: " + err.Error()
-		ctx.prior = reconcile.NewState(scope)
-		return ctx, nil
+		session.loadErr = "Finding state could not be read and will not be overwritten: " + err.Error()
+		return session, nil
 	}
-	ctx.prior = state
-	ctx.priorExists = exists
-	ctx.storageOK = true
-	ctx.guidanceActive = incremental || len(state.Records) > 0
-	ctx.includePriorContext = len(state.Records) > 0 && (incremental || scope.Kind == reconcile.ScopeKindPR)
-	ctx.embedCheckpoint = scope.Kind == reconcile.ScopeKindPR
-	return ctx, nil
+	session.state = state
+	session.exists = exists
+	session.storageOK = true
+	return session, nil
 }
 
-func (f *findingsContext) wrapSource(base review.InputSource) review.InputSource {
-	if f == nil || base == nil || !f.includePriorContext || len(f.prior.Records) == 0 {
+func (s *localFindingsSession) shouldSkip(attachments int) bool {
+	return s != nil && attachments == 0 && s.exists && s.state.Target != "" && s.state.Target == s.target
+}
+
+func (s *localFindingsSession) skipResult(profile *provider.ResolvedProfile) (review.ReviewResult, bool) {
+	summary := "No local changes since the last incremental review; active findings were preserved."
+	limitations := []string{"Model review skipped because the local diff target is unchanged since the last incremental review."}
+	return engine.SkippedResult(profile, reconcile.Findings(s.state.Findings), summary, limitations)
+}
+
+func (s *localFindingsSession) wrapSource(base review.InputSource) review.InputSource {
+	if s == nil || base == nil || len(s.state.Findings) == 0 {
 		return base
 	}
-	return reconcile.Source{Base: base, Prior: f.prior}
+	prior := reconcile.Findings(s.state.Findings)
+	text := output.CanonicalReviewMarkdown(
+		review.VerdictComment,
+		"Previous active findings from an earlier local incremental review.",
+		prior,
+		nil,
+		nil,
+	)
+	return previousReviewSource{base: base, text: text}
 }
 
-func (f *findingsContext) apply(result review.ReviewResult) (review.ReviewResult, error) {
-	if f == nil {
-		return result, nil
+func (s *localFindingsSession) adjustParsed(parsed *review.ExecutionResult) error {
+	if s == nil || parsed == nil {
+		return nil
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.reconciled {
-		return f.lastResult, nil
+	if len(parsed.Findings) > 0 {
+		records := reconcile.Deduplicate(s.state.Findings, parsed.Findings, s.now())
+		parsed.Findings = reconcile.Findings(records)
 	}
-	if result.Status != review.StatusCompleted {
-		f.lastResult = result
-		f.reconciled = true
-		return result, nil
+	if len(s.state.Findings) > 0 {
+		parsed.PreviousFindings = reconcile.MergePrevious(s.state.Findings, parsed.PreviousFindings)
 	}
-	obs := reconcile.Observation{
-		Result:       result,
-		Target:       f.target,
-		Incremental:  f.scopeIncremental,
-		FixAttempted: f.fixAttempted,
+	if s.loadErr != "" {
+		parsed.Limitations = appendUniqueLimitation(parsed.Limitations, s.loadErr)
 	}
-	outcome, err := (reconcile.Reconciler{Now: f.now}).Reconcile(f.prior, f.scope, obs)
-	if err != nil {
-		return result, err
-	}
-	if f.loadErr != "" {
-		outcome.Result.Limitations = appendUniqueLimited(outcome.Result.Limitations, f.loadErr, 512)
-		outcome.Report.Limitations = appendUniqueLimited(outcome.Report.Limitations, f.loadErr, 512)
-	}
-	hadStructured := result.StructuredFindings || len(result.Findings) > 0 || len(result.FindingUpdates) > 0
-	if f.storageOK && f.store != nil && (len(outcome.State.Records) > 0 || f.priorExists || hadStructured) {
-		if saveErr := f.store.Save(outcome.State); saveErr != nil {
-			message := "Finding state could not be saved: " + saveErr.Error()
-			outcome.Result.Limitations = appendUniqueLimited(outcome.Result.Limitations, message, 512)
-			outcome.Report.Limitations = appendUniqueLimited(outcome.Report.Limitations, message, 512)
-		}
-	}
-	if reconcile.RenderingNeed(outcome.Report) && strings.TrimSpace(outcome.Result.Markdown) != "" {
-		appendix := reconcile.ReconciliationAppendix(outcome.Report)
-		if appendix != "" {
-			outcome.Result.Markdown = strings.TrimRight(outcome.Result.Markdown, "\n") + "\n\n" + appendix + "\n"
-		}
-	}
-	f.lastOutcome = &outcome
-	f.lastResult = outcome.Result
-	f.reconciled = true
-	return f.lastResult, nil
+	return nil
 }
 
-func (f *findingsContext) publicationCopy(result review.ReviewResult) review.ReviewResult {
-	if f == nil || !f.embedCheckpoint {
+func (s *localFindingsSession) record(result review.ReviewResult) review.ReviewResult {
+	if s == nil || !s.storageOK || s.store == nil {
 		return result
 	}
-	if f.lastOutcome == nil || len(f.lastOutcome.State.Records) == 0 {
-		return reconcile.SanitizePublication(result)
+	state := reconcile.UpdateState(s.scope, s.state, s.target, result.Findings, result.PreviousFindings, s.now())
+	if err := s.store.Save(state); err != nil {
+		message := "Finding state could not be saved: " + err.Error()
+		result.Limitations = appendUniqueLimitation(result.Limitations, message)
+		result.Markdown = output.CanonicalReviewMarkdown(result.Verdict, result.Summary, result.Findings, result.PreviousFindings, result.Limitations)
+		return result
 	}
-	embedded, err := reconcile.EmbedCheckpoint(f.scope, f.lastOutcome.State, result)
-	if err != nil {
-		return reconcile.SanitizePublication(result)
-	}
-	return embedded
+	s.state = state
+	s.exists = true
+	return result
 }
 
-func (f *findingsContext) skipResult(summary string) review.ReviewResult {
-	skip := review.ReviewResult{Status: review.StatusSkipped, Summary: summary}
-	if f == nil {
-		return skip
-	}
-	active := reconcile.ActiveFindings(f.prior)
-	if len(active) == 0 {
-		return skip
-	}
-	skip.Findings = active
-	blockers := 0
-	for _, record := range f.prior.Records {
-		if record.Blocking() {
-			blockers++
-		}
-	}
-	if blockers > 0 {
-		skip.Summary = fmt.Sprintf("%s (%d active finding(s) preserved, %d blocking)", summary, len(active), blockers)
-	} else {
-		skip.Summary = fmt.Sprintf("%s (%d active finding(s) preserved)", summary, len(active))
-	}
-	return skip
-}
-
-func (f *findingsContext) hasBlockers() bool {
-	if f == nil {
-		return false
-	}
-	return reconcile.HasActiveBlocker(f.prior)
-}
-
-func appendUniqueLimited(values []string, value string, max int) []string {
+func appendUniqueLimitation(values []string, value string) []string {
 	value = strings.TrimSpace(rt.NewRedactor().Redact(value))
-	if max > 0 && len(value) > max {
-		value = value[:max]
-		for !utf8Start(value) {
+	if len(value) > 512 {
+		value = value[:512]
+		for len(value) > 0 && value[len(value)-1]&0xC0 == 0x80 {
 			value = value[:len(value)-1]
 		}
 	}
@@ -219,195 +185,50 @@ func appendUniqueLimited(values []string, value string, max int) []string {
 	return append(values, value)
 }
 
-func utf8Start(value string) bool {
-	if value == "" {
-		return true
-	}
-	return value[len(value)-1]&0xC0 != 0x80
+type previousReviewSource struct {
+	base review.InputSource
+	text string
 }
 
-type reconcilingPublisher struct {
-	inner           review.Publisher
-	session         *findingsContext
-	embedCheckpoint bool
+func (s previousReviewSource) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
+	collected, err := s.base.Collect(ctx, request)
+	if err != nil {
+		return review.ReviewContext{}, err
+	}
+	collected.Text = append(collected.Text, review.LabeledText{Label: "local:previous-review", Text: s.text})
+	if err := collected.Validate(); err != nil {
+		return review.ReviewContext{}, err
+	}
+	return collected, nil
 }
 
-var _ review.Publisher = (*reconcilingPublisher)(nil)
+// --- findings command surface ---
 
-func (p *reconcilingPublisher) Publish(ctx context.Context, request review.ReviewRequest, result review.ReviewResult) error {
-	if p == nil || p.inner == nil {
-		return review.WrapError(review.ClassPublish, "cli.findings", errors.New("publisher is not configured"))
-	}
-	if p.session != nil {
-		reconciled, err := p.session.apply(result)
-		if err != nil {
-			return review.WrapError(review.ClassPublish, "cli.findings", err)
-		}
-		result = reconciled
-		if p.embedCheckpoint {
-			result = p.session.publicationCopy(result)
-		}
-	}
-	return p.inner.Publish(ctx, request, result)
-}
-
-func (a *App) effectivePromptGuidance(findings *findingsContext, base string) string {
-	if findings == nil || !findings.guidanceActive {
-		return base
-	}
-	guidance := reconcile.Guidance(findings.incremental)
-	if strings.TrimSpace(base) == "" {
-		return guidance
-	}
-	return strings.TrimSpace(base) + "\n\n" + guidance
-}
-
-func (a *App) localFindingsScope(ctx context.Context, opts ReviewOptions) (reconcile.Scope, string, error) {
-	repo, err := a.localRepositoryKey(ctx)
-	if err != nil {
-		return reconcile.Scope{}, "", err
-	}
-	name := string(gitinput.LocalChanges)
-	if opts.Staged {
-		name = string(gitinput.LocalStaged)
-	}
-	if opts.BaseSet {
-		name = "base:" + strings.TrimSpace(opts.Base)
-	}
-	return reconcile.Scope{Repository: repo, Kind: reconcile.ScopeKindLocal, Name: name}, repo, nil
-}
-
-func localTargetDigest(changes gitinput.ChangeSet) string {
-	return reconcile.TargetDigest(strings.Join(changes.Files, "\n"), changes.Stat, changes.Diff)
-}
-
-func (a *App) transferLocalFindingsToPR(ctx context.Context, dstScope reconcile.Scope, includeResolved bool) (reconcile.TransferReport, error) {
-	var total reconcile.TransferReport
-	root, err := reconcile.RootFromEnv(a.environ(), a.home())
-	if err != nil {
-		return total, err
-	}
-	repoKey, err := a.localRepositoryKey(ctx)
-	if err != nil {
-		return total, err
-	}
-	dstStore, err := reconcile.NewStore(root, dstScope)
-	if err != nil {
-		return total, err
-	}
-	dst, exists, err := dstStore.Load()
-	if err != nil {
-		return total, err
-	}
-	if !exists {
-		dst = reconcile.NewState(dstScope)
-	}
-	sources, err := reconcile.ListRepository(root, repoKey)
-	if err != nil {
-		return total, err
-	}
-	now := a.findingsNow()()
-	for _, src := range sources {
-		if src.Kind != reconcile.ScopeKindLocal {
-			continue
-		}
-		remaining := reconcile.MaxTransferRecords - total.Imported
-		merged, report, err := reconcile.MergeTransferWithBudget(dst, src, dstScope, now, includeResolved, remaining)
-		if err != nil {
-			return total, err
-		}
-		dst = merged
-		total.Imported += report.Imported
-		total.Deduplicated += report.Deduplicated
-		total.Skipped += report.Skipped
-		total.IDs = append(total.IDs, report.IDs...)
-	}
-	if saveErr := dstStore.Save(dst); saveErr != nil {
-		return total, saveErr
-	}
-	return total, nil
-}
-
-func (a *App) prepareFindingsForLocal(ctx context.Context, opts ReviewOptions, base review.InputSource, target string) (review.InputSource, *findingsContext, error) {
-	scope, _, err := a.localFindingsScope(ctx, opts)
-	if err != nil {
-		return base, nil, err
-	}
-	findings, err := a.newFindingsContext(scope, target, opts.Incremental)
-	if err != nil {
-		return base, nil, err
-	}
-	return findings.wrapSource(base), findings, nil
-}
-
-// --- findings command surfaces ---
-
-type findingsCommonOptions struct {
-	Format          output.Format
-	Scope           string
-	PR              int
-	PRSet           bool
-	Repo            string
-	Help            bool
-	Sub             string
-	ID              string
-	Note            string
-	Kind            reconcile.FeedbackKind
-	KindSet         bool
-	Clear           bool
-	From            string
-	Input           string
-	Incremental     bool
-	IncludeVerified bool
+type findingsOptions struct {
+	Format output.Format
+	Scope  string
+	Help   bool
 }
 
 func findingsUsage() string {
 	return `Usage:
-  minao findings list [--scope <scope>] [--format json|markdown]
-  minao findings feedback <id> --accepted-risk|--false-positive [--note <text>] [--clear]
-  minao findings transfer --pr <number> [--from <scope>|all] [--include-verified]
-  minao findings apply --scope <scope> --input <result.json> [--format json|markdown]
+  minao findings list [--scope <changes|staged|base:<rev>>] [--format json|markdown]
 
-Durable finding state is private, bounded, checksummed, and isolated by
-repository and scope. --pr uses --repo or GITHUB_REPOSITORY. Local scopes are
-changes, staged, and base:<rev>. --format json emits machine-readable reports.
-
-findings list flags:
-  --scope <scope>        changes, staged, base:<rev>, local:<scope>, or pr:<n>.
-  --pr <n>               Select a pull request scope.
-  --repo <owner/name>    Repository for a PR scope (default GITHUB_REPOSITORY).
-  --format json|markdown Output format (default markdown).
-
-findings feedback flags:
-  --accepted-risk        Explicitly accept the risk; suppresses blocking.
-  --false-positive       Explicitly mark as a false positive; suppresses blocking.
-  --clear                Remove explicit human feedback.
-  --note <text>          Bounded private note (never published in checkpoints).
-  --scope/--pr/--repo    Select scope; if omitted all current-repository scopes
-                         with a matching finding id are updated.
-
-findings transfer flags:
-  --pr <n>               Destination PR scope (required).
-  --repo <owner/name>    Repository (default GITHUB_REPOSITORY, required).
-  --from <scope>|all     Local source scope(s) to copy (default all).
-  --include-verified     Also transfer verified findings (default skips them).
-  --format json|markdown Output format.
-
-findings apply flags:
-  --scope <scope>        Local scope to reconcile.
-  --pr <n> --repo <r>    PR scope to reconcile.
-  --input <path>         Review result JSON or minao-review envelope (or -).
-  --format json|markdown Output format (default markdown).
+List active findings from private bounded local incremental state. State is
+isolated by repository and local scope. Use --format json for machine-readable
+output or --json as a shorthand.
 `
 }
 
-func parseFindingsArgs(args []string) (findingsCommonOptions, error) {
-	opts := findingsCommonOptions{Format: output.FormatMarkdown, From: "all"}
+func parseFindingsArgs(args []string) (findingsOptions, error) {
+	opts := findingsOptions{Format: output.FormatMarkdown}
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
 		opts.Help = true
 		return opts, nil
 	}
-	opts.Sub = args[0]
+	if args[0] != "list" {
+		return findingsOptions{}, fmt.Errorf("unknown findings subcommand %q", args[0])
+	}
 	args = args[1:]
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -415,29 +236,17 @@ func parseFindingsArgs(args []string) (findingsCommonOptions, error) {
 			opts.Help = true
 			continue
 		}
-		if arg == "--" {
-			for _, rest := range args[i+1:] {
-				if opts.ID == "" {
-					opts.ID = rest
-					continue
-				}
-				return findingsCommonOptions{}, fmt.Errorf("unexpected argument %q", rest)
-			}
-			break
-		}
 		if !strings.HasPrefix(arg, "--") {
-			if opts.Sub == "feedback" && opts.ID == "" {
-				opts.ID = arg
-				continue
-			}
-			return findingsCommonOptions{}, fmt.Errorf("unexpected argument %q", arg)
+			return findingsOptions{}, fmt.Errorf("unexpected argument %q", arg)
 		}
 		name, inline, hasEq := splitFlag(arg)
 		switch name {
+		case "help":
+			opts.Help = true
 		case "json":
 			v, err := boolValue(name, inline, hasEq)
 			if err != nil {
-				return findingsCommonOptions{}, err
+				return findingsOptions{}, err
 			}
 			if v {
 				opts.Format = output.FormatJSON
@@ -445,133 +254,29 @@ func parseFindingsArgs(args []string) (findingsCommonOptions, error) {
 		case "format":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {
-				return findingsCommonOptions{}, err
+				return findingsOptions{}, err
 			}
 			format, err := output.ParseFormat(value)
 			if err != nil {
-				return findingsCommonOptions{}, fmt.Errorf("--format must be json or markdown: %v", err)
+				return findingsOptions{}, fmt.Errorf("--format must be json or markdown: %v", err)
 			}
 			opts.Format = format
 		case "scope":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {
-				return findingsCommonOptions{}, err
+				return findingsOptions{}, err
 			}
 			opts.Scope = value
-		case "pr":
-			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			number, err := strconv.Atoi(value)
-			if err != nil || number <= 0 {
-				return findingsCommonOptions{}, fmt.Errorf("--pr requires a positive integer, got %q", value)
-			}
-			opts.PR = number
-			opts.PRSet = true
-		case "repo":
-			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			if _, err := intake.RepositoryPath(value); err != nil {
-				return findingsCommonOptions{}, fmt.Errorf("invalid --repo: %w", err)
-			}
-			opts.Repo = value
-		case "note":
-			value, err := flagValue(args, &i, name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			if len(value) > reconcile.MaxFeedbackNote {
-				return findingsCommonOptions{}, fmt.Errorf("--note exceeds %d bytes", reconcile.MaxFeedbackNote)
-			}
-			opts.Note = value
-		case "accepted-risk":
-			v, err := boolValue(name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			if v {
-				opts.Kind = reconcile.FeedbackAcceptedRisk
-				opts.KindSet = true
-			}
-		case "false-positive":
-			v, err := boolValue(name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			if v {
-				opts.Kind = reconcile.FeedbackFalsePositive
-				opts.KindSet = true
-			}
-		case "clear":
-			v, err := boolValue(name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			opts.Clear = v
-		case "from":
-			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			opts.From = value
-		case "include-verified":
-			v, err := boolValue(name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			opts.IncludeVerified = v
-		case "incremental":
-			v, err := boolValue(name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			opts.Incremental = v
-		case "input":
-			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
-			if err != nil {
-				return findingsCommonOptions{}, err
-			}
-			opts.Input = value
 		default:
-			return findingsCommonOptions{}, fmt.Errorf("unknown findings flag --%s", name)
+			return findingsOptions{}, fmt.Errorf("unknown findings flag --%s", name)
 		}
 	}
-	switch opts.Sub {
-	case "list", "feedback", "transfer", "apply":
-	default:
-		return findingsCommonOptions{}, fmt.Errorf("unknown findings subcommand %q", opts.Sub)
-	}
-	if opts.Help {
-		return opts, nil
-	}
-	if opts.Sub == "feedback" && opts.ID == "" {
-		return findingsCommonOptions{}, errors.New("findings feedback requires a finding id")
-	}
-	if opts.Sub == "feedback" {
-		selected := 0
-		if opts.KindSet {
-			selected++
+	if opts.Scope != "" {
+		name := strings.TrimPrefix(strings.TrimSpace(opts.Scope), "local:")
+		if !validLocalFindingsScope(name) {
+			return findingsOptions{}, fmt.Errorf("invalid --scope %q", opts.Scope)
 		}
-		if opts.Clear {
-			selected++
-		}
-		if selected != 1 {
-			return findingsCommonOptions{}, errors.New("findings feedback requires exactly one of --accepted-risk, --false-positive, or --clear")
-		}
-		if opts.Clear && opts.Note != "" {
-			return findingsCommonOptions{}, errors.New("--note cannot be combined with --clear")
-		}
-	}
-	if opts.Sub == "transfer" && !opts.PRSet {
-		return findingsCommonOptions{}, errors.New("findings transfer requires --pr")
-	}
-	if opts.Sub == "apply" {
-		if opts.Input == "" {
-			return findingsCommonOptions{}, errors.New("findings apply requires --input")
-		}
+		opts.Scope = name
 	}
 	return opts, nil
 }
@@ -586,116 +291,67 @@ func runFindings(ctx context.Context, app *App, args []string) int {
 		fmt.Fprint(app.Stdout(), findingsUsage())
 		return ExitSuccess
 	}
-	switch opts.Sub {
-	case "list":
-		return runFindingsList(ctx, app, opts)
-	case "feedback":
-		return runFindingsFeedback(ctx, app, opts)
-	case "transfer":
-		return runFindingsTransfer(ctx, app, opts)
-	case "apply":
-		return runFindingsApply(ctx, app, opts)
-	default:
-		app.fail(fmt.Errorf("unknown findings subcommand %q", opts.Sub))
-		return ExitInvalid
-	}
+	return runFindingsList(ctx, app, opts)
 }
 
-type findingsStoreEntry struct {
-	scope reconcile.Scope
-	store *reconcile.Store
-	state reconcile.State
-}
-
-func (a *App) findingsRootForCommand() (string, error) {
-	return reconcile.RootFromEnv(a.environ(), a.home())
-}
-
-func (a *App) resolveFindingsScope(ctx context.Context, common findingsCommonOptions, allowAll bool) (repository string, scope *reconcile.Scope, err error) {
-	scopeValue := strings.TrimSpace(common.Scope)
-	prNumber := common.PR
-	prScope := strings.HasPrefix(scopeValue, "pr:")
-	if prScope {
-		value := strings.TrimPrefix(scopeValue, "pr:")
-		parsed, convErr := strconv.Atoi(value)
-		if convErr != nil || parsed <= 0 {
-			return "", nil, fmt.Errorf("invalid pr scope %q", scopeValue)
-		}
-		if prNumber != 0 && prNumber != parsed {
-			return "", nil, fmt.Errorf("--pr %d conflicts with --scope %s", prNumber, scopeValue)
-		}
-		prNumber = parsed
-		scopeValue = ""
-	}
-	if common.PRSet && prNumber == 0 {
-		prNumber = common.PR
-	}
-	if prNumber > 0 || prScope {
-		if strings.TrimSpace(common.Repo) != "" {
-			repository = strings.TrimSpace(common.Repo)
-		} else {
-			repository = strings.TrimSpace(a.Getenv("GITHUB_REPOSITORY"))
-		}
-		if _, pathErr := intake.RepositoryPath(repository); pathErr != nil {
-			return "", nil, errors.New("PR finding scopes require --repo <owner/name> or GITHUB_REPOSITORY")
-		}
-		scope = &reconcile.Scope{Repository: repository, Kind: reconcile.ScopeKindPR, Name: strconv.Itoa(prNumber)}
-		return repository, scope, nil
-	}
-	repo, err := a.localRepositoryKey(ctx)
+func runFindingsList(ctx context.Context, app *App, opts findingsOptions) int {
+	root, err := reconcile.RootFromEnv(app.environ(), app.home())
 	if err != nil {
-		return "", nil, err
+		app.fail(err)
+		return ExitExecution
 	}
-	if scopeValue != "" {
-		name := strings.TrimPrefix(scopeValue, "local:")
-		switch {
-		case name == "changes" || name == "staged":
-		case strings.HasPrefix(name, "base:") && strings.TrimSpace(strings.TrimPrefix(name, "base:")) != "":
-		default:
-			return "", nil, fmt.Errorf("invalid --scope %q", common.Scope)
+	repository, err := app.localRepositoryKey(ctx)
+	if err != nil {
+		app.fail(err)
+		return ExitExecution
+	}
+	var reports []reconcile.Report
+	if opts.Scope != "" {
+		scope := reconcile.Scope{Repository: repository, Name: opts.Scope}
+		store, err := reconcile.NewStore(root, scope)
+		if err != nil {
+			app.fail(err)
+			return ExitExecution
 		}
-		scope = &reconcile.Scope{Repository: repo, Kind: reconcile.ScopeKindLocal, Name: name}
-		return repo, scope, nil
+		state, exists, err := store.Load()
+		if err != nil {
+			app.fail(err)
+			return ExitExecution
+		}
+		if exists {
+			reports = append(reports, reconcile.ReportForState(scope, state))
+		}
+	} else {
+		states, err := reconcile.ListRepository(root, repository)
+		if err != nil {
+			app.fail(err)
+			return ExitExecution
+		}
+		for _, state := range states {
+			scope := reconcile.Scope{Repository: repository, Name: state.Name}
+			reports = append(reports, reconcile.ReportForState(scope, state))
+		}
 	}
-	if allowAll {
-		return repo, nil, nil
+	if err := app.writeFindingsReports(app.Stdout(), reports, opts.Format); err != nil {
+		app.fail(err)
+		return ExitExecution
 	}
-	defaultScope := reconcile.Scope{Repository: repo, Kind: reconcile.ScopeKindLocal, Name: "changes"}
-	return repo, &defaultScope, nil
+	return ExitSuccess
 }
 
 func (a *App) writeFindingsReports(w io.Writer, reports []reconcile.Report, format output.Format) error {
 	if format == output.FormatJSON {
-		type listOutput struct {
+		out := struct {
 			Version string             `json:"version"`
 			Scopes  []reconcile.Report `json:"scopes"`
-			Counts  reconcile.Counts   `json:"counts"`
-		}
-		var out listOutput
-		out.Version = reconcile.StateVersion
-		out.Scopes = reports
+		}{Version: reconcile.StateVersion, Scopes: reports}
 		if out.Scopes == nil {
 			out.Scopes = []reconcile.Report{}
-		}
-		for _, report := range reports {
-			out.Counts.Total += report.Counts.Total
-			out.Counts.New += report.Counts.New
-			out.Counts.Confirmed += report.Counts.Confirmed
-			out.Counts.Addressed += report.Counts.Addressed
-			out.Counts.Verified += report.Counts.Verified
-			out.Counts.Reopened += report.Counts.Reopened
-			out.Counts.Active += report.Counts.Active
-			out.Counts.Suppressed += report.Counts.Suppressed
-			out.Counts.Blockers += report.Counts.Blockers
-			out.Counts.Unresolved += report.Counts.Unresolved
 		}
 		encoder := json.NewEncoder(w)
 		encoder.SetEscapeHTML(false)
 		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(out); err != nil {
-			return review.WrapError(review.ClassInternal, "cli.findings", err)
-		}
-		return nil
+		return encoder.Encode(out)
 	}
 	if len(reports) == 0 {
 		_, err := io.WriteString(w, "# Minao Findings\n\nNo tracked findings.\n")
@@ -712,370 +368,6 @@ func (a *App) writeFindingsReports(w io.Writer, reports []reconcile.Report, form
 		}
 	}
 	return nil
-}
-
-func runFindingsList(ctx context.Context, app *App, common findingsCommonOptions) int {
-	root, err := app.findingsRootForCommand()
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	repository, forced, err := app.resolveFindingsScope(ctx, common, true)
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	var reports []reconcile.Report
-	if forced != nil {
-		store, err := reconcile.NewStore(root, *forced)
-		if err != nil {
-			app.fail(err)
-			return ExitInvalid
-		}
-		state, exists, err := store.Load()
-		if err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		if exists {
-			reports = append(reports, reconcile.ReportForState(*forced, state))
-		}
-	} else {
-		states, err := reconcile.ListRepository(root, repository)
-		if err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		for _, state := range states {
-			scope := reconcile.Scope{Repository: repository, Kind: state.Kind, Name: state.Name}
-			reports = append(reports, reconcile.ReportForState(scope, state))
-		}
-	}
-	if err := app.writeFindingsReports(app.Stdout(), reports, common.Format); err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	return ExitSuccess
-}
-
-func runFindingsFeedback(ctx context.Context, app *App, common findingsCommonOptions) int {
-	root, err := app.findingsRootForCommand()
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	repository, forced, err := app.resolveFindingsScope(ctx, common, true)
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	var entries []findingsStoreEntry
-	if forced != nil {
-		store, err := reconcile.NewStore(root, *forced)
-		if err != nil {
-			app.fail(err)
-			return ExitInvalid
-		}
-		state, exists, err := store.Load()
-		if err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		if !exists {
-			app.fail(reconcile.ErrNotFound)
-			return ExitInvalid
-		}
-		entries = append(entries, findingsStoreEntry{scope: *forced, store: store, state: state})
-	} else {
-		states, err := reconcile.ListRepository(root, repository)
-		if err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		for _, state := range states {
-			scope := reconcile.Scope{Repository: repository, Kind: state.Kind, Name: state.Name}
-			store, err := reconcile.NewStore(root, scope)
-			if err != nil {
-				app.fail(err)
-				return ExitExecution
-			}
-			entries = append(entries, findingsStoreEntry{scope: scope, store: store, state: state})
-		}
-	}
-	matched := 0
-	var reports []reconcile.Report
-	now := app.findingsNow()()
-	for _, entry := range entries {
-		has := false
-		for _, record := range entry.state.Records {
-			if record.ID == common.ID {
-				has = true
-				break
-			}
-		}
-		if !has {
-			continue
-		}
-		updated, err := reconcile.SetFeedback(entry.scope, entry.state, common.ID, common.Kind, common.Note, common.Clear, now)
-		if err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		if err := entry.store.Save(updated); err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		matched++
-		reports = append(reports, reconcile.ReportForState(entry.scope, updated))
-	}
-	if matched == 0 {
-		app.fail(fmt.Errorf("%w: %s", reconcile.ErrNotFound, common.ID))
-		return ExitInvalid
-	}
-	if err := app.writeFindingsReports(app.Stdout(), reports, common.Format); err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	return ExitSuccess
-}
-
-func runFindingsTransfer(ctx context.Context, app *App, common findingsCommonOptions) int {
-	_, scope, err := app.resolveFindingsScope(ctx, common, false)
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	if scope == nil || scope.Kind != reconcile.ScopeKindPR {
-		app.fail(errors.New("findings transfer requires a PR destination (--pr and --repo or GITHUB_REPOSITORY)"))
-		return ExitInvalid
-	}
-	root, err := app.findingsRootForCommand()
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	repoKey, err := app.localRepositoryKey(ctx)
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	sources, err := reconcile.ListRepository(root, repoKey)
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	dstStore, err := reconcile.NewStore(root, *scope)
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	dst, exists, err := dstStore.Load()
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	if !exists {
-		dst = reconcile.NewState(*scope)
-	}
-	from := strings.TrimSpace(common.From)
-	if from == "" {
-		from = "all"
-	}
-	var total reconcile.TransferReport
-	var matchedSources []string
-	now := app.findingsNow()()
-	for _, src := range sources {
-		if src.Kind != reconcile.ScopeKindLocal {
-			continue
-		}
-		key := src.Kind + ":" + src.Name
-		if from != "all" && from != src.Name && from != key {
-			continue
-		}
-		matchedSources = append(matchedSources, key)
-		remaining := reconcile.MaxTransferRecords - total.Imported
-		merged, report, err := reconcile.MergeTransferWithBudget(dst, src, *scope, now, common.IncludeVerified, remaining)
-		if err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		dst = merged
-		total.Imported += report.Imported
-		total.Deduplicated += report.Deduplicated
-		total.Skipped += report.Skipped
-		total.IDs = append(total.IDs, report.IDs...)
-	}
-	if from != "all" && len(matchedSources) == 0 {
-		app.fail(fmt.Errorf("no local finding state matched --from %q", from))
-		return ExitInvalid
-	}
-	if err := dstStore.Save(dst); err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	report := reconcile.ReportForState(*scope, dst)
-	if common.Format == output.FormatJSON {
-		out := struct {
-			Version  string                   `json:"version"`
-			Sources  []string                 `json:"sources"`
-			Transfer reconcile.TransferReport `json:"transfer"`
-			Report   reconcile.Report         `json:"report"`
-		}{
-			Version:  reconcile.StateVersion,
-			Sources:  matchedSources,
-			Transfer: total,
-			Report:   report,
-		}
-		if out.Sources == nil {
-			out.Sources = []string{}
-		}
-		encoder := json.NewEncoder(app.Stdout())
-		encoder.SetEscapeHTML(false)
-		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(out); err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		return ExitSuccess
-	}
-	fmt.Fprintf(app.Stdout(), "Transferred %d finding(s), deduplicated %d, skipped %d.\n\n", total.Imported, total.Deduplicated, total.Skipped)
-	if _, err := io.WriteString(app.Stdout(), reconcile.RenderReportMarkdown(report)); err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	return ExitSuccess
-}
-
-func runFindingsApply(ctx context.Context, app *App, common findingsCommonOptions) int {
-	root, err := app.findingsRootForCommand()
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	repository, scope, err := app.resolveFindingsScope(ctx, common, false)
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	if scope == nil {
-		app.fail(errors.New("findings apply requires a concrete --scope or --pr"))
-		return ExitInvalid
-	}
-	var data []byte
-	if common.Input == "-" {
-		data, err = io.ReadAll(io.LimitReader(app.Stdin(), 4<<20))
-	} else {
-		data, err = os.ReadFile(common.Input)
-	}
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	result, err := parseAppliedReviewResult(data)
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	store, err := reconcile.NewStore(root, *scope)
-	if err != nil {
-		app.fail(err)
-		return ExitInvalid
-	}
-	prior, exists, err := store.Load()
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	if !exists {
-		prior = reconcile.NewState(*scope)
-	}
-	fs := &findingsContext{
-		scope:           *scope,
-		store:           store,
-		prior:           prior,
-		priorExists:     exists,
-		incremental:     common.Incremental,
-		storageOK:       true,
-		now:             app.findingsNow(),
-		embedCheckpoint: scope.Kind == reconcile.ScopeKindPR,
-	}
-	reconciled, err := fs.apply(result)
-	if err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	if common.Format == output.FormatJSON && fs.lastOutcome != nil {
-		out := struct {
-			Version string              `json:"version"`
-			Report  reconcile.Report    `json:"report"`
-			Result  review.ReviewResult `json:"result"`
-		}{
-			Version: reconcile.StateVersion,
-			Report:  fs.lastOutcome.Report,
-			Result:  reconciled,
-		}
-		encoder := json.NewEncoder(app.Stdout())
-		encoder.SetEscapeHTML(false)
-		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(out); err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-		return ExitSuccess
-	}
-	if fs.lastOutcome != nil {
-		if _, err := io.WriteString(app.Stdout(), reconcile.RenderReportMarkdown(fs.lastOutcome.Report)); err != nil {
-			app.fail(err)
-			return ExitExecution
-		}
-	}
-	_ = repository
-	return ExitSuccess
-}
-
-func parseAppliedReviewResult(data []byte) (review.ReviewResult, error) {
-	trimmed := strings.TrimSpace(string(data))
-	if trimmed == "" {
-		return review.ReviewResult{}, errors.New("input is empty")
-	}
-	if strings.HasPrefix(trimmed, "{") {
-		// Could be a ReviewResult or a raw model envelope. Prefer ReviewResult
-		// when it carries status; otherwise parse through the existing envelope parser.
-		var candidate review.ReviewResult
-		if err := json.Unmarshal([]byte(trimmed), &candidate); err == nil && candidate.Status != "" {
-			return candidate, nil
-		}
-		parsed, err := output.ParseResponse(trimmed, output.ParseOptions{})
-		if err != nil {
-			return review.ReviewResult{}, err
-		}
-		return review.ReviewResult{
-			Status:             parsed.Status,
-			Verdict:            parsed.Verdict,
-			Summary:            parsed.Summary,
-			Findings:           parsed.Findings,
-			Limitations:        parsed.Limitations,
-			FindingUpdates:     parsed.FindingUpdates,
-			Markdown:           parsed.Markdown,
-			StructuredFindings: parsed.StructuredFindings,
-			Attempts:           []review.Attempt{{Status: review.StatusCompleted, Verdict: parsed.Verdict}},
-		}, nil
-	}
-	parsed, err := output.ParseResponse(trimmed, output.ParseOptions{})
-	if err != nil {
-		return review.ReviewResult{}, err
-	}
-	return review.ReviewResult{
-		Status:             parsed.Status,
-		Verdict:            parsed.Verdict,
-		Summary:            parsed.Summary,
-		Findings:           parsed.Findings,
-		Limitations:        parsed.Limitations,
-		FindingUpdates:     parsed.FindingUpdates,
-		Markdown:           parsed.Markdown,
-		StructuredFindings: parsed.StructuredFindings,
-		Attempts:           []review.Attempt{{Status: review.StatusCompleted, Verdict: parsed.Verdict}},
-	}, nil
 }
 
 // --- watch and hook commands ---
@@ -1143,8 +435,7 @@ func runWatchReview(ctx context.Context, app *App, opts ReviewOptions) int {
 			}
 			previous = fp
 		}
-		current := opts
-		code := runReviewOnce(ctx, app, current)
+		code := runReviewOnce(ctx, app, opts)
 		lastCode = code
 		runs++
 		if opts.WatchMaxRuns > 0 && runs >= opts.WatchMaxRuns {
@@ -1153,7 +444,6 @@ func runWatchReview(ctx context.Context, app *App, opts ReviewOptions) int {
 		if code == ExitInvalid || code == ExitUnavailable {
 			return code
 		}
-		// Wait for a content change fingerprint before the next review.
 		timer := time.NewTimer(opts.WatchInterval)
 		for {
 			select {
@@ -1183,10 +473,8 @@ func watchUsage() string {
   minao watch [--changes|--staged|--base <rev>] [review flags]
 
 Foreground local watcher. Defaults to --changes --incremental and re-runs the
-review when the selected local Git diff changes. Use --interval via
---watch-interval <duration> (default 2s) and --watch-max-runs <n> to bound runs.
-Output is plain review output per run; use --format json for machine-readable
-results. Stop with Ctrl-C (context cancellation cleanly exits).
+review when the selected local Git diff changes. Use --watch-interval <duration>
+(default 2s) and --watch-max-runs <n> to bound runs. Stop with Ctrl-C.
 `
 }
 
@@ -1197,7 +485,7 @@ func runWatchCommand(ctx context.Context, app *App, args []string) int {
 	}
 	mode := false
 	for _, arg := range args {
-		if arg == "--changes" || arg == "--staged" || arg == "--base" || strings.HasPrefix(arg, "--base=") || arg == "--pr" || strings.HasPrefix(arg, "--pr=") {
+		if arg == "--changes" || arg == "--staged" || arg == "--base" || strings.HasPrefix(arg, "--base=") {
 			mode = true
 		}
 	}
@@ -1213,9 +501,9 @@ func hookUsage() string {
 	return `Usage:
   minao hook pre-commit [review flags]
 
-Run an incremental staged review suitable for a Git pre-commit hook.
-Explicit accepted-risk or false-positive feedback suppresses blocking findings;
-new, confirmed, reopened, or preserved unresolved blockers return exit code 1.
+Run an incremental staged review for a Git pre-commit hook. Unchanged staged
+diffs skip the model but preserve active findings and still return blocking
+status when a finding meets the configured blocking severity (default high).
 Example .git/hooks/pre-commit:
   #!/bin/sh
   exec minao hook pre-commit --format markdown

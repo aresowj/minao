@@ -559,7 +559,7 @@ func buildPreviousScope(material review.ReviewContext) (previousScope, bool) {
 	scope := previousScope{paths: make(map[string]bool), ranges: make(map[string][]lineHunk)}
 	found := false
 	for _, block := range material.Text {
-		if block.Label != "pr:previous-review" {
+		if block.Label != "pr:previous-review" && block.Label != "local:previous-review" {
 			continue
 		}
 		found = true

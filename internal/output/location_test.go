@@ -351,3 +351,21 @@ func TestValidateLocationsPreviousSharedSuffixDeterministic(t *testing.T) {
 		t.Fatalf("deterministic failure = %v", err)
 	}
 }
+
+func TestValidateLocationsLocalPreviousReviewLabel(t *testing.T) {
+	material := review.ReviewContext{
+		Text: []review.LabeledText{{
+			Label: "local:previous-review",
+			Text:  "- **[HIGH]** `src/old.go:10-12` — Prior issue.\n",
+		}},
+	}
+	previous := review.PreviousFinding{
+		Severity:    review.SeverityHigh,
+		Location:    review.Location{Path: "src/old.go", StartLine: 10, EndLine: 12},
+		Description: "Prior issue.",
+		Status:      review.PreviousFindingUnclear,
+	}
+	if err := ValidateLocations(review.ExecutionResult{PreviousFindings: []review.PreviousFinding{previous}}, material); err != nil {
+		t.Fatalf("local previous-review location rejected: %v", err)
+	}
+}

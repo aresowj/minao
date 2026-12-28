@@ -109,19 +109,6 @@ func RenderMarkdown(result review.ReviewResult, opts RenderOptions) (string, err
 			if finding.Recommendation != "" {
 				fmt.Fprintf(&b, "  - **Recommendation:** %s\n", finding.Recommendation)
 			}
-			if finding.ID != "" || finding.State != "" || finding.Feedback != "" {
-				fmt.Fprintf(&b, "  - **Finding:**")
-				if finding.ID != "" {
-					fmt.Fprintf(&b, " id `%s`", finding.ID)
-				}
-				if finding.State != "" {
-					fmt.Fprintf(&b, " state `%s`", finding.State)
-				}
-				if finding.Feedback != "" {
-					fmt.Fprintf(&b, " feedback `%s`", finding.Feedback)
-				}
-				b.WriteString("\n")
-			}
 		}
 		b.WriteString("\n")
 	}
@@ -223,9 +210,6 @@ func redactResult(result *review.ReviewResult, custom Redactor) {
 		finding.Location.Path = redactText(finding.Location.Path, custom)
 		finding.Description = redactText(finding.Description, custom)
 		finding.Recommendation = redactText(finding.Recommendation, custom)
-		finding.ID = redactText(finding.ID, custom)
-		finding.State = redactText(finding.State, custom)
-		finding.Feedback = redactText(finding.Feedback, custom)
 	}
 	for i := range result.PreviousFindings {
 		finding := &result.PreviousFindings[i]

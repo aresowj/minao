@@ -107,7 +107,6 @@ type ReviewOptions struct {
 	WatchInterval    time.Duration
 	WatchIntervalSet bool
 	WatchMaxRuns     int
-	TransferLocal    bool
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -183,21 +182,15 @@ func (o *ReviewOptions) Validate() error {
 	if o.Fix && !o.PRSet {
 		return errors.New("--fix requires --pr with a validated Git target and pull request metadata")
 	}
-	if o.Incremental && !(o.Changes || o.Staged || o.BaseSet || o.PRSet) {
-		return errors.New("--incremental requires --changes, --staged, --base, or --pr")
-	}
-	if o.TransferLocal && !o.PRSet {
-		return errors.New("--transfer-local requires --pr")
-	}
-	if o.TransferLocal && o.DryRun {
-		return errors.New("--transfer-local cannot be combined with --dry-run")
+	if o.Incremental && !(o.Changes || o.Staged || o.BaseSet) {
+		return errors.New("--incremental is only available for local Git reviews (--changes, --staged, or --base)")
 	}
 	if o.Watch {
 		if !(o.Changes || o.Staged || o.BaseSet) {
 			return errors.New("--watch is only available for local Git reviews (--changes, --staged, or --base)")
 		}
-		if o.DryRun || o.Publish || o.Fix || len(o.Reviewers) > 0 || o.TransferLocal {
-			return errors.New("--watch cannot be combined with --dry-run, --publish, --fix, --reviewer, or --transfer-local")
+		if o.DryRun || o.Publish || o.Fix || len(o.Reviewers) > 0 {
+			return errors.New("--watch cannot be combined with --dry-run, --publish, --fix, or --reviewer")
 		}
 		if o.WatchMaxRuns < 0 {
 			return errors.New("--watch-max-runs must be positive")
@@ -437,12 +430,6 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Incremental = v
-		case "transfer-local":
-			v, err := boolValue(name, inline, hasEq)
-			if err != nil {
-				return ReviewOptions{}, err
-			}
-			opts.TransferLocal = v
 		case "watch":
 			v, err := boolValue(name, inline, hasEq)
 			if err != nil {

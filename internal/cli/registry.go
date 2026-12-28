@@ -120,7 +120,7 @@ func RegisterCommands(r *Registry) error {
 		},
 		{
 			Name:    "findings",
-			Summary: "List, annotate, transfer, and reconcile durable finding state.",
+			Summary: "List active findings from local incremental state.",
 			Usage:   findingsUsage(),
 			Run:     runFindings,
 		},

@@ -17,7 +17,7 @@ minao review --staged [flags]
 minao review --base <rev> [flags]
 minao review --pr <number> [flags]
 minao watch [flags]
-minao findings list|feedback|transfer|apply [flags]
+minao findings list [flags]
 minao hook pre-commit [flags]
 minao doctor [--discovery-only] [flags]
 minao providers [--json] [flags]
@@ -67,13 +67,12 @@ Review flags:
   with `--publish` or `--fix`.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
-- `--incremental`: opt in to durable incremental findings review for local Git
-  scopes (and PR findings context). Local `--changes`/`--staged` runs carry
-  prior findings and skip unchanged targets; `--base <rev>` narrows to commits
-  since the previous reviewed `HEAD` when it is an ancestor; `--pr` includes
-  prior durable PR findings.
-- `--transfer-local`: with `--pr`, explicitly copy local finding state for this
-  repository into the PR finding scope before review.
+- `--incremental`: opt in to local Git incremental review for `--changes`,
+  `--staged`, and `--base <rev>` only. Local runs keep stable finding IDs and a
+  small bounded active-finding state, supply prior active findings as
+  untrusted `local:previous-review` context, preserve unresolved blockers, and
+  skip the model on an unchanged target while still blocking by the configured
+  review profile's blocking severity.
 - `--watch`: for local Git scopes only, run incrementally and repeat when the
   selected diff changes (foreground watcher, no daemon).
 - `--watch-interval <dur>`: watch polling interval (default `2s`, minimum
@@ -113,24 +112,12 @@ cleanup on success, failure, timeout, or cancellation.
 
 ### findings
 
-`minao findings` inspects and manages private durable finding state for local
-Git scopes (`changes`, `staged`, `base:<rev>`) and PR scopes (`--pr` with
-`--repo` or `GITHUB_REPOSITORY`). State is isolated by repository, scope,
-checksummed, private, and bounded; see [findings](findings.md) for the
-lifecycle, state paths, structured envelope `finding_updates` extension,
-checkpoint markers, and limits.
-
-- `findings list [--scope <scope>] [--pr <n> --repo <r>] [--format json|markdown]`
-  lists tracked findings and lifecycle counts.
-- `findings feedback <id> --accepted-risk|--false-positive [--note <text>]`
-  records explicit human disposition; `--clear` removes it. If `--scope` is
-  omitted, every matching finding in the current repository's local scopes is
-  updated.
-- `findings transfer --pr <n> --repo <r> [--from <scope>|all] [--include-verified]`
-  safely copies bounded local findings into a PR scope without overwriting
-  destination state or feedback.
-- `findings apply --scope <scope> --input <result.json|-> [--format json|markdown]`
-  reconciles an existing structured envelope or review result offline.
+`minao findings list [--scope <changes|staged|base:<rev>>] [--format json|markdown]`
+lists active findings and stable IDs from private bounded local incremental
+state. State is isolated by repository and scope, private, bounded (200 active
+findings / 512 KiB), and stored under
+`MINAO_FINDINGS_DIR` (v2), `XDG_STATE_HOME/minao/findings/v2`, or
+`$HOME/.local/state/minao/findings/v2`. See [findings](findings.md).
 
 ### watch and hook
 
@@ -139,11 +126,10 @@ checkpoint markers, and limits.
 local scope, and `--watch-interval`/`--watch-max-runs` to bound behavior.
 
 `minao hook pre-commit` runs `review --staged --incremental` with the supplied
-review flags. It exits 0 when there are no active blockers (including findings
-with explicit accepted-risk/false-positive feedback) and 1 for a blocking
-verdict. An unchanged staged diff still emits preserved active findings and
-returns the blocking exit code when an unsuppressed medium-or-higher blocker
-exists, so repeated commits cannot bypass the gate. An example script is at
+review flags. It exits `0` when there is no blocking verdict and `1` for a
+blocking verdict; an unchanged staged diff still preserves active findings and
+returns the blocking exit code when a finding meets the configured blocking
+severity (default `high`). An example script is at
 `examples/hooks/pre-commit`.
 
 ### doctor
@@ -203,8 +189,8 @@ Environment inputs (all trusted operator environment, never review-target
 content):
 
 - Finding state: `MINAO_FINDINGS_DIR` (private state root), otherwise
-  `XDG_STATE_HOME/minao/findings/v1`, otherwise
-  `$HOME/.local/state/minao/findings/v1`.
+  `XDG_STATE_HOME/minao/findings/v2`, otherwise
+  `$HOME/.local/state/minao/findings/v2`.
 
 - Selection: `MINAO_PROVIDER`, `MINAO_MODEL`, `MINAO_EFFORT`,
   `MINAO_MODEL_OPTIONS`. Legacy bridge fallbacks `PR_REVIEW_PROVIDER`,

@@ -101,13 +101,12 @@ minao review --pr 42 --publish --reviewer @username
 See the [CLI reference](docs/cli.md#review) for all flags and
 [review inputs and limits](docs/inputs.md) for what Minao includes.
 
-For review loops, use `minao review --staged --incremental --format json`,
-`minao watch`, or `minao hook pre-commit` to track stable finding IDs and
-lifecycle states (`new`, `confirmed`, `addressed`, `verified`, `reopened`)
-across runs. Record explicit human dispositions with
-`minao findings feedback <id> --accepted-risk` or `--false-positive`, and see
-[durable findings and reconciliation](docs/findings.md) for safe local-to-PR
-transfer, structured envelope updates, and machine-readable reports.
+For local review loops, use `minao review --staged --incremental`,
+`minao watch`, or `minao hook pre-commit` to keep stable finding IDs and a
+small bounded active-finding state across runs, deduplicate repeated findings,
+and preserve unresolved blockers when an unchanged diff skips the model. See
+[stable findings for local incremental reviews](docs/findings.md) for the
+state, preservation rules, and commands.
 
 ## Detailed quick start
 

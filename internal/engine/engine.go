@@ -113,9 +113,13 @@ type Options struct {
 	Profile *provider.ResolvedProfile
 	// ProfileName is the trusted configured name of Profile included in safe
 	// previews. It is never treated as executable policy.
-	ProfileName        string
-	Parser             Parser
-	ComposePrompt      PromptComposer
+	ProfileName   string
+	Parser        Parser
+	ComposePrompt PromptComposer
+	// AdjustParsed optionally adjusts a normalized, location-validated parsed
+	// result before trusted result policy and canonical rendering. It must not
+	// set the final verdict or Markdown.
+	AdjustParsed       func(*review.ExecutionResult) error
 	Prompt             PromptOptions
 	Worktree           WorktreeChecker
 	Clock              Clock

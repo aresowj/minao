@@ -151,14 +151,6 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		return RunResult{Phase: phase}, err
 	}
 	defer func() { _ = snapshot.Close() }()
-	findings, err := r.prepareFindings(&state, source)
-	if err != nil {
-		return RunResult{Phase: phase}, err
-	}
-	var inputSource review.InputSource = source
-	if findings != nil {
-		inputSource = findings.wrapSource(source)
-	}
 
 	// Validate any action-mode fix checkout target before running.
 	if actionMode && state.AutoFix {
@@ -226,10 +218,6 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		return RunResult{Phase: phase}, review.WrapError(review.ClassInvalidRequest, "ci."+phase+".publish", err)
 	}
 	wrappedPub := &ciPublisher{pub: pub}
-	var enginePublisher review.Publisher = wrappedPub
-	if findings != nil {
-		enginePublisher = &ciFindingsPublisher{inner: wrappedPub, findings: findings}
-	}
 	observer := r.newObserver()
 
 	var profile *provider.ResolvedProfile
@@ -250,15 +238,12 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		promptOptions.Focus = profile.Focus
 		promptOptions.Criteria = profile.Criteria
 	}
-	if findings != nil {
-		promptOptions.BackendGuidance = findings.guidance()
-	}
 	engineOpts := engine.Options{
 		Registry:    reg,
 		Discovery:   r.discovery(),
-		Source:      inputSource,
+		Source:      source,
 		BackendFor:  r.backendResolver(cfg, reg, &state, &fixAuth),
-		Publisher:   enginePublisher,
+		Publisher:   wrappedPub,
 		Diagnostics: r.opts.Stderr,
 		Observer:    observer,
 		Profile:     profile,
@@ -314,14 +299,6 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	}
 
 	outcome, runErr := eng.Run(ctx, state.Request, runOpts, observer)
-	if findings != nil && runErr == nil && outcome.Result.Status == review.StatusCompleted {
-		reconciled, applyErr := findings.apply(outcome.Result)
-		if applyErr != nil {
-			runErr = review.WrapError(review.ClassInternal, "ci.findings", applyErr)
-		} else {
-			outcome.Result = reconciled
-		}
-	}
 	runResult := RunResult{
 		Phase:          phase,
 		Published:      outcome.Published,

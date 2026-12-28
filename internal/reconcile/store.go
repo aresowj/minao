@@ -10,16 +10,14 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/review"
 	rt "github.com/aresowj/minao/internal/runtime"
 )
 
-// RootFromEnv resolves the private finding-state root from trusted operator
-// environment and home directory. File paths are never derived from target
-// content.
+// RootFromEnv resolves the private local finding-state root from trusted
+// operator environment and home directory.
 func RootFromEnv(environ []string, home string) (string, error) {
 	lookup := func(name string) string {
 		value := ""
@@ -33,13 +31,13 @@ func RootFromEnv(environ []string, home string) (string, error) {
 	}
 	if explicit := lookup("MINAO_FINDINGS_DIR"); explicit != "" {
 		if strings.ContainsRune(explicit, '\x00') {
-			return "", invalid("MINAO_FINDINGS_DIR contains NUL")
+			return "", fmt.Errorf("MINAO_FINDINGS_DIR contains NUL")
 		}
 		abs, err := filepath.Abs(explicit)
 		if err != nil {
-			return "", invalid("MINAO_FINDINGS_DIR: %v", err)
+			return "", fmt.Errorf("MINAO_FINDINGS_DIR: %w", err)
 		}
-		return filepath.Join(abs, "v1"), nil
+		return filepath.Join(abs, "v2"), nil
 	}
 	base := lookup("XDG_STATE_HOME")
 	if base == "" {
@@ -52,21 +50,21 @@ func RootFromEnv(environ []string, home string) (string, error) {
 			}
 		}
 		if strings.TrimSpace(home) == "" {
-			return "", invalid("finding state directory cannot be resolved; set MINAO_FINDINGS_DIR")
+			return "", fmt.Errorf("finding state directory cannot be resolved; set MINAO_FINDINGS_DIR")
 		}
 		base = filepath.Join(home, ".local", "state")
 	}
 	if strings.ContainsRune(base, '\x00') {
-		return "", invalid("finding state base contains NUL")
+		return "", fmt.Errorf("finding state base contains NUL")
 	}
 	abs, err := filepath.Abs(base)
 	if err != nil {
-		return "", invalid("finding state base: %v", err)
+		return "", fmt.Errorf("finding state base: %w", err)
 	}
-	return filepath.Join(abs, "minao", "findings", "v1"), nil
+	return filepath.Join(abs, "minao", "findings", "v2"), nil
 }
 
-// Store reads and atomically writes one private state document.
+// Store reads and atomically writes one private local state document.
 type Store struct {
 	Root  string
 	Scope Scope
@@ -79,14 +77,14 @@ func NewStore(root string, scope Scope) (*Store, error) {
 	}
 	root = strings.TrimSpace(root)
 	if root == "" || strings.ContainsRune(root, '\x00') {
-		return nil, invalid("finding state root is required")
+		return nil, errors.New("finding state root is required")
 	}
 	abs, err := filepath.Abs(root)
 	if err != nil {
-		return nil, invalid("finding state root: %v", err)
+		return nil, fmt.Errorf("finding state root: %w", err)
 	}
 	if abs == string(filepath.Separator) || filepath.Dir(abs) == abs {
-		return nil, invalid("finding state root must not be the filesystem root")
+		return nil, errors.New("finding state root must not be the filesystem root")
 	}
 	return &Store{Root: abs, Scope: scope}, nil
 }
@@ -118,27 +116,16 @@ func ensurePrivateDir(path string) error {
 		return errors.New("finding state path is not a directory")
 	}
 	if info.Mode().Perm()&0o077 != 0 {
-		if err := os.Chmod(path, 0o700); err != nil {
-			return err
-		}
+		return os.Chmod(path, 0o700)
 	}
 	return nil
 }
 
-// Exists reports whether a state file exists without loading it.
-func (s *Store) Exists() bool {
-	if s == nil {
-		return false
-	}
-	_, err := os.Lstat(s.Path())
-	return err == nil
-}
-
-// Load reads and strictly validates the state. A missing file returns an
-// empty state and exists=false. Corrupt or mismatched state returns ErrCorrupt.
+// Load reads and strictly validates state. A missing file returns an empty
+// state and exists=false.
 func (s *Store) Load() (State, bool, error) {
 	if s == nil {
-		return State{}, false, invalid("finding store is nil")
+		return State{}, false, errors.New("finding store is nil")
 	}
 	path := s.Path()
 	info, err := os.Lstat(path)
@@ -146,326 +133,76 @@ func (s *Store) Load() (State, bool, error) {
 		return NewState(s.Scope), false, nil
 	}
 	if err != nil {
-		return State{}, false, review.WrapError(review.ClassUnavailable, "reconcile.load", err)
+		return State{}, false, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return State{}, false, corrupt("state path is not a regular file")
+		return State{}, false, errors.New("state path is not a regular file")
 	}
 	if info.Size() > MaxStateBytes {
-		return State{}, false, corrupt("state file exceeds %d bytes", MaxStateBytes)
+		return State{}, false, fmt.Errorf("state file exceeds %d bytes", MaxStateBytes)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return State{}, false, review.WrapError(review.ClassUnavailable, "reconcile.load", err)
+		return State{}, false, err
 	}
-	if len(data) > MaxStateBytes {
-		return State{}, false, corrupt("state file exceeds %d bytes", MaxStateBytes)
+	state, err := decodeState(data)
+	if err != nil {
+		return State{}, false, err
 	}
+	if err := verifyState(s.Scope, state); err != nil {
+		return State{}, false, err
+	}
+	return state, true, nil
+}
+
+func decodeState(data []byte) (State, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var state State
 	if err := decoder.Decode(&state); err != nil {
-		return State{}, false, corrupt("decode state: %v", err)
+		return State{}, fmt.Errorf("decode state: %w", err)
 	}
-	if err := ensureJSONEOF(decoder); err != nil {
-		return State{}, false, corrupt("decode state: %v", err)
-	}
-	if err := state.Verify(s.Scope); err != nil {
-		return State{}, false, err
-	}
-	if err := validateRecords(state.Records); err != nil {
-		return State{}, false, corrupt("%v", err)
-	}
-	state.Records = sanitizeRecordsForMemory(state.Records)
-	return state, true, nil
-}
-
-func ensureJSONEOF(decoder *json.Decoder) error {
 	var extra any
-	err := decoder.Decode(&extra)
-	if errors.Is(err, io.EOF) {
-		return nil
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return State{}, errors.New("decode state: trailing JSON value")
+		}
+		return State{}, fmt.Errorf("decode state: %w", err)
 	}
-	if err == nil {
-		return errors.New("trailing JSON value")
-	}
-	return err
+	return state, nil
 }
 
-func validFindingID(id string) bool {
-	if len(id) != len("f-")+16 || !strings.HasPrefix(id, "f-") {
-		return false
+func verifyState(scope Scope, state State) error {
+	if state.Version != StateVersion {
+		return fmt.Errorf("unsupported state version %q", state.Version)
 	}
-	for _, c := range id[2:] {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
+	if state.RepositoryDigest != scope.RepositoryDigest() || state.ScopeDigest != scope.ScopeDigest() || state.Name != scope.Name {
+		return errors.New("state scope does not match requested repository and scope")
 	}
-	return true
+	return validateRecords(state.Findings)
 }
 
 func validateRecords(records []Record) error {
 	if len(records) > MaxRecords {
 		return fmt.Errorf("state has %d findings, exceeding the %d-record bound", len(records), MaxRecords)
 	}
-	return validateRecordEntries(records)
-}
-
-func validateRecordEntries(records []Record) error {
 	seen := make(map[string]bool, len(records))
 	for i, record := range records {
 		if !validFindingID(record.ID) {
-			return fmt.Errorf("records[%d].id is invalid", i)
+			return fmt.Errorf("findings[%d].id is invalid", i)
 		}
 		if seen[record.ID] {
-			return fmt.Errorf("records[%d].id is duplicated", i)
+			return fmt.Errorf("findings[%d].id is duplicated", i)
 		}
 		seen[record.ID] = true
-		if !record.Status.Valid() {
-			return fmt.Errorf("records[%d].status is invalid", i)
-		}
 		if err := record.Finding.Validate(); err != nil {
-			return fmt.Errorf("records[%d].finding: %w", i, err)
+			return fmt.Errorf("findings[%d].finding: %w", i, err)
 		}
 		if len(record.Finding.Description) > MaxFindingDescription || len(record.Finding.Recommendation) > MaxFindingRecommendation {
-			return fmt.Errorf("records[%d].finding exceeds bounded text limits", i)
-		}
-		if record.Feedback != nil {
-			if !record.Feedback.Kind.Valid() {
-				return fmt.Errorf("records[%d].feedback.kind is invalid", i)
-			}
-			if len(record.Feedback.Note) > MaxFeedbackNote {
-				return fmt.Errorf("records[%d].feedback.note exceeds bound", i)
-			}
+			return fmt.Errorf("findings[%d].finding exceeds bounded text limits", i)
 		}
 	}
 	return nil
-}
-
-func sanitizeRecordsForMemory(records []Record) []Record {
-	out := make([]Record, 0, len(records))
-	for _, record := range records {
-		record.Finding.ID = ""
-		record.Finding.State = ""
-		record.Finding.Feedback = ""
-		out = append(out, record)
-	}
-	return out
-}
-
-// Save validates, seals, bounds, and atomically writes state with owner-only
-// permissions. Verified records are pruned oldest-first only when needed to
-// keep the document bounded; active blockers are never dropped.
-func (s *Store) Save(state State) error {
-	if s == nil {
-		return invalid("finding store is nil")
-	}
-	state = cloneStateForScope(state, s.Scope)
-	for i := range state.Records {
-		sanitized, err := sanitizeRecord(state.Records[i])
-		if err != nil {
-			return err
-		}
-		state.Records[i] = sanitized
-	}
-	if err := validateRecordEntries(state.Records); err != nil {
-		return invalid("%v", err)
-	}
-	sort.SliceStable(state.Records, func(i, j int) bool { return state.Records[i].ID < state.Records[j].ID })
-	// Drop oldest verified records if the count/byte bounds require it.
-	for len(state.Records) > MaxRecords {
-		if !dropOldestVerified(&state) {
-			return invalid("finding state exceeds the %d-record bound with active findings", MaxRecords)
-		}
-	}
-	if err := validateRecords(state.Records); err != nil {
-		return invalid("%v", err)
-	}
-	for {
-		if err := state.Seal(); err != nil {
-			return review.WrapError(review.ClassInternal, "reconcile.save", err)
-		}
-		data, err := json.MarshalIndent(&state, "", "  ")
-		if err != nil {
-			return review.WrapError(review.ClassInternal, "reconcile.save", err)
-		}
-		data = append(data, '\n')
-		if len(data) <= MaxStateBytes {
-			return s.writeAtomic(state, data)
-		}
-		if !dropOldestVerified(&state) {
-			return invalid("finding state exceeds the %d-byte bound with active findings", MaxStateBytes)
-		}
-	}
-}
-
-func cloneStateForScope(state State, scope Scope) State {
-	out := state
-	out.Records = append([]Record(nil), state.Records...)
-	for i := range out.Records {
-		if out.Records[i].Feedback != nil {
-			copyFeedback := *out.Records[i].Feedback
-			out.Records[i].Feedback = &copyFeedback
-		}
-	}
-	out.Version = StateVersion
-	out.RepositoryDigest = scope.RepositoryDigest()
-	out.ScopeDigest = scope.ScopeDigest()
-	out.Kind = scope.Kind
-	out.Name = scope.Name
-	out.Integrity = ""
-	return out
-}
-
-func dropOldestVerified(state *State) bool {
-	idx := -1
-	for i, record := range state.Records {
-		if record.Status != StatusVerified {
-			continue
-		}
-		if idx == -1 || record.UpdatedAt < state.Records[idx].UpdatedAt || (record.UpdatedAt == state.Records[idx].UpdatedAt && record.ID < state.Records[idx].ID) {
-			idx = i
-		}
-	}
-	if idx == -1 {
-		return false
-	}
-	state.Records = append(state.Records[:idx], state.Records[idx+1:]...)
-	return true
-}
-
-func (s *Store) writeAtomic(state State, data []byte) error {
-	versionDir := s.Root
-	if err := ensurePrivateDir(versionDir); err != nil {
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	repoDir := s.repositoryDir()
-	if err := ensurePrivateDir(repoDir); err != nil {
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	path := s.Path()
-	if info, err := os.Lstat(path); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return corrupt("state path is not a regular file")
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	tmp, err := os.CreateTemp(repoDir, ".findings-*.tmp")
-	if err != nil {
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return review.WrapError(review.ClassInternal, "reconcile.save", err)
-	}
-	cleanup = false
-	return nil
-}
-
-// ListRepository loads every valid state document for repository under root.
-func ListRepository(root, repository string) ([]State, error) {
-	if strings.TrimSpace(repository) == "" {
-		return nil, invalid("repository is required")
-	}
-	abs, err := filepath.Abs(strings.TrimSpace(root))
-	if err != nil {
-		return nil, invalid("finding state root: %v", err)
-	}
-	repoDigest := (Scope{Repository: repository}).RepositoryDigest()
-	dir := filepath.Join(abs, repoDigest)
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, review.WrapError(review.ClassUnavailable, "reconcile.list", err)
-	}
-	var out []State
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		info, err := os.Lstat(path)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > MaxStateBytes {
-			return nil, corrupt("invalid state file %q", name)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, review.WrapError(review.ClassUnavailable, "reconcile.list", err)
-		}
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.DisallowUnknownFields()
-		var state State
-		if err := decoder.Decode(&state); err != nil {
-			return nil, corrupt("decode state file %q: %v", name, err)
-		}
-		if err := ensureJSONEOF(decoder); err != nil {
-			return nil, corrupt("decode state file %q: %v", name, err)
-		}
-		if err := verifyListedState(state, repository); err != nil {
-			return nil, err
-		}
-		state.Records = sanitizeRecordsForMemory(state.Records)
-		out = append(out, state)
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Kind != out[j].Kind {
-			return out[i].Kind < out[j].Kind
-		}
-		return out[i].Name < out[j].Name
-	})
-	return out, nil
-}
-
-func verifyListedState(state State, repository string) error {
-	if state.Version != StateVersion {
-		return corrupt("unsupported state version %q", state.Version)
-	}
-	if state.RepositoryDigest != (Scope{Repository: repository}).RepositoryDigest() {
-		return corrupt("state repository digest mismatch")
-	}
-	if state.Kind != ScopeKindLocal && state.Kind != ScopeKindPR {
-		return corrupt("state kind is invalid")
-	}
-	if strings.TrimSpace(state.Name) == "" || len(state.Name) > 512 || strings.ContainsAny(state.Name, "\x00\r\n") {
-		return corrupt("state scope name is invalid")
-	}
-	expectedScope := Scope{Repository: repository, Kind: state.Kind, Name: state.Name}
-	if state.ScopeDigest != expectedScope.ScopeDigest() {
-		return corrupt("state scope digest mismatch")
-	}
-	expected, err := state.checksum()
-	if err != nil {
-		return corrupt("compute integrity: %v", err)
-	}
-	if state.Integrity != expected {
-		return corrupt("state integrity check failed")
-	}
-	return validateRecords(state.Records)
 }
 
 var stateRedactor = rt.NewRedactor()
@@ -491,11 +228,8 @@ func truncateUTF8(value string, maxBytes int) string {
 	return value[:cut]
 }
 
-func sanitizeFinding(f review.Finding) review.Finding {
-	out := f
-	out.ID = ""
-	out.State = ""
-	out.Feedback = ""
+func sanitizeFinding(finding review.Finding) review.Finding {
+	out := finding
 	out.Location.Path = sanitizeText(out.Location.Path, 512)
 	out.Description = sanitizeText(out.Description, MaxFindingDescription)
 	out.Recommendation = sanitizeText(out.Recommendation, MaxFindingRecommendation)
@@ -505,31 +239,200 @@ func sanitizeFinding(f review.Finding) review.Finding {
 	return out
 }
 
-func sanitizeRecord(record Record) (Record, error) {
-	out := record
-	out.Finding = sanitizeFinding(out.Finding)
-	if !validFindingID(out.ID) {
-		return Record{}, invalid("record id is invalid")
+// Save validates, bounds, and atomically writes state with owner-only
+// permissions. It never silently drops active findings: overflow is an
+// explicit error and leaves any previous state unchanged.
+func (s *Store) Save(state State) error {
+	if s == nil {
+		return errors.New("finding store is nil")
 	}
-	if !out.Status.Valid() {
-		return Record{}, invalid("record status is invalid")
+	if err := s.Scope.Validate(); err != nil {
+		return err
 	}
-	out.Origin = sanitizeText(out.Origin, 64)
-	if out.Feedback != nil {
-		feedback := *out.Feedback
-		if !feedback.Kind.Valid() {
-			return Record{}, invalid("feedback kind is invalid")
+	out := State{
+		Version:          StateVersion,
+		RepositoryDigest: s.Scope.RepositoryDigest(),
+		ScopeDigest:      s.Scope.ScopeDigest(),
+		Name:             s.Scope.Name,
+		Target:           state.Target,
+		UpdatedAt:        state.UpdatedAt,
+		Findings:         make([]Record, 0, len(state.Findings)),
+	}
+	for _, record := range state.Findings {
+		record.Finding = sanitizeFinding(record.Finding)
+		out.Findings = append(out.Findings, record)
+	}
+	sort.SliceStable(out.Findings, func(i, j int) bool { return out.Findings[i].ID < out.Findings[j].ID })
+	if err := validateRecords(out.Findings); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(&out, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if len(data) > MaxStateBytes {
+		return fmt.Errorf("finding state exceeds the %d-byte bound with active findings", MaxStateBytes)
+	}
+	return s.writeAtomic(data)
+}
+
+func (s *Store) writeAtomic(data []byte) error {
+	if err := ensurePrivateDir(s.Root); err != nil {
+		return err
+	}
+	repoDir := s.repositoryDir()
+	if err := ensurePrivateDir(repoDir); err != nil {
+		return err
+	}
+	path := s.Path()
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("state path is not a regular file")
 		}
-		feedback.Note = sanitizeText(feedback.Note, MaxFeedbackNote)
-		out.Feedback = &feedback
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	if err := out.Finding.Validate(); err != nil {
-		return Record{}, review.WrapError(review.ClassInvalidRequest, "reconcile.record", err)
+	tmp, err := os.CreateTemp(repoDir, ".findings-*.tmp")
+	if err != nil {
+		return err
 	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// ListRepository loads every valid local state document for repository.
+func ListRepository(root, repository string) ([]State, error) {
+	if strings.TrimSpace(repository) == "" {
+		return nil, errors.New("repository is required")
+	}
+	abs, err := filepath.Abs(strings.TrimSpace(root))
+	if err != nil {
+		return nil, fmt.Errorf("finding state root: %w", err)
+	}
+	repoDigest := (Scope{Repository: repository}).RepositoryDigest()
+	dir := filepath.Join(abs, repoDigest)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []State
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > MaxStateBytes {
+			return nil, fmt.Errorf("invalid state file %q", name)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		state, err := decodeState(data)
+		if err != nil {
+			return nil, fmt.Errorf("state file %q: %w", name, err)
+		}
+		if state.Version != StateVersion || state.RepositoryDigest != repoDigest {
+			return nil, fmt.Errorf("state file %q has mismatched repository scope", name)
+		}
+		scope := Scope{Repository: repository, Name: state.Name}
+		if err := scope.Validate(); err != nil {
+			return nil, fmt.Errorf("state file %q: %w", name, err)
+		}
+		if err := verifyState(scope, state); err != nil {
+			return nil, fmt.Errorf("state file %q: %w", name, err)
+		}
+		out = append(out, state)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
 }
 
-// TouchUpdatedAt sets a state timestamp using now.
-func (s *State) TouchUpdatedAt(now time.Time) {
-	s.UpdatedAt = nowString(now)
+// ReportForState builds a report for a loaded state without mutating it.
+func ReportForState(scope Scope, state State) Report {
+	report := Report{
+		Version:   StateVersion,
+		Scope:     ReportScope{Name: scope.Name, RepositoryDigest: scope.RepositoryDigest()},
+		Target:    state.Target,
+		UpdatedAt: state.UpdatedAt,
+		Findings:  make([]FindingReport, 0, len(state.Findings)),
+	}
+	for _, record := range state.Findings {
+		report.Findings = append(report.Findings, FindingReport{
+			ID:             record.ID,
+			Severity:       record.Finding.Severity,
+			Location:       record.Finding.Location,
+			Description:    record.Finding.Description,
+			Recommendation: record.Finding.Recommendation,
+			UpdatedAt:      record.UpdatedAt,
+		})
+	}
+	sort.SliceStable(report.Findings, func(i, j int) bool {
+		a, b := report.Findings[i], report.Findings[j]
+		if ra, rb := severityRank(a.Severity), severityRank(b.Severity); ra != rb {
+			return ra > rb
+		}
+		if a.Location.Path != b.Location.Path {
+			return a.Location.Path < b.Location.Path
+		}
+		if a.Location.StartLine != b.Location.StartLine {
+			return a.Location.StartLine < b.Location.StartLine
+		}
+		return a.ID < b.ID
+	})
+	return report
+}
+
+// RenderReportMarkdown renders a compact human-readable local findings report.
+func RenderReportMarkdown(report Report) string {
+	var b strings.Builder
+	b.WriteString("# Minao Findings\n\n")
+	fmt.Fprintf(&b, "- **Scope:** `%s`\n", report.Scope.Name)
+	if report.Target != "" {
+		fmt.Fprintf(&b, "- **Target:** `%s`\n", report.Target)
+	}
+	if len(report.Findings) == 0 {
+		b.WriteString("\nNo tracked findings.\n")
+		return b.String()
+	}
+	b.WriteString("\n## Findings\n\n")
+	for _, finding := range report.Findings {
+		fmt.Fprintf(&b, "- **[%s]** `%s` id `%s` — %s\n",
+			strings.ToUpper(string(finding.Severity)), finding.Location.String(), finding.ID, finding.Description)
+		if finding.Recommendation != "" {
+			fmt.Fprintf(&b, "  - **Recommendation:** %s\n", finding.Recommendation)
+		}
+	}
+	return b.String()
 }

@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/provider"
-	"github.com/aresowj/minao/internal/reconcile"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/workspace"
 )
@@ -75,7 +73,6 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 	source := &ciScopeSource{scope: scope, title: state.Title, workspace: snapshot.Dir()}
 	if scope.Mode == gitinput.ScopeIncremental {
 		body, truncated, fetchErr := intake.PriorAIReviewBody(ctx, client, state.Repository, state.PRNumber, scope.LastReviewedSHA)
-		reconcileScope := reconcile.Scope{Repository: state.Repository, Kind: reconcile.ScopeKindPR, Name: strconv.Itoa(state.PRNumber)}
 		switch {
 		case fetchErr != nil:
 			source.previousReview = "Previous review unavailable. Findings could not be verified."
@@ -84,12 +81,7 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 			source.previousReview = "Previous review unavailable. Findings could not be verified."
 			source.previousReviewLimitation = "No previous AI review body matched the last reviewed commit; previous findings could not be verified."
 		default:
-			if checkpoint, found, checkpointErr := reconcile.ExtractCheckpoint(reconcileScope, body); checkpointErr != nil {
-				source.findingsCheckpointErr = "The previous structured finding checkpoint was invalid and was ignored; previous findings were preserved from untrusted review text only where confirmed."
-			} else if found {
-				source.findingsCheckpoint = &checkpoint
-			}
-			source.previousReview = reconcile.StripCheckpoint(body)
+			source.previousReview = body
 			if truncated {
 				source.previousReviewLimitation = fmt.Sprintf("The previous AI review exceeded the %d-byte context limit and was truncated; later findings may be missing.", intake.MaxPriorReviewBodyBytes)
 			}
@@ -102,8 +94,6 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 type ciScopeSource struct {
 	previousReview           string
 	previousReviewLimitation string
-	findingsCheckpoint       *reconcile.State
-	findingsCheckpointErr    string
 	title                    string
 	scope                    gitinput.ScopeResult
 	workspace                string
@@ -139,9 +129,6 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 		})
 		if s.previousReviewLimitation != "" {
 			collected.Limitations = append(collected.Limitations, s.previousReviewLimitation)
-		}
-		if s.findingsCheckpointErr != "" {
-			collected.Limitations = append(collected.Limitations, s.findingsCheckpointErr)
 		}
 	}
 	// Keep the title in context for backends that receive only text blocks.

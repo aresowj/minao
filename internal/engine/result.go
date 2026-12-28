@@ -22,6 +22,13 @@ type resultPolicy struct {
 }
 
 func resultPolicyFor(profile *effectiveProfile) resultPolicy {
+	if profile == nil {
+		return resultPolicyForResolved(nil)
+	}
+	return resultPolicyForResolved(&profile.profile)
+}
+
+func resultPolicyForResolved(profile *provider.ResolvedProfile) resultPolicy {
 	policy := resultPolicy{
 		blockingSeverity: review.SeverityHigh,
 		incompleteReview: provider.IncompleteReviewComment,
@@ -29,7 +36,7 @@ func resultPolicyFor(profile *effectiveProfile) resultPolicy {
 	if profile == nil {
 		return policy
 	}
-	switch value := strings.ToLower(strings.TrimSpace(profile.profile.BlockingSeverity)); value {
+	switch value := strings.ToLower(strings.TrimSpace(profile.BlockingSeverity)); value {
 	case provider.BlockingSeverityNone:
 		policy.blockingSeverity = ""
 	case "":
@@ -37,10 +44,32 @@ func resultPolicyFor(profile *effectiveProfile) resultPolicy {
 	case string(review.SeverityCritical), string(review.SeverityHigh), string(review.SeverityMedium), string(review.SeverityLow):
 		policy.blockingSeverity = review.Severity(value)
 	}
-	if value := strings.ToLower(strings.TrimSpace(profile.profile.IncompleteReview)); value == provider.IncompleteReviewFail {
+	if value := strings.ToLower(strings.TrimSpace(profile.IncompleteReview)); value == provider.IncompleteReviewFail {
 		policy.incompleteReview = provider.IncompleteReviewFail
 	}
 	return policy
+}
+
+// SkippedResult builds a skipped local incremental result from preserved
+// active findings using the same central severity policy as completed
+// reviews. It returns whether the preserved findings block according to that
+// policy. Markdown is generated canonically from the preserved fields.
+func SkippedResult(profile *provider.ResolvedProfile, findings []review.Finding, summary string, limitations []string) (review.ReviewResult, bool) {
+	policy := resultPolicyForResolved(profile)
+	sorted := output.SortFindings(findings)
+	limitations = mergeUniqueStrings(nil, limitations)
+	verdict := review.VerdictComment
+	if policy.blockingSeverity != "" && hasBlockingFinding(sorted, policy.blockingSeverity) {
+		verdict = review.VerdictChangesRequested
+	}
+	result := review.ReviewResult{
+		Status:      review.StatusSkipped,
+		Summary:     summary,
+		Findings:    sorted,
+		Limitations: limitations,
+	}.Normalize()
+	result.Markdown = output.CanonicalReviewMarkdown(verdict, result.Summary, result.Findings, nil, result.Limitations)
+	return result, verdict == review.VerdictChangesRequested
 }
 
 func (e *Engine) parseResponse(result review.ExecutionResult, material review.ReviewContext) (review.ExecutionResult, error) {
@@ -87,6 +116,11 @@ func (e *Engine) parseResponse(result review.ExecutionResult, material review.Re
 	}
 	if err := output.ValidateLocations(parsed, material); err != nil {
 		return review.ExecutionResult{}, err
+	}
+	if e.opts.AdjustParsed != nil {
+		if err := e.opts.AdjustParsed(&parsed); err != nil {
+			return review.ExecutionResult{}, review.WrapError(review.ClassInternal, "engine.parse", err)
+		}
 	}
 	return parsed, nil
 }
