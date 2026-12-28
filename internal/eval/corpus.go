@@ -21,8 +21,8 @@ var embeddedCorpusFS embed.FS
 
 var caseIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-// LoadEmbeddedCorpus loads and validates the corpus embedded in the Minao
-// binary. The returned fs.FS is rooted at the corpus directory and can be used
+// LoadEmbeddedCorpus loads and validates the corpus embedded in the minao-eval
+// tool. The returned fs.FS is rooted at the corpus directory and can be used
 // with ReplayCase.
 func LoadEmbeddedCorpus() (*Corpus, fs.FS, error) {
 	root, err := fs.Sub(embeddedCorpusFS, "testdata/corpus")

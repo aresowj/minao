@@ -44,8 +44,9 @@ A **case** is one fixed review input plus its expected answer:
   expect `pass` with no findings.
 
 A **corpus** is a `cases.json` file plus its fixture files. Fixtures and labels
-are inputs and ground truth, not report files, and they are embedded in the
-`minao` binary rather than downloaded at runtime.
+are inputs and ground truth, not report files, and they are embedded in
+`internal/eval` and compiled into the maintainer-only `minao-eval` tool rather
+than downloaded at runtime.
 
 `go run ./cmd/minao-eval` uses the embedded corpus at
 `internal/eval/testdata/corpus/` by default. `--corpus <dir>` loads a custom
