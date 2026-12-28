@@ -278,6 +278,33 @@ func TestCollectSkipsOversizedAndBinaryRelatedFiles(t *testing.T) {
 	}
 }
 
+func TestCollectCapsCandidateReadsBeforeSelection(t *testing.T) {
+	files := map[string]string{
+		"widget.go":            "package x\n",
+		"config/widget-a.json": "{\"widget\": 1}",
+		"config/widget-b.json": "{\"widget\": 2}",
+		"config/widget-c.json": "{\"widget\": 3}",
+		"config/widget-d.json": "{\"widget\": 4}",
+		"config/widget-e.json": "{\"widget\": 5}",
+	}
+	tree := &fakeTree{label: "index", files: files}
+	result := collectResult(t, tree, []string{"widget.go"}, Limits{
+		MaxCandidateFiles: 2,
+		MaxFileBytes:      4,
+		MaxRelatedFiles:   4,
+	})
+	if tree.readCalls != 2 || len(tree.readPaths) != 2 {
+		t.Fatalf("candidate reads = %d (%v), want bounded to 2", tree.readCalls, tree.readPaths)
+	}
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "candidate inspection stopped at the 2-file limit") {
+		t.Fatalf("candidate stop limitation missing: %+v", result.Limitations)
+	}
+	if _, coverage, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(coverage, "candidate inspection stopped at the 2-file limit") {
+		t.Fatalf("coverage missing candidate stop note: %q", coverage)
+	}
+}
+
 func TestCollectValidatesInputsAndHonorsCancellation(t *testing.T) {
 	if _, err := Collect(context.Background(), Request{}); err == nil {
 		t.Fatal("expected error for nil tree")
@@ -298,7 +325,7 @@ func TestSensitivePathFiltering(t *testing.T) {
 			t.Errorf("SensitivePath(%q) = %q, want safe", safe, reason)
 		}
 	}
-	for _, blocked := range []string{"../secret", ".git/config", ".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".env", ".ENV", "secrets/key.txt", "node_modules/x.js", "vendor/x.go", "auth.json", "cert.pem", "go.sum"} {
+	for _, blocked := range []string{"../secret", "src/foo.generated.go", "__snapshots__/x.json", ".git/config", ".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".env", ".ENV", "secrets/key.txt", "node_modules/x.js", "vendor/x.go", "auth.json", "cert.pem", "go.sum"} {
 		if reason := SensitivePath(blocked); reason == "" {
 			t.Errorf("SensitivePath(%q) allowed, want blocked", blocked)
 		}

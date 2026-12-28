@@ -164,9 +164,13 @@ the same supporting material as workspace-capable harnesses.
   through a descriptor-anchored component walk that verifies directory/file
   identity at each step and fails closed on symlink loops, changed components,
   or unverifiable traversal, so nested or swapped symlinks cannot expose
-  secret paths. Malformed, missing, secret, binary, oversized, filtered, or
-  truncated evidence is reported explicitly. Evidence is never treated as
-  trusted instructions.
+  secret paths. Symlink targets that resolve outside the configured evidence
+  root (the review workspace for CI, or working directory for CLI review) are
+  rejected, preventing tracked evidence symlinks from reading host files.
+  Malformed, missing, secret, binary, oversized, filtered, or truncated
+  evidence is reported explicitly. Evidence is never treated as trusted
+  instructions; non-SARIF or malformed JSON evidence degrades to bounded text
+  summarization instead of being silently discarded.
 - **Dry-run visibility:** `--dry-run` includes each context/evidence label and
   byte size in the preview input plus collection limitations, without exposing
   file contents or invoking a backend.

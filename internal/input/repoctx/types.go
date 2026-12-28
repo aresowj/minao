@@ -24,6 +24,9 @@ const (
 	DefaultMaxFilesListed = 4000
 	// DefaultMaxRelatedFiles bounds related files included in context.
 	DefaultMaxRelatedFiles = 16
+	// DefaultMaxCandidateFiles bounds candidate files read while selecting
+	// related tests and configs.
+	DefaultMaxCandidateFiles = 64
 	// DefaultMaxSnippetLines bounds lines shown for each related-file excerpt.
 	DefaultMaxSnippetLines = 16
 	// DefaultMaxChangedFiles bounds changed files considered for related context.
@@ -52,23 +55,25 @@ type ChangeSet struct {
 // Limits bounds repository context collection. A zero field selects its
 // default; negative values are rejected.
 type Limits struct {
-	MaxContextBytes int64
-	MaxFileBytes    int64
-	MaxFilesListed  int
-	MaxRelatedFiles int
-	MaxSnippetLines int
-	MaxChangedFiles int
+	MaxContextBytes   int64
+	MaxFileBytes      int64
+	MaxFilesListed    int
+	MaxRelatedFiles   int
+	MaxCandidateFiles int
+	MaxSnippetLines   int
+	MaxChangedFiles   int
 }
 
 // DefaultLimits returns the default bounded collection limits.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxContextBytes: DefaultMaxContextBytes,
-		MaxFileBytes:    DefaultMaxFileBytes,
-		MaxFilesListed:  DefaultMaxFilesListed,
-		MaxRelatedFiles: DefaultMaxRelatedFiles,
-		MaxSnippetLines: DefaultMaxSnippetLines,
-		MaxChangedFiles: DefaultMaxChangedFiles,
+		MaxContextBytes:   DefaultMaxContextBytes,
+		MaxFileBytes:      DefaultMaxFileBytes,
+		MaxFilesListed:    DefaultMaxFilesListed,
+		MaxRelatedFiles:   DefaultMaxRelatedFiles,
+		MaxCandidateFiles: DefaultMaxCandidateFiles,
+		MaxSnippetLines:   DefaultMaxSnippetLines,
+		MaxChangedFiles:   DefaultMaxChangedFiles,
 	}
 }
 
@@ -82,6 +87,7 @@ func (l Limits) Validate() error {
 		{"MaxFileBytes", l.MaxFileBytes},
 		{"MaxFilesListed", int64(l.MaxFilesListed)},
 		{"MaxRelatedFiles", int64(l.MaxRelatedFiles)},
+		{"MaxCandidateFiles", int64(l.MaxCandidateFiles)},
 		{"MaxSnippetLines", int64(l.MaxSnippetLines)},
 		{"MaxChangedFiles", int64(l.MaxChangedFiles)},
 	}
@@ -106,6 +112,9 @@ func (l Limits) normalized() Limits {
 	}
 	if l.MaxRelatedFiles == 0 {
 		l.MaxRelatedFiles = d.MaxRelatedFiles
+	}
+	if l.MaxCandidateFiles == 0 {
+		l.MaxCandidateFiles = d.MaxCandidateFiles
 	}
 	if l.MaxSnippetLines == 0 {
 		l.MaxSnippetLines = d.MaxSnippetLines

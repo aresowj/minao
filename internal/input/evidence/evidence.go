@@ -95,6 +95,10 @@ type Options struct {
 	Paths        []string
 	ChangedFiles []string
 	Limits       Limits
+	// Root confines symlink targets followed while reading evidence. Empty
+	// uses the process working directory; a symlink escaping this root is
+	// rejected before opening its target.
+	Root string
 }
 
 // Result is bounded evidence material.
@@ -150,6 +154,10 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
 	limits := opts.Limits.normalized()
+	allowedRoots, err := evidenceAllowedRoots(opts.Root)
+	if err != nil {
+		return Result{}, review.WrapError(review.ClassInvalidRequest, op, err)
+	}
 	var changed []string
 	changedSeen := make(map[string]bool)
 	for _, raw := range opts.ChangedFiles {
@@ -187,7 +195,7 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 			addLimitation("evidence %q was skipped because it is a %s", base, sensitiveReason)
 			continue
 		}
-		data, tooLarge, walkSensitiveReason, err := readEvidenceFile(ctx, rawPath, limits.MaxFileBytes)
+		data, tooLarge, walkSensitiveReason, err := readEvidenceFile(ctx, rawPath, limits.MaxFileBytes, allowedRoots)
 		if walkSensitiveReason != "" {
 			addLimitation("evidence %q was skipped because its path contains a %s", base, walkSensitiveReason)
 			continue
@@ -219,6 +227,14 @@ func Collect(ctx context.Context, opts Options) (Result, error) {
 			}
 			if ok {
 				blocks = append(blocks, block)
+			} else {
+				// Malformed or non-SARIF JSON evidence still degrades to
+				// bounded text summary instead of being silently discarded.
+				fallback, fallbackLims := summarizeTextEvidence(base, data, changed, limits)
+				for _, lim := range fallbackLims {
+					addLimitation("%s", lim)
+				}
+				blocks = append(blocks, fallback)
 			}
 		} else {
 			block, lims := summarizeTextEvidence(base, data, changed, limits)
@@ -363,21 +379,64 @@ func checkSymlinkTargetPolicy(target string) string {
 	return ""
 }
 
+func evidenceAllowedRoots(root string) ([]string, error) {
+	root = strings.TrimSpace(root)
+	if root == "" {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("resolve evidence root: %w", err)
+		}
+		root = cwd
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve evidence root: %w", err)
+	}
+	absRoot = filepath.Clean(absRoot)
+	roots := []string{absRoot}
+	if resolved, resolveErr := filepath.EvalSymlinks(absRoot); resolveErr == nil && resolved != "" {
+		resolved = filepath.Clean(resolved)
+		if resolved != absRoot {
+			roots = append(roots, resolved)
+		}
+	}
+	return roots, nil
+}
+
+func withinAllowedRoots(path string, roots []string) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	cleaned := filepath.Clean(path)
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, cleaned)
+		if err != nil || filepath.IsAbs(rel) {
+			continue
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // evidenceWalkHook is a nil-by-default test seam invoked after a directory
 // descriptor is opened and bound to its validated Lstat identity. Production
 // callers always pass nil.
 type evidenceWalkHook func(dirAbs string) error
 
-func readEvidenceFile(ctx context.Context, rawPath string, maxBytes int64) ([]byte, bool, string, error) {
-	return readEvidenceFileWithHook(ctx, rawPath, maxBytes, nil)
+func readEvidenceFile(ctx context.Context, rawPath string, maxBytes int64, allowedRoots []string) ([]byte, bool, string, error) {
+	return readEvidenceFileWithHook(ctx, rawPath, maxBytes, allowedRoots, nil)
 }
 
 // readEvidenceFileWithHook walks an explicit evidence path from an anchored
 // root descriptor, checking every lexical component and every symlink target
-// against the secret/VCS policy before following it. Directory and file
-// descriptors are bound to their validated Lstat identity so a path swapped
-// after validation fails closed rather than redirecting the read.
-func readEvidenceFileWithHook(ctx context.Context, rawPath string, maxBytes int64, afterDirectoryValidated evidenceWalkHook) ([]byte, bool, string, error) {
+// against the secret/VCS policy and the allowed root before following it.
+// Directory and file descriptors are bound to their validated Lstat identity
+// so a path swapped after validation fails closed rather than redirecting the
+// read.
+func readEvidenceFileWithHook(ctx context.Context, rawPath string, maxBytes int64, allowedRoots []string, afterDirectoryValidated evidenceWalkHook) ([]byte, bool, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, "", err
 	}
@@ -434,6 +493,10 @@ func readEvidenceFileWithHook(ctx context.Context, rawPath string, maxBytes int6
 				next = filepath.Join(append([]string{next}, components[i+1:]...)...)
 			}
 			next = filepath.Clean(next)
+			if !withinAllowedRoots(next, allowedRoots) {
+				_ = root.Close()
+				return nil, false, "symlink target outside allowed evidence root", nil
+			}
 			nextAnchor, nextComponents, splitOK := splitEvidenceAbsolutePath(next)
 			if !splitOK {
 				_ = root.Close()
@@ -530,11 +593,27 @@ func looksLikeSarif(data []byte) bool {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return false
 	}
-	head := string(trimmed)
-	if len(head) > 4096 {
-		head = head[:4096]
+	log, err := decodeSARIFLog(trimmed)
+	if err != nil {
+		return false
 	}
-	return strings.Contains(head, `"runs"`) && (strings.Contains(head, `"version"`) || strings.Contains(head, `"$schema"`))
+	return strings.TrimSpace(log.Version) != "" && log.Runs != nil
+}
+
+func decodeSARIFLog(data []byte) (sarifLog, error) {
+	var log sarifLog
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&log); err != nil {
+		return sarifLog{}, err
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return sarifLog{}, errors.New("multiple JSON values")
+		}
+		return sarifLog{}, err
+	}
+	return log, nil
 }
 
 type sarifLog struct {
@@ -572,12 +651,11 @@ type sarifResult struct {
 
 func parseSARIF(base string, data []byte, changed []string, limits Limits) (review.LabeledText, []string, bool) {
 	var lims []string
-	var log sarifLog
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&log); err != nil {
+	log, err := decodeSARIFLog(data)
+	if err != nil {
 		return review.LabeledText{}, []string{fmt.Sprintf("evidence %q is not valid SARIF JSON: %v", base, err)}, false
 	}
-	if log.Version == "" && len(log.Runs) == 0 {
+	if strings.TrimSpace(log.Version) == "" || log.Runs == nil {
 		return review.LabeledText{}, []string{fmt.Sprintf("evidence %q is not a recognized SARIF report", base)}, false
 	}
 	var lines []string

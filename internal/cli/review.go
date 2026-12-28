@@ -225,6 +225,7 @@ func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provi
 		prepared.source = evidence.Wrap(prepared.source, evidence.Options{
 			Paths:        append([]string(nil), opts.Evidence...),
 			ChangedFiles: append([]string(nil), prepared.changedFiles...),
+			Root:         a.WorkDir(),
 		})
 	}
 	return prepared, nil

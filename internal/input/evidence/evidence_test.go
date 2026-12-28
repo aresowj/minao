@@ -96,8 +96,8 @@ func TestCollectSARIFMalformedAndMissingEvidenceReportLimitations(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Collect: %v", err)
 	}
-	if len(result.Blocks) != 0 {
-		t.Fatalf("malformed/missing evidence produced blocks: %+v", result.Blocks)
+	if len(result.Blocks) != 1 || !strings.HasPrefix(result.Blocks[0].Label, "evidence:file:") {
+		t.Fatalf("malformed SARIF should degrade to text evidence, got %+v", result.Blocks)
 	}
 	joined := strings.Join(result.Limitations, "\n")
 	if !strings.Contains(joined, "not valid SARIF") || !strings.Contains(joined, "could not be inspected") {
@@ -582,7 +582,7 @@ func TestReadEvidenceFileDescriptorAnchoringSurvivesDirectorySubstitution(t *tes
 		}
 		return nil
 	}
-	data, tooLarge, sensitiveReason, err := readEvidenceFileWithHook(context.Background(), filepath.Join(reportsDir, "safe.txt"), 1024, hook)
+	data, tooLarge, sensitiveReason, err := readEvidenceFileWithHook(context.Background(), filepath.Join(reportsDir, "safe.txt"), 1024, []string{root}, hook)
 	if setupErr != nil {
 		t.Skipf("directory substitution setup unsupported on this platform/environment: %v", setupErr)
 	}
@@ -600,6 +600,70 @@ func TestReadEvidenceFileDescriptorAnchoringSurvivesDirectorySubstitution(t *tes
 	}
 	if strings.Contains(string(data), "DIRECTORY_SUBSTITUTION_SECRET_CANARY") {
 		t.Fatalf("descriptor read followed substituted directory: %q", data)
+	}
+}
+
+func TestCollectRejectsSymlinkTargetsOutsideAllowedRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := writeEvidenceFile(t, outside, "host-secret.txt", "src/app.go: ERROR OUTSIDE_ROOT_SECRET_CANARY\n")
+	link := filepath.Join(root, "build", "lint.txt")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	absLink := filepath.Join(root, "abs-link.txt")
+	if err := os.Symlink(secret, absLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	result, err := Collect(context.Background(), Options{
+		Root:         root,
+		Paths:        []string{link, absLink},
+		ChangedFiles: []string{"src/app.go"},
+		Limits:       Limits{MaxTotalBytes: 1 << 20},
+	})
+	if err != nil {
+		t.Fatalf("Collect escaping symlink: %v", err)
+	}
+	if len(result.Blocks) != 0 {
+		t.Fatalf("escaping symlink produced evidence outside root: %+v", result.Blocks)
+	}
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "outside allowed evidence root") {
+		t.Fatalf("escaping symlink limitation missing: %s", joined)
+	}
+	if strings.Contains(joined, "OUTSIDE_ROOT_SECRET_CANARY") {
+		t.Fatalf("outside-root content leaked: %s", joined)
+	}
+}
+
+func TestCollectNonSarifJSONLinesFallBackToTextEvidence(t *testing.T) {
+	dir := t.TempDir()
+	content := strings.Join([]string{
+		`{"time":"2026-01-01T00:00:00Z","action":"output","output":"src/app.go: ERROR test failed"}`,
+		`{"version":"not-sarif","runs":["not-a-sarif-run"]}`,
+		`{"time":"2026-01-01T00:00:01Z","action":"fail","output":"FAIL"}`,
+	}, "\n") + "\n"
+	path := writeEvidenceFile(t, dir, "go-test.json", content)
+	result, err := Collect(context.Background(), Options{
+		Root:         dir,
+		Paths:        []string{path},
+		ChangedFiles: []string{"src/app.go"},
+	})
+	if err != nil {
+		t.Fatalf("Collect JSON lines: %v", err)
+	}
+	block, ok := findEvidenceBlock(result, "evidence:test:")
+	if !ok {
+		t.Fatalf("JSON lines evidence was dropped or misclassified: blocks=%+v limitations=%+v", result.Blocks, result.Limitations)
+	}
+	if !strings.Contains(block.Text, "src/app.go: ERROR test failed") {
+		t.Fatalf("JSON lines evidence missing relevant content: %q", block.Text)
+	}
+	if strings.Contains(strings.Join(result.Limitations, "\n"), "not valid SARIF") {
+		t.Fatalf("JSON lines were incorrectly parsed as SARIF: %+v", result.Limitations)
 	}
 }
 

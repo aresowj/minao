@@ -6,17 +6,18 @@ import (
 )
 
 var excludedDirectoryNames = map[string]bool{
-	".git":         true,
-	".expo":        true,
-	".next":        true,
-	".venv":        true,
-	"__pycache__":  true,
-	"build":        true,
-	"coverage":     true,
-	"dist":         true,
-	"node_modules": true,
-	"target":       true,
-	"vendor":       true,
+	".git":          true,
+	".expo":         true,
+	".next":         true,
+	".venv":         true,
+	"__pycache__":   true,
+	"__snapshots__": true,
+	"build":         true,
+	"coverage":      true,
+	"dist":          true,
+	"node_modules":  true,
+	"target":        true,
+	"vendor":        true,
 }
 
 var sensitiveDirectoryNames = map[string]bool{
@@ -65,6 +66,17 @@ var excludedBaseNames = map[string]bool{
 	"go.sum":            true,
 }
 
+var excludedBaseSuffixes = []string{
+	".snap",
+	".png",
+	".jpg",
+	".jpeg",
+	".gif",
+	".webp",
+	".ico",
+	".pdf",
+}
+
 // SensitivePath returns a non-empty reason when a repository-relative path
 // must not be shared as expanded context: invalid traversal, VCS metadata,
 // secret files/directories, excluded build/vendor directories, or lockfiles.
@@ -76,8 +88,14 @@ func SensitivePath(raw string) string {
 	if reason := SecretPathReason(cleaned); reason != "" {
 		return reason
 	}
-	if excludedBaseNames[strings.ToLower(path.Base(cleaned))] {
+	base := strings.ToLower(path.Base(cleaned))
+	if excludedBaseNames[base] || strings.Contains(base, ".generated.") {
 		return "excluded generated file"
+	}
+	for _, suffix := range excludedBaseSuffixes {
+		if strings.HasSuffix(base, suffix) {
+			return "excluded generated file"
+		}
 	}
 	parts := strings.Split(cleaned, "/")
 	for i, part := range parts {

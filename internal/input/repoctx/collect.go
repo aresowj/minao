@@ -189,9 +189,12 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 		}
 	}
 
-	byCategory := make(map[string][]*fileMatch)
-	skippedLarge := 0
-	skippedBinary := 0
+	type relatedCandidate struct {
+		category string
+		path     string
+		terms    []string
+	}
+	var candidates []relatedCandidate
 	for _, cat := range categoryOrder {
 		for _, candidatePath := range allPaths {
 			var terms []string
@@ -204,36 +207,63 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 				}
 				terms = configTerms[candidatePath]
 			}
-			if terms == nil {
-				continue
+			if terms != nil {
+				candidates = append(candidates, relatedCandidate{category: cat.name, path: candidatePath, terms: terms})
 			}
-			if err := ctx.Err(); err != nil {
+		}
+	}
+
+	selected := make(map[string][]*fileMatch)
+	selectedCounts := make(map[string]int)
+	omitted := make(map[string]int)
+	totalSelected := 0
+	candidateAttempts := 0
+	candidateStopped := false
+	skippedLarge := 0
+	skippedBinary := 0
+	categoryCaps := make(map[string]int, len(categoryOrder))
+	for _, cat := range categoryOrder {
+		categoryCaps[cat.name] = cat.cap
+	}
+	for _, cand := range candidates {
+		if selectedCounts[cand.category] >= categoryCaps[cand.category] || totalSelected >= limits.MaxRelatedFiles {
+			omitted[cand.category]++
+			continue
+		}
+		if candidateAttempts >= limits.MaxCandidateFiles {
+			candidateStopped = true
+			omitted[cand.category]++
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			break
+		}
+		candidateAttempts++
+		data, tooLarge, readErr := req.Tree.Read(ctx, cand.path, limits.MaxFileBytes)
+		if readErr != nil {
+			if ctx.Err() != nil {
 				break
 			}
-			data, tooLarge, readErr := req.Tree.Read(ctx, candidatePath, limits.MaxFileBytes)
-			if readErr != nil {
-				if ctx.Err() != nil {
-					break
-				}
-				if !errors.Is(readErr, ErrNotFound) {
-					skippedBinary++
-				}
-				continue
-			}
-			if tooLarge {
-				skippedLarge++
-				continue
-			}
-			if !validText(data) {
+			if !errors.Is(readErr, ErrNotFound) {
 				skippedBinary++
-				continue
 			}
-			lines := splitSourceLines(data)
-			byCategory[cat.name] = append(byCategory[cat.name], &fileMatch{
-				path:    candidatePath,
-				anchors: []anchor{{line: firstAnchorLine(lines, terms)}},
-			})
+			continue
 		}
+		if tooLarge {
+			skippedLarge++
+			continue
+		}
+		if !validText(data) {
+			skippedBinary++
+			continue
+		}
+		lines := splitSourceLines(data)
+		selected[cand.category] = append(selected[cand.category], &fileMatch{
+			path:    cand.path,
+			anchors: []anchor{{line: firstAnchorLine(lines, cand.terms)}},
+		})
+		selectedCounts[cand.category]++
+		totalSelected++
 	}
 	if skippedLarge > 0 {
 		c.addLimitation(fmt.Sprintf("skipped %d related-context candidate file(s) larger than %d bytes", skippedLarge, limits.MaxFileBytes))
@@ -241,22 +271,10 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	if skippedBinary > 0 {
 		c.addLimitation(fmt.Sprintf("skipped %d unreadable or binary related-context candidate file(s)", skippedBinary))
 	}
-
-	selected := make(map[string][]*fileMatch)
-	selectedCounts := make(map[string]int)
-	omitted := make(map[string]int)
-	totalSelected := 0
-	for _, cat := range categoryOrder {
-		list := byCategory[cat.name]
-		for _, fm := range list {
-			if selectedCounts[cat.name] >= cat.cap || totalSelected >= limits.MaxRelatedFiles {
-				omitted[cat.name]++
-				continue
-			}
-			selected[cat.name] = append(selected[cat.name], fm)
-			selectedCounts[cat.name]++
-			totalSelected++
-		}
+	scanNote := ""
+	if candidateStopped {
+		scanNote = fmt.Sprintf("Related-context candidate inspection stopped at the %d-file limit.", limits.MaxCandidateFiles)
+		c.addLimitation(fmt.Sprintf("related-context candidate inspection stopped at the %d-file limit", limits.MaxCandidateFiles))
 	}
 
 	maxTotal := limits.MaxContextBytes
@@ -332,7 +350,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	if coverageAvailable < 1 {
 		coverageAvailable = 1
 	}
-	coverage(selectedCounts, omitted, "", listTruncated, coverageAvailable)
+	coverage(selectedCounts, omitted, scanNote, listTruncated, coverageAvailable)
 	result.Limitations = append(result.Limitations, c.limitations...)
 	return result
 }
