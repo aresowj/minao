@@ -115,13 +115,35 @@ func verdictLabel(verdict review.Verdict) string {
 	}
 }
 
-var verdictLinePattern = regexp.MustCompile(`(?i)review[ \t]+verdict[ \t]*:`)
+var verdictLinePattern = regexp.MustCompile(`(?i)review[ \t]+verdict(?:[ \t]*\(quoted\))?[ \t]*:`)
 
-func sanitizeVerdictLines(value string) string {
+// SanitizeVerdictLines neutralizes verdict-like directives in untrusted text
+// so rendered Markdown cannot contain a second authoritative verdict line.
+func SanitizeVerdictLines(value string) string {
 	if value == "" {
 		return value
 	}
-	return verdictLinePattern.ReplaceAllString(value, "Review verdict (quoted):")
+	return verdictLinePattern.ReplaceAllString(value, "Quoted verdict:")
+}
+
+func sanitizeVerdictLines(value string) string {
+	return SanitizeVerdictLines(value)
+}
+
+// StripVerdictLines removes any lines containing verdict-like directives.
+func StripVerdictLines(value string) string {
+	if value == "" {
+		return ""
+	}
+	lines := strings.Split(value, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if verdictLinePattern.MatchString(line) {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
 }
 
 // SeverityRank returns 4 for critical through 1 for low and 0 for an unknown

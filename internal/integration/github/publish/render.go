@@ -82,28 +82,63 @@ func appendUniqueLimitation(limitations []string, value string) []string {
 	return append(append([]string(nil), limitations...), trimmed)
 }
 
-func stripReviewVerdictLines(text string) string {
-	if text == "" {
-		return ""
-	}
-	lines := strings.Split(text, "\n")
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		lower := strings.ToLower(line)
-		if strings.Contains(lower, "review verdict:") {
-			continue
-		}
-		kept = append(kept, line)
-	}
-	return strings.TrimSpace(strings.Join(kept, "\n"))
-}
-
 func sanitizeCanonicalField(value string) string {
-	return strings.TrimSpace(stripReviewVerdictLines(value))
+	return strings.TrimSpace(output.StripVerdictLines(value))
 }
 
 func sanitizeCanonicalSingleLine(value string) string {
 	return strings.Join(strings.Fields(sanitizeCanonicalField(value)), " ")
+}
+
+var canonicalHeadingLines = map[string]bool{
+	"## Summary":           true,
+	"## Findings":          true,
+	"## Previous Findings": true,
+	"## Limitations":       true,
+}
+
+func neutralizeCanonicalHeadingLines(value string) string {
+	if value == "" || !strings.Contains(value, "##") {
+		return value
+	}
+	lines := strings.Split(value, "\n")
+	changed := false
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if canonicalHeadingLines[trimmed] {
+			lines[i] = "Quoted heading: " + trimmed
+			changed = true
+		}
+	}
+	if !changed {
+		return value
+	}
+	return strings.Join(lines, "\n")
+}
+
+func sanitizeResultForCanonicalMarkdown(result review.ReviewResult) review.ReviewResult {
+	out := result
+	out.Summary = neutralizeCanonicalHeadingLines(result.Summary)
+	out.Findings = make([]review.Finding, len(result.Findings))
+	for i, finding := range result.Findings {
+		finding.Location.Path = neutralizeCanonicalHeadingLines(finding.Location.Path)
+		finding.Description = neutralizeCanonicalHeadingLines(finding.Description)
+		finding.Recommendation = neutralizeCanonicalHeadingLines(finding.Recommendation)
+		out.Findings[i] = finding
+	}
+	out.PreviousFindings = make([]review.PreviousFinding, len(result.PreviousFindings))
+	for i, finding := range result.PreviousFindings {
+		finding.Location.Path = neutralizeCanonicalHeadingLines(finding.Location.Path)
+		finding.Description = neutralizeCanonicalHeadingLines(finding.Description)
+		finding.Recommendation = neutralizeCanonicalHeadingLines(finding.Recommendation)
+		finding.Evidence = neutralizeCanonicalHeadingLines(finding.Evidence)
+		out.PreviousFindings[i] = finding
+	}
+	out.Limitations = make([]string, len(result.Limitations))
+	for i, limitation := range result.Limitations {
+		out.Limitations[i] = neutralizeCanonicalHeadingLines(limitation)
+	}
+	return out
 }
 
 // renderReviewBody builds the published review body from the normalized result
@@ -111,12 +146,17 @@ func sanitizeCanonicalSingleLine(value string) string {
 // reflects the effective GitHub event, and publication-specific limitations
 // are rendered in the canonical Limitations section.
 func renderReviewBody(result review.ReviewResult, event ReviewEvent, limitations []string) string {
+	safe := sanitizeResultForCanonicalMarkdown(result)
+	safeLimitations := make([]string, len(limitations))
+	for i, limitation := range limitations {
+		safeLimitations[i] = neutralizeCanonicalHeadingLines(limitation)
+	}
 	canonical := output.CanonicalReviewMarkdown(
 		reviewVerdictForEvent(event),
-		result.Summary,
-		result.Findings,
-		result.PreviousFindings,
-		limitations,
+		safe.Summary,
+		safe.Findings,
+		safe.PreviousFindings,
+		safeLimitations,
 	)
 	canonical = strings.TrimRight(canonical, "\n")
 	return canonicalReviewSentinel + canonical
@@ -285,11 +325,60 @@ func truncateMarkdownBlock(block string, maxLen int) string {
 			remaining--
 		}
 		if remaining >= 4 {
-			out = append(out, line[:remaining-3]+"...")
+			if prefix := truncateUTF8Prefix(line, remaining-3); prefix != "" {
+				out = append(out, prefix+"...")
+			}
 		}
 		break
 	}
 	return strings.Join(out, "\n")
+}
+
+func extractLimitationsSection(canonical string) string {
+	parsed, ok := splitVerdictBody(canonical)
+	if !ok {
+		return ""
+	}
+	lines := parsed.lines[:parsed.verdictIdx]
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i]) == "## Limitations" {
+			return strings.TrimSpace(strings.Join(lines[i:], "\n"))
+		}
+	}
+	return ""
+}
+
+func fallbackTruncateCanonicalReviewBody(marker, canonical string, maxBytes int, notice string) string {
+	contentBudget := maxBytes - len(marker) - 1
+	if contentBudget < 0 {
+		contentBudget = 0
+	}
+	verdict := ""
+	if parsed, ok := splitVerdictBody(canonical); ok {
+		verdict = strings.TrimSpace(parsed.lines[parsed.verdictIdx])
+	}
+	if verdict == "" {
+		trimmed := strings.TrimSpace(canonical)
+		lines := strings.Split(trimmed, "\n")
+		verdict = strings.TrimSpace(lines[len(lines)-1])
+	}
+	if len(verdict) > contentBudget {
+		return marker + "\n" + notice + canonicalReviewSentinel + verdict
+	}
+	allowed := contentBudget - len(verdict) - 2
+	if allowed < 0 {
+		allowed = 0
+	}
+	limitationsText := extractLimitationsSection(canonical)
+	if len(limitationsText) > allowed {
+		limitationsText = truncateMarkdownBlock(limitationsText, allowed)
+	}
+	tail := limitationsText
+	if tail != "" {
+		tail += "\n\n"
+	}
+	tail += verdict
+	return marker + "\n" + notice + canonicalReviewSentinel + tail
 }
 
 func truncateCanonicalReviewBody(prefix, canonical string, maxBytes int, notice string) (string, bool) {
@@ -299,7 +388,7 @@ func truncateCanonicalReviewBody(prefix, canonical string, maxBytes int, notice 
 	}
 	sections, ok := parseCanonicalMarkdown(canonical)
 	if !ok {
-		return truncateBody(marker+"\n"+stripReviewBodySentinel(canonical), maxBytes, notice)
+		return fallbackTruncateCanonicalReviewBody(marker, canonical, maxBytes, notice), true
 	}
 	contentBudget := maxBytes - len(marker) - 1
 	if contentBudget < 0 {

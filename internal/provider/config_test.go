@@ -1754,6 +1754,18 @@ func TestLoadPublicationPolicyTrustValidationAndSchema(t *testing.T) {
 	if err != nil || emptyLoaded.Publication.Approval != PublicationApprovalAdvisory {
 		t.Fatalf("empty publication = %+v, %v", emptyLoaded.Publication, err)
 	}
+	personalDir := t.TempDir()
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{"version":2,"publication":{"approval":"approve"}}`)
+	resetRoot := t.TempDir()
+	writeConfig(resetRoot, `{"version":2,"publication":{}}`)
+	resetLoaded, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        resetRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil || resetLoaded.Publication.Approval != PublicationApprovalAdvisory {
+		t.Fatalf("higher empty publication did not reset lower approve layer = %+v, %v", resetLoaded.Publication, err)
+	}
 	for _, tc := range []struct {
 		name string
 		body string

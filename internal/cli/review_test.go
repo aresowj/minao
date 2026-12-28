@@ -547,6 +547,142 @@ func TestReviewPRTransportPublishAndNonPublishingDefault(t *testing.T) {
 	}
 }
 
+func TestReviewPRApprovalPolicyConfigReachAndCLIOverride(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	headOID := headOIDForTest(t, repo.dir)
+
+	type postedReview struct {
+		ID       int64
+		Body     string
+		Event    string
+		CommitID string
+	}
+	var mu sync.Mutex
+	var posts []postedReview
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/example/review/pulls/42":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Synthetic PR",
+				"user":     map[string]any{"login": "octocat"},
+				"html_url": "https://github.com/example/review/pull/42",
+				"draft":    false,
+				"head": map[string]any{
+					"sha": headOID, "ref": "feat/pr",
+					"repo": map[string]any{"full_name": "example/review"},
+				},
+				"base": map[string]any{
+					"sha": repo.baseOID, "ref": "main",
+					"repo": map[string]any{"full_name": "example/review"},
+				},
+				"isCrossRepository": false,
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/reviews"):
+			mu.Lock()
+			snapshot := append([]postedReview(nil), posts...)
+			mu.Unlock()
+			out := make([]map[string]any, 0, len(snapshot))
+			for _, post := range snapshot {
+				state := "COMMENTED"
+				if post.Event == "APPROVE" {
+					state = "APPROVED"
+				}
+				out = append(out, map[string]any{
+					"id": post.ID, "user": map[string]any{"login": "github-actions[bot]"},
+					"state": state, "commit_id": post.CommitID, "body": post.Body,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/comments"):
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/comments"):
+			_, _ = w.Write([]byte(`{"id":1001}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reviews"):
+			raw, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Body     string `json:"body"`
+				Event    string `json:"event"`
+				CommitID string `json:"commit_id"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			mu.Lock()
+			id := int64(2001 + len(posts))
+			posts = append(posts, postedReview{ID: id, Body: payload.Body, Event: payload.Event, CommitID: payload.CommitID})
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": id, "user": map[string]any{"login": "github-actions[bot]"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		}
+	}))
+	defer server.Close()
+
+	configDir := t.TempDir()
+	writeCLIFile(t, filepath.Join(configDir, "config.json"), `{"version":2,"publication":{"approval":"approve"}}`)
+	opts := isolatedOptions(t,
+		"MINAO_GITHUB_API_URL="+server.URL,
+		"GITHUB_REPOSITORY=example/review",
+		"GITHUB_TOKEN=test-token-value",
+		"MINAO_CONFIG_DIR="+configDir,
+	)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	backend := &testBackend{id: "opencode", execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+		return review.ExecutionResult{
+			Status:         review.StatusCompleted,
+			ResponseFormat: review.ResponseFormatStructured,
+			Verdict:        review.VerdictPass,
+			Summary:        "Looks good.",
+		}, nil
+	}}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	// Trusted publication.approval config reaches the publisher and submits APPROVE.
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--publish", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --publish with config approve = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status != review.StatusCompleted || result.Verdict != review.VerdictPass {
+		t.Fatalf("config approve result = %+v", result)
+	}
+	mu.Lock()
+	if len(posts) != 1 {
+		mu.Unlock()
+		t.Fatalf("review posts = %+v, want 1", posts)
+	}
+	approved := posts[0]
+	mu.Unlock()
+	if approved.Event != "APPROVE" || approved.CommitID != headOID ||
+		!strings.HasSuffix(approved.Body, "Review verdict: APPROVE") ||
+		!strings.Contains(approved.Body, "## Summary") || !strings.Contains(approved.Body, "Looks good.") {
+		t.Fatalf("config approve review post = %+v", approved)
+	}
+
+	// Explicit CLI advisory overrides the trusted config approve policy.
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--publish", "--approval-policy", "advisory", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --publish --approval-policy advisory = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	mu.Lock()
+	if len(posts) != 2 {
+		mu.Unlock()
+		t.Fatalf("review posts = %+v, want 2", posts)
+	}
+	advisory := posts[1]
+	mu.Unlock()
+	if advisory.Event != "COMMENT" || advisory.CommitID != headOID ||
+		!strings.HasSuffix(advisory.Body, "Review verdict: COMMENT") ||
+		strings.Contains(advisory.Body, "Review verdict: APPROVE") ||
+		!strings.Contains(advisory.Body, "Publication is advisory by default; approval requires an explicit trusted approval policy.") {
+		t.Fatalf("CLI advisory override review post = %+v", advisory)
+	}
+}
+
 func TestReviewPRExplicitlyEmptyEnvironmentIgnoresHostGitHubEnv(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	gitCLI(t, repo.dir, "remote", "set-url", "origin", "https://github.com/example/review.git")

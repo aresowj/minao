@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/review"
@@ -157,11 +158,25 @@ func marshalJSON(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
+func truncateUTF8Prefix(value string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(value) <= maxBytes {
+		return value
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
+}
+
 func truncateBody(body string, maxBytes int, notice string) (string, bool) {
 	if maxBytes <= 0 || len(body) <= maxBytes {
 		return body, false
 	}
-	return body[:maxBytes] + notice, true
+	return truncateUTF8Prefix(body, maxBytes) + notice, true
 }
 
 // TruncateStatusBody caps a status comment body and reports whether it was cut.
