@@ -2,6 +2,8 @@ package ci
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -171,13 +173,221 @@ func verifyEmptyHooksDir(hooksDir string) error {
 	return nil
 }
 
+const (
+	hooksBackupDirName    = "original-git-hooks"
+	maxPreservedHookBytes = 4 << 20
+)
+
 func (r *Runner) neutralizeWorkspaceHooksOnStateFailure(workspaceDir string) {
 	if strings.TrimSpace(workspaceDir) == "" {
 		return
 	}
-	_ = sanitizeWorkspaceHooksDir(workspaceDir)
+	_ = quarantineWorkspaceHooksDir(workspaceDir)
 	_, _ = r.gitOutput(context.Background(), workspaceDir, isolatedGitEnv(r.opts.Environ),
 		"config", "--local", "--unset", "core.hooksPath")
+}
+
+func quarantineWorkspaceHooksDir(workspaceDir string) error {
+	hooksDir := filepath.Join(workspaceDir, ".git", "hooks")
+	info, err := os.Lstat(hooksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return os.RemoveAll(hooksDir)
+	}
+	quarantine := filepath.Join(workspaceDir, ".git", fmt.Sprintf("hooks.minao-quarantine-%d", time.Now().UnixNano()))
+	if err := os.Rename(hooksDir, quarantine); err != nil {
+		return sanitizeWorkspaceHooksDir(workspaceDir)
+	}
+	return nil
+}
+
+func captureWorkspaceGitHooks(workspaceDir, backupDir string) ([]HookEntry, error) {
+	hooksDir := filepath.Join(workspaceDir, ".git", "hooks")
+	info, err := os.Lstat(hooksDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("inspect workspace git hooks: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, errors.New("workspace git hooks path is not a trusted directory")
+	}
+	if err := os.RemoveAll(backupDir); err != nil {
+		return nil, fmt.Errorf("clear hook backup: %w", err)
+	}
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create hook backup: %w", err)
+	}
+	entries := make([]HookEntry, 0)
+	totalBytes := int64(0)
+	walkErr := filepath.WalkDir(hooksDir, func(current string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if current == hooksDir {
+			return nil
+		}
+		rel, err := filepath.Rel(hooksDir, current)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		backupPath := filepath.Join(backupDir, rel)
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(current)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(backupPath), 0o700); err != nil {
+				return err
+			}
+			if err := os.Symlink(target, backupPath); err != nil && !os.IsExist(err) {
+				return err
+			}
+			entries = append(entries, HookEntry{Path: relSlash, Kind: "symlink", Target: target})
+		case info.IsDir():
+			if err := os.MkdirAll(backupPath, 0o700); err != nil {
+				return err
+			}
+			entries = append(entries, HookEntry{Path: relSlash, Kind: "dir", Mode: uint32(info.Mode().Perm())})
+		case info.Mode().IsRegular():
+			totalBytes += info.Size()
+			if totalBytes > maxPreservedHookBytes {
+				return errors.New("workspace git hooks exceed the preservation size limit")
+			}
+			data, err := os.ReadFile(current)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(data)
+			if err := os.MkdirAll(filepath.Dir(backupPath), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(backupPath, data, 0o600); err != nil {
+				return err
+			}
+			entries = append(entries, HookEntry{
+				Path: relSlash, Kind: "file", Mode: uint32(info.Mode().Perm()), SHA256: hex.EncodeToString(sum[:]),
+			})
+		default:
+			return fmt.Errorf("unsupported workspace hook entry %q", relSlash)
+		}
+		return nil
+	})
+	if walkErr != nil {
+		_ = os.RemoveAll(backupDir)
+		return nil, walkErr
+	}
+	return entries, nil
+}
+
+func verifyPreservedHooks(backupDir string, entries []HookEntry) error {
+	for _, entry := range entries {
+		clean, err := normalizeTrackedHooksPath(entry.Path)
+		if err != nil || clean != entry.Path {
+			return fmt.Errorf("unsafe preserved hook path %q", entry.Path)
+		}
+		backupPath := filepath.Join(backupDir, filepath.FromSlash(entry.Path))
+		info, err := os.Lstat(backupPath)
+		if err != nil {
+			return fmt.Errorf("preserved hook %q is unavailable: %w", entry.Path, err)
+		}
+		switch entry.Kind {
+		case "dir":
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("preserved hook directory %q was modified", entry.Path)
+			}
+		case "symlink":
+			if info.Mode()&os.ModeSymlink == 0 {
+				return fmt.Errorf("preserved hook symlink %q was modified", entry.Path)
+			}
+			target, err := os.Readlink(backupPath)
+			if err != nil || target != entry.Target {
+				return fmt.Errorf("preserved hook symlink %q was modified", entry.Path)
+			}
+		case "file":
+			if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("preserved hook file %q was modified", entry.Path)
+			}
+			data, err := os.ReadFile(backupPath)
+			if err != nil || len(data) > maxPreservedHookBytes {
+				return fmt.Errorf("preserved hook file %q is unreadable", entry.Path)
+			}
+			sum := sha256.Sum256(data)
+			if hex.EncodeToString(sum[:]) != entry.SHA256 {
+				return fmt.Errorf("preserved hook file %q was modified", entry.Path)
+			}
+		default:
+			return fmt.Errorf("invalid preserved hook kind %q", entry.Kind)
+		}
+	}
+	return nil
+}
+
+func restoreWorkspaceGitHooks(workspaceDir, stateDir string, hooks HooksState) error {
+	if !hooks.Preserved {
+		return sanitizeWorkspaceHooksDir(workspaceDir)
+	}
+	backupDir := filepath.Join(stateDir, hooksBackupDirName)
+	if err := verifyPreservedHooks(backupDir, hooks.GitHooks); err != nil {
+		_ = sanitizeWorkspaceHooksDir(workspaceDir)
+		return err
+	}
+	if err := sanitizeWorkspaceHooksDir(workspaceDir); err != nil {
+		return err
+	}
+	hooksDir := filepath.Join(workspaceDir, ".git", "hooks")
+	if err := os.MkdirAll(hooksDir, 0o700); err != nil {
+		return err
+	}
+	for _, entry := range hooks.GitHooks {
+		dst := filepath.Join(hooksDir, filepath.FromSlash(entry.Path))
+		backupPath := filepath.Join(backupDir, filepath.FromSlash(entry.Path))
+		switch entry.Kind {
+		case "dir":
+			if err := os.MkdirAll(dst, 0o700); err != nil {
+				return err
+			}
+			if entry.Mode != 0 {
+				_ = os.Chmod(dst, os.FileMode(entry.Mode))
+			}
+		case "symlink":
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return err
+			}
+			if err := os.Symlink(entry.Target, dst); err != nil {
+				return err
+			}
+		case "file":
+			data, err := os.ReadFile(backupPath)
+			if err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(dst, data, 0o600); err != nil {
+				return err
+			}
+			if entry.Mode != 0 {
+				if err := os.Chmod(dst, os.FileMode(entry.Mode)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func sanitizeWorkspaceHooksDir(workspaceDir string) error {
@@ -295,7 +505,7 @@ func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir
 	if !foundHooksPath || hooksPath != expectedHooksPath {
 		return errors.New("action workspace git hook isolation is not active")
 	}
-	if originURLCount != 1 || originURL != expectedOriginURL {
+	if originURLCount != 1 || sanitizeOriginURL(originURL) != expectedOriginURL {
 		return errors.New("action workspace git config modified remote.origin.url")
 	}
 	if originFetchCount != 1 || originFetch != expectedOriginFetch {

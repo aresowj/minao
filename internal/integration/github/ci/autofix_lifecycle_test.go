@@ -1091,3 +1091,117 @@ func TestActionFinalizeRejectsSymlinkHookAncestor(t *testing.T) {
 		t.Fatalf("hook restore wrote through symlink: %v", err)
 	}
 }
+
+func TestActionFinalizeRestoresPreExistingGitHooksAndDropsPlanted(t *testing.T) {
+	repo := newCIRepo(t, false)
+	h := newCIHarnessWithRepo(t, repo)
+	hook := filepath.Join(repo.dir, ".git", "hooks", "pre-commit")
+	content := "#!/bin/sh\necho user-hook\n"
+	writeCIFile(t, hook, content)
+	if err := os.Chmod(hook, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	planted := filepath.Join(repo.dir, ".git", "hooks", "pre-push")
+	writeCIFile(t, planted, "#!/bin/sh\nexit 1\n")
+	if err := os.Chmod(planted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	if _, err := os.Stat(planted); !os.IsNotExist(err) {
+		t.Fatalf("planted default hook survived finalize: %v", err)
+	}
+	body, err := os.ReadFile(hook)
+	if err != nil || string(body) != content {
+		t.Fatalf("pre-existing hook = %q err=%v, want preserved", body, err)
+	}
+	info, err := os.Stat(hook)
+	if err != nil || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("pre-existing hook mode lost: %+v err=%v", info, err)
+	}
+}
+
+func TestFinalizePreservesUserHooksForLocalAndSkippedRuns(t *testing.T) {
+	t.Run("local", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		hook := filepath.Join(h.repo.dir, ".git", "hooks", "pre-commit")
+		content := "#!/bin/sh\necho local-user-hook\n"
+		writeCIFile(t, hook, content)
+		if err := os.Chmod(hook, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: h.repo.dir,
+			JobStatus: "success",
+		}); err != nil {
+			t.Fatalf("Finalize: %v", err)
+		}
+		body, err := os.ReadFile(hook)
+		if err != nil || string(body) != content {
+			t.Fatalf("local finalize modified user hook: %q err=%v", body, err)
+		}
+	})
+	t.Run("skipped", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		hook := filepath.Join(h.repo.dir, ".git", "hooks", "pre-commit")
+		content := "#!/bin/sh\necho skip-user-hook\n"
+		writeCIFile(t, hook, content)
+		if err := os.Chmod(hook, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		h.hub.setFork("fork/minao", true)
+		if _, err := h.prepare("pull_request", h.prEvent("opened", false)); err != nil {
+			t.Fatalf("Prepare skipped: %v", err)
+		}
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: h.repo.dir,
+			JobStatus: "success",
+		}); err != nil {
+			t.Fatalf("Finalize skipped: %v", err)
+		}
+		body, err := os.ReadFile(hook)
+		if err != nil || string(body) != content {
+			t.Fatalf("skipped finalize modified user hook: %q err=%v", body, err)
+		}
+	})
+}
+
+func TestActionPrepareSanitizesCredentialOriginURL(t *testing.T) {
+	repo := newCIRepo(t, false)
+	ciGit(t, repo.dir, "config", "--local", "remote.origin.url", "https://user:origin-secret-token@example.com/org/repo.git")
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	data, err := os.ReadFile(StateFilePath(h.stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "origin-secret-token") || strings.Contains(string(data), "user:") {
+		t.Fatalf("credential-bearing origin URL leaked into phase state: %s", data)
+	}
+	state, err := LoadState(StateFilePath(h.stateDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.OriginURL != "https://example.com/org/repo.git" {
+		t.Fatalf("state origin = %q, want sanitized origin", state.OriginURL)
+	}
+}

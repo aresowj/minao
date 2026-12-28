@@ -166,8 +166,8 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 			restoreErr = err
 		}
 	}
-	if workspaceDir != "" {
-		if err := sanitizeWorkspaceHooksDir(workspaceDir); err != nil && restoreErr == nil {
+	if workspaceDir != "" && state.Hooks.Isolated && (state.AuthMode == AuthModeOAuth || state.AuthMode == AuthModeWIF) {
+		if err := restoreWorkspaceGitHooks(workspaceDir, stateDir, state.Hooks); err != nil && restoreErr == nil {
 			restoreErr = err
 		}
 	}

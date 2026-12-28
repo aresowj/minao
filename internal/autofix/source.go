@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/workspace"
@@ -15,18 +16,20 @@ import (
 // issues and nothing unrelated. It is untrusted model output and is supplied to
 // the reviewer only inside delimited untrusted review material.
 type OriginalReview struct {
-	Summary  string
-	Verdict  review.Verdict
-	Findings []review.Finding
+	Summary          string
+	Verdict          review.Verdict
+	Findings         []review.Finding
+	PreviousFindings []review.PreviousFinding
 }
 
 // OriginalReviewFromResult captures the review summary, verdict, and verified
 // findings for re-review and patch-scope gating.
 func OriginalReviewFromResult(result review.ReviewResult) *OriginalReview {
 	return &OriginalReview{
-		Summary:  result.Summary,
-		Verdict:  result.Verdict,
-		Findings: append([]review.Finding(nil), result.Findings...),
+		Summary:          result.Summary,
+		Verdict:          result.Verdict,
+		Findings:         append([]review.Finding(nil), result.Findings...),
+		PreviousFindings: append([]review.PreviousFinding(nil), result.PreviousFindings...),
 	}
 }
 
@@ -75,10 +78,15 @@ func PatchContext(workspaceDir string, patch workspace.FixPatch, original *Origi
 			HeadSHA: patch.HeadSHA,
 		},
 	}
+	findingsText, truncated := formatOriginalReview(original)
 	collected.Text = append(collected.Text,
 		review.LabeledText{Label: "git:changed-files", Text: files},
-		review.LabeledText{Label: "review:original-findings", Text: formatOriginalReview(original)},
+		review.LabeledText{Label: "review:original-findings", Text: findingsText},
 	)
+	if truncated {
+		collected.Limitations = append(collected.Limitations,
+			"The original review findings exceeded the context limit and were truncated; verification is incomplete and delivery must fail closed.")
+	}
 	if strings.TrimSpace(patch.Stat) != "" {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:stat", Text: patch.Stat})
 	}
@@ -91,9 +99,9 @@ func PatchContext(workspaceDir string, patch workspace.FixPatch, original *Origi
 	return collected
 }
 
-func formatOriginalReview(original *OriginalReview) string {
+func formatOriginalReview(original *OriginalReview) (string, bool) {
 	if original == nil {
-		return "(no verified issues were supplied)"
+		return "(no verified issues were supplied)", false
 	}
 	var b strings.Builder
 	if verdict := strings.TrimSpace(string(original.Verdict)); verdict != "" {
@@ -114,11 +122,37 @@ func formatOriginalReview(original *OriginalReview) string {
 			}
 		}
 	}
-	text := b.String()
-	if len(text) > 16*1024 {
-		text = text[:16*1024] + "\n(original findings truncated)\n"
+	if len(original.PreviousFindings) > 0 {
+		b.WriteString("Previous findings:\n")
+		for i, finding := range original.PreviousFindings {
+			fmt.Fprintf(&b, "%d. [%s] [%s] %s — %s\n",
+				i+1, strings.ToUpper(string(finding.Status)), strings.ToUpper(string(finding.Severity)),
+				finding.Location.String(), strings.TrimSpace(finding.Description))
+			if recommendation := strings.TrimSpace(finding.Recommendation); recommendation != "" {
+				fmt.Fprintf(&b, "   Recommendation: %s\n", recommendation)
+			}
+			if evidence := strings.TrimSpace(finding.Evidence); evidence != "" {
+				fmt.Fprintf(&b, "   Evidence: %s\n", evidence)
+			}
+		}
 	}
-	return text
+	text := b.String()
+	const maxBytes = 16 * 1024
+	if len(text) > maxBytes {
+		return truncateUTF8(text, maxBytes) + "\n(original findings truncated)\n", true
+	}
+	return text, false
+}
+
+func truncateUTF8(value string, maxBytes int) string {
+	if len(value) <= maxBytes {
+		return value
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 // ReReviewRequest builds the trusted request for a read-only re-review of a

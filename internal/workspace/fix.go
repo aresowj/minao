@@ -488,6 +488,33 @@ func verifyLocalExecutable(root, execPath string) error {
 	return nil
 }
 
+// PushVerificationError reports that git push was acknowledged but the
+// post-push remote branch verification could not confirm the pushed commit.
+// Callers must treat delivery as failed-closed while retaining CommitSHA as
+// the pushed commit for accurate reporting.
+type PushVerificationError struct {
+	CommitSHA         string
+	ObservedRemoteSHA string
+	Err               error
+}
+
+func (e *PushVerificationError) Error() string {
+	if e == nil {
+		return "remote verification failed after push"
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "remote verification failed after push"
+}
+
+func (e *PushVerificationError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // Push publishes the guarded fix branch. It refuses read-only snapshots,
 // unsafe or base targets, a moved remote head, or a modified hooks path.
 func (s *Snapshot) Push(ctx context.Context) error {
@@ -592,24 +619,49 @@ func (s *Snapshot) Push(ctx context.Context) error {
 		}
 		return review.WrapError(review.ClassPublish, op, commandFailure("git push", pushResult, err))
 	}
-	remoteRefs, err := authCmd.git(ctx, s.dir, "ls-remote", "origin", target)
-	if err != nil {
-		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
-			return ctxErr
+	var (
+		observedRemote string
+		verifyErr      error
+	)
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			var waitErr error
+			select {
+			case <-ctx.Done():
+				waitErr = wrapContextError(op, ctx)
+			case <-time.After(25 * time.Millisecond):
+			}
+			if waitErr != nil {
+				verifyErr = waitErr
+				break
+			}
 		}
-		return review.WrapError(review.ClassPublish, op, commandFailure("git ls-remote", remoteRefs, err))
-	}
-	remoteSHA := ""
-	for _, line := range strings.Split(strings.ReplaceAll(string(remoteRefs.Stdout), "\r\n", "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[1] == target {
-			remoteSHA = fields[0]
-			break
+		remoteRefs, err := authCmd.git(ctx, s.dir, "ls-remote", "origin", target)
+		if err != nil {
+			if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
+				verifyErr = ctxErr
+				break
+			}
+			verifyErr = commandFailure("git ls-remote", remoteRefs, err)
+			continue
 		}
+		observed := ""
+		for _, line := range strings.Split(strings.ReplaceAll(string(remoteRefs.Stdout), "\r\n", "\n"), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[1] == target {
+				observed = fields[0]
+				break
+			}
+		}
+		observedRemote = observed
+		if policy.ValidCommitOID(observed) && strings.EqualFold(observed, localHead) {
+			return nil
+		}
+		verifyErr = fmt.Errorf("remote branch %s does not match pushed commit %s", grant.HeadRef, localHead)
 	}
-	if !policy.ValidCommitOID(remoteSHA) || !strings.EqualFold(remoteSHA, localHead) {
-		return review.WrapError(review.ClassPublish, op,
-			fmt.Errorf("remote branch %s does not match pushed commit %s", grant.HeadRef, localHead))
-	}
-	return nil
+	return review.WrapError(review.ClassPublish, op, &PushVerificationError{
+		CommitSHA:         strings.ToLower(localHead),
+		ObservedRemoteSHA: strings.ToLower(observedRemote),
+		Err:               verifyErr,
+	})
 }

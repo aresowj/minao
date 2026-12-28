@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/review"
@@ -226,5 +227,179 @@ func TestEvaluateReReviewRejectsNonPassWithoutStructuredFindings(t *testing.T) {
 		Verdict: review.VerdictPass,
 	}); rejection != "" {
 		t.Fatalf("clean pass re-review rejected: %q", rejection)
+	}
+}
+
+func TestOriginalReviewIncludesPreviousFindingsAndTruncationLimitation(t *testing.T) {
+	result := review.ReviewResult{
+		Status:  review.StatusCompleted,
+		Verdict: review.VerdictChangesRequested,
+		PreviousFindings: []review.PreviousFinding{{
+			Severity:    review.SeverityHigh,
+			Location:    review.Location{Path: "f.txt", StartLine: 1},
+			Description: "Previous unresolved issue",
+			Status:      review.PreviousFindingNotAddressed,
+			Evidence:    "Still present in current head",
+		}},
+	}
+	original := OriginalReviewFromResult(result)
+	if len(original.PreviousFindings) != 1 || original.PreviousFindings[0].Status != review.PreviousFindingNotAddressed {
+		t.Fatalf("previous findings = %+v", original.PreviousFindings)
+	}
+	if rejection := UnrelatedPatchRejection([]string{"f.txt"}, original); rejection != "" {
+		t.Fatalf("unresolved previous finding did not authorize patch: %q", rejection)
+	}
+	addressed := &OriginalReview{PreviousFindings: []review.PreviousFinding{{
+		Severity:    review.SeverityHigh,
+		Location:    review.Location{Path: "f.txt"},
+		Description: "Already fixed",
+		Status:      review.PreviousFindingAddressed,
+	}}}
+	if rejection := UnrelatedPatchRejection([]string{"f.txt"}, addressed); rejection == "" {
+		t.Fatal("addressed previous finding authorized unrelated patch")
+	}
+	patch := workspace.FixPatch{
+		BaseSHA: "1111111111111111111111111111111111111111",
+		HeadSHA: "2222222222222222222222222222222222222222",
+		Files:   []string{"f.txt"},
+		Diff:    "+fixed\n",
+	}
+	context := PatchContext("/tmp/work", patch, original)
+	foundPrevious := false
+	for _, block := range context.Text {
+		if block.Label == "review:original-findings" {
+			foundPrevious = strings.Contains(block.Text, "Previous findings") &&
+				strings.Contains(block.Text, "NOT_ADDRESSED") &&
+				strings.Contains(block.Text, "Previous unresolved issue") &&
+				strings.Contains(block.Text, "Still present")
+		}
+	}
+	if !foundPrevious {
+		t.Fatalf("re-review context missing previous findings: %+v", context.Text)
+	}
+	if len(context.Limitations) != 0 {
+		t.Fatalf("unexpected limitations on small review: %+v", context.Limitations)
+	}
+
+	oversized := &OriginalReview{
+		Summary: "Large review",
+		Findings: []review.Finding{{
+			Severity:    review.SeverityHigh,
+			Location:    review.Location{Path: "f.txt", StartLine: 1},
+			Description: strings.Repeat("é", 10000),
+		}},
+	}
+	truncated := PatchContext("/tmp/work", patch, oversized)
+	if len(truncated.Limitations) == 0 {
+		t.Fatal("truncated original findings did not add a limitation")
+	}
+	for _, block := range truncated.Text {
+		if block.Label == "review:original-findings" && !utf8.ValidString(block.Text) {
+			t.Fatal("truncated original findings split a UTF-8 rune")
+		}
+	}
+	if rejection := EvaluateReReview(review.ReviewResult{
+		Status:      review.StatusCompleted,
+		Verdict:     review.VerdictPass,
+		Limitations: truncated.Limitations,
+	}); rejection == "" {
+		t.Fatal("re-review with truncation limitation was accepted")
+	}
+}
+
+func TestDeliverRetainsPushedCommitOnPostPushVerificationFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell git wrapper fixture")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		full := []string{"-c", "user.name=Minao Test", "-c", "user.email=test@example.com"}
+		full = append(full, args...)
+		cmd := exec.Command(realGit, full...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin.git")
+	if err := os.MkdirAll(origin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(origin, "init", "--bare", "-q")
+	repo := filepath.Join(root, "repo")
+	runGit(root, "clone", "-q", origin, repo)
+	writeAutofixFile(t, filepath.Join(repo, "f.txt"), "base\n")
+	runGit(repo, "add", "f.txt")
+	runGit(repo, "commit", "-qm", "base")
+	runGit(repo, "branch", "-M", "main")
+	runGit(repo, "push", "-q", "-u", "origin", "main")
+	runGit(repo, "checkout", "-qb", "feat/fix")
+	writeAutofixFile(t, filepath.Join(repo, "f.txt"), "head\n")
+	runGit(repo, "commit", "-qam", "head")
+	runGit(repo, "push", "-q", "-u", "origin", "feat/fix")
+	head := runGit(repo, "rev-parse", "HEAD")
+
+	wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+	script := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"ls-remote\" ]; then\n    echo \"ls-remote unavailable\" >&2\n    exit 2\n  fi\ndone\nexec \"" + realGit + "\" \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := workspace.NewSnapshot(context.Background(), workspace.SnapshotOptions{
+		SourceDir:  repo,
+		HeadOID:    head,
+		OriginURL:  origin,
+		TempParent: t.TempDir(),
+		GitPath:    wrapper,
+	})
+	if err != nil {
+		t.Fatalf("NewSnapshot: %v", err)
+	}
+	t.Cleanup(func() { _ = snapshot.Close() })
+	grant := policy.FixGrant{AllowFix: true, HeadRef: "feat/fix", BaseRef: "main", HeadOID: head}
+	if got, err := snapshot.EnableFix(context.Background(), workspace.FixRequest{
+		Requested: true, Authorized: true, BackendID: "opencode", Grant: grant, SkipSetup: true,
+	}); err != nil || !got.AllowFix {
+		t.Fatalf("EnableFix = %+v, %v", got, err)
+	}
+	writeAutofixFile(t, filepath.Join(snapshot.Dir(), "f.txt"), "fixed\n")
+	original := &OriginalReview{
+		Verdict: review.VerdictChangesRequested,
+		PreviousFindings: []review.PreviousFinding{{
+			Severity:    review.SeverityHigh,
+			Location:    review.Location{Path: "f.txt", StartLine: 1},
+			Description: "Previous unresolved issue in f.txt",
+			Status:      review.PreviousFindingNotAddressed,
+			Evidence:    "Still present before fix",
+		}},
+	}
+	result := Deliver(context.Background(), Options{
+		Snapshot:       snapshot,
+		Grant:          grant,
+		OriginalReview: original,
+		ReReview: func(context.Context, workspace.FixPatch, *OriginalReview) (review.ReviewResult, error) {
+			return review.ReviewResult{
+				Status:   review.StatusCompleted,
+				Verdict:  review.VerdictPass,
+				Attempts: []review.Attempt{{Status: review.StatusCompleted, Verdict: review.VerdictPass}},
+			}, nil
+		},
+	})
+	if result.Err == nil {
+		t.Fatal("post-push verification failure was not surfaced")
+	}
+	if result.Outcome.Status != review.FixStatusFailedVerification ||
+		result.Outcome.ReasonCode != ReasonRemoteSHAMismatch ||
+		result.Outcome.CommitSHA == "" || result.Outcome.RemoteSHA != result.Outcome.CommitSHA {
+		t.Fatalf("outcome = %+v", result.Outcome)
+	}
+	if tip := runGit(origin, "rev-parse", "refs/heads/feat/fix"); tip != result.Outcome.CommitSHA {
+		t.Fatalf("remote tip = %s, want pushed commit %s", tip, result.Outcome.CommitSHA)
 	}
 }

@@ -106,7 +106,8 @@ model never publishes the fix: the runner owns the complete guarded lifecycle:
    origin remote target.
 2. Reject any candidate patch that edits protected paths, touches no files, or
    changes files unrelated to the verified findings reported by the original
-   review (adjacent matching test files are allowed).
+   review, including unresolved previous findings from incremental reviews
+   (adjacent matching test files are allowed).
 3. Commit uncommitted candidate edits (or accept a candidate commit already
    created on the validated branch) as a runner-owned commit.
 4. Run relevant runner-selected **static** checks in the isolated snapshot
@@ -116,22 +117,31 @@ model never publishes the fix: the runner owns the complete guarded lifecycle:
    scripts, lifecycle hooks, or build scripts. Check output is bounded and the
    checks must leave the worktree clean.
 5. Re-review the committed patch with a separate read-only review before
-   delivery. The original verified findings are supplied as a delimited
-   untrusted evidence block (`review:original-findings`), and the re-review
-   must verify the patch against those issues, reject unrelated changes, and
-   complete without requesting changes, reporting medium-or-higher findings,
-   or reporting limitations.
+   delivery. The original verified findings and unresolved previous findings
+   are supplied as a delimited untrusted evidence block
+   (`review:original-findings`), and the re-review must verify the patch
+   against those issues, reject unrelated changes, and complete without
+   requesting changes, reporting medium-or-higher findings, or reporting
+   limitations. Oversized original-findings evidence is safely truncated with
+   an added limitation so re-review fails closed.
 6. Push only the validated fix branch with hook isolation and transient auth,
    then verify the remote branch SHA matches the delivered commit.
 
-Any validation, check, re-review, stale-branch, push, or remote-verification
-failure stops delivery, leaves the remote unchanged, reports the failure, and
-exits with an execution failure. The source checkout is never modified
-directly and the isolated snapshot is always cleaned up.
+Any validation, check, re-review, stale-branch, or pre-push failure stops
+delivery before mutating the remote and exits with an execution failure. A
+push acknowledged by the remote is followed by bounded re-query retries of
+the remote branch SHA; if post-push verification still fails, delivery is
+reported as `failed_verification` while retaining the acknowledged pushed
+commit SHA (`commit_sha` and `remote_sha`), and the observed mismatch is in
+the reason. The source checkout is never modified directly and the isolated
+snapshot is always cleaned up.
 
 CI Action-mode auto-fix never grants push, commit, add, or repository-code
 execution permissions to the external action; user edits are staged into an
-isolated snapshot and delivered through the same runner-owned lifecycle. Any
+isolated snapshot and delivered through the same runner-owned lifecycle.
+Finalize restores preserved pre-existing `.git/hooks` entries in action mode
+while removing model-planted entries, and leaves user hooks untouched for
+local, skipped, or unexposed workspaces. Any
 PR head advance made outside the runner-owned push — including an action-pushed
 commit — is rejected as a security failure before review, validation,
 re-review, or publication and is never reported as delivered. Request and
@@ -149,9 +159,11 @@ Machine output distinguishes guarded fix outcomes through an additive
   reason is included.
 - `no_fixes`: the review completed and the model left no candidate changes.
 - `failed_verification`: a candidate patch was rejected by branch, protected
-  path, changes, check, re-review, stale-branch, push, or remote verification;
-  `reason_code`, `reason`, `checks`, and any local candidate commit are shown,
-  and `remote_sha` is absent.
+  path, changes, check, re-review, stale-branch, pre-push failure, or
+  post-push remote verification; `reason_code`, `reason`, `checks`, and any
+  local candidate commit are shown. `remote_sha` is absent for pre-push
+  failures and retained (equal to the acknowledged pushed commit) when
+  post-push remote verification fails.
 - `delivered`: the runner committed, verified, re-reviewed, pushed, and
   remotely SHA-verified the fix; `commit_sha` and matching `remote_sha` are
   included.

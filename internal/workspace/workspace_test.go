@@ -1582,3 +1582,70 @@ func TestDetectChangesUsesIsolatedGitEnvironment(t *testing.T) {
 		t.Fatalf("DetectChanges did not use a private HOME: %q", line)
 	}
 }
+
+func TestPushVerificationRetriesAndTypedFailure(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell git wrapper fixture")
+	}
+	requireGit(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	run := func(t *testing.T, persistent bool) (string, error, string) {
+		t.Helper()
+		f := newRepoFixture(t)
+		marker := filepath.Join(t.TempDir(), "ls-remote-failed")
+		wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+		var condition string
+		if persistent {
+			condition = "true"
+		} else {
+			condition = "[ ! -f \"" + marker + "\" ]"
+		}
+		script := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"ls-remote\" ] && " + condition + "; then\n    touch \"" + marker + "\"\n    echo \"ls-remote unavailable\" >&2\n    exit 2\n  fi\ndone\nexec \"" + realGit + "\" \"$@\"\n"
+		if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), func(opts *SnapshotOptions) {
+			opts.GitPath = wrapper
+		})
+		grantIn := cleanGrant(f)
+		if _, err := snapshot.EnableFix(context.Background(), FixRequest{
+			Requested: true, Authorized: true, BackendID: "claude", Grant: grantIn, SkipSetup: true,
+		}); err != nil {
+			t.Fatalf("EnableFix: %v", err)
+		}
+		writeFile(t, filepath.Join(snapshot.Dir(), "fix.txt"), "fix\n")
+		gitCmd(t, snapshot.Dir(), "add", "fix.txt")
+		gitCmd(t, snapshot.Dir(), "commit", "-qm", "fix commit")
+		localFixHead := gitCmd(t, snapshot.Dir(), "rev-parse", "HEAD")
+		pushErr := snapshot.Push(context.Background())
+		return localFixHead, pushErr, f.origin
+	}
+	t.Run("retries then succeeds", func(t *testing.T) {
+		localHead, pushErr, origin := run(t, false)
+		if pushErr != nil {
+			t.Fatalf("Push after transient ls-remote failure: %v", pushErr)
+		}
+		if tip := gitCmd(t, origin, "rev-parse", "refs/heads/feat/clean"); tip != localHead {
+			t.Fatalf("remote tip = %s, want %s", tip, localHead)
+		}
+	})
+	t.Run("persistent verification failure preserves pushed commit", func(t *testing.T) {
+		localHead, pushErr, origin := run(t, true)
+		if pushErr == nil {
+			t.Fatal("Push succeeded despite persistent ls-remote failure")
+		}
+		var verification *PushVerificationError
+		if !errors.As(pushErr, &verification) {
+			t.Fatalf("Push error = %T %v, want PushVerificationError", pushErr, pushErr)
+		}
+		if verification.CommitSHA != strings.ToLower(localHead) {
+			t.Fatalf("PushVerificationError CommitSHA = %q, want %q", verification.CommitSHA, localHead)
+		}
+		if tip := gitCmd(t, origin, "rev-parse", "refs/heads/feat/clean"); tip != localHead {
+			t.Fatalf("remote tip = %s, want pushed %s", tip, localHead)
+		}
+	})
+}

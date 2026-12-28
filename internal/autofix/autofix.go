@@ -148,6 +148,14 @@ func UnrelatedPatchRejection(files []string, original *OriginalReview) string {
 				allowed = append(allowed, location)
 			}
 		}
+		for _, finding := range original.PreviousFindings {
+			if finding.Status == review.PreviousFindingAddressed {
+				continue
+			}
+			if location := normalizePatchPath(finding.Location.Path); location != "" {
+				allowed = append(allowed, location)
+			}
+		}
 	}
 	if len(allowed) == 0 {
 		return "auto-fix patch has no verified original findings to justify changes"
@@ -248,7 +256,6 @@ func Deliver(ctx context.Context, opts Options) Result {
 		base.Status = review.FixStatusFailedVerification
 		base.ReasonCode = code
 		base.Reason = sanitizeReason(message)
-		base.RemoteSHA = ""
 		return Result{Outcome: base, Err: cause}
 	}
 	fail := func(code, message string, cause error) Result {
@@ -376,13 +383,20 @@ func Deliver(ctx context.Context, opts Options) Result {
 
 	if err := opts.Snapshot.Push(ctx); err != nil {
 		code := ReasonPushFailed
-		if strings.Contains(err.Error(), "PR head moved") {
+		var verification *workspace.PushVerificationError
+		if errors.As(err, &verification) {
+			code = ReasonRemoteSHAMismatch
+			if verification.CommitSHA != "" {
+				baseOutcome.RemoteSHA = verification.CommitSHA
+			}
+		} else if strings.Contains(err.Error(), "PR head moved") {
 			code = ReasonStaleBranch
 		} else if strings.Contains(err.Error(), "does not match pushed commit") {
 			code = ReasonRemoteSHAMismatch
 		}
 		return failDetailed(baseOutcome, code, err.Error(), err)
 	}
+	baseOutcome.RemoteSHA = commitSHA
 	if verifiedHead, err := opts.Snapshot.CurrentHead(ctx); err != nil || verifiedHead != commitSHA {
 		if err == nil {
 			err = errors.New("local fix head changed after push")
@@ -390,7 +404,6 @@ func Deliver(ctx context.Context, opts Options) Result {
 		return failDetailed(baseOutcome, ReasonRemoteSHAMismatch, "remote verification failed after push", err)
 	}
 	baseOutcome.Status = review.FixStatusDelivered
-	baseOutcome.RemoteSHA = commitSHA
 	return Result{Outcome: baseOutcome}
 }
 
