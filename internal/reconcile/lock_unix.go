@@ -3,18 +3,17 @@
 package reconcile
 
 import (
+	"errors"
 	"os"
 	"syscall"
 )
 
 func lockFileExclusive(file *os.File) error {
-	for {
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
-		if err == syscall.EINTR {
-			continue
-		}
-		return err
+	err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		return errLockBusy
 	}
+	return err
 }
 
 func unlockFile(file *os.File) error {

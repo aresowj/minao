@@ -75,30 +75,46 @@ func stripPathLineSuffixes(value string) string {
 }
 
 var recognizedFileExtensions = map[string]bool{
-	"go": true, "mod": true, "sum": true, "txt": true, "md": true, "markdown": true,
+	"go": true, "mod": true, "sum": true, "txt": true, "markdown": true,
 	"json": true, "yaml": true, "yml": true, "toml": true, "xml": true, "csv": true,
 	"ts": true, "tsx": true, "js": true, "jsx": true, "mjs": true, "cjs": true,
-	"py": true, "rb": true, "rs": true, "java": true, "kt": true, "kts": true,
-	"c": true, "h": true, "cc": true, "cpp": true, "cxx": true, "hpp": true,
-	"cs": true, "php": true, "swift": true, "m": true, "mm": true, "sh": true,
-	"bash": true, "zsh": true, "fish": true, "ps1": true, "sql": true, "html": true,
-	"htm": true, "css": true, "scss": true, "sass": true, "less": true, "vue": true,
-	"svelte": true, "tf": true, "hcl": true, "proto": true, "graphql": true, "gql": true,
-	"lock": true, "env": true, "ini": true, "cfg": true, "conf": true, "properties": true,
-	"dockerfile": true, "makefile": true, "gradle": true, "groovy": true, "scala": true,
-	"dart": true, "lua": true, "pl": true, "r": true, "ex": true, "exs": true,
+	"rb": true, "java": true, "kt": true, "kts": true,
+	"c": true, "h": true, "cpp": true, "cxx": true, "hpp": true,
+	"php": true, "swift": true, "bash": true, "zsh": true, "fish": true, "ps1": true,
+	"sql": true, "html": true, "htm": true, "css": true, "scss": true, "sass": true,
+	"less": true, "vue": true, "svelte": true, "hcl": true, "proto": true,
+	"graphql": true, "gql": true, "lock": true, "env": true, "ini": true, "cfg": true,
+	"conf": true, "properties": true, "dockerfile": true, "makefile": true,
+	"gradle": true, "groovy": true, "scala": true, "dart": true, "lua": true,
 	"erl": true, "hrl": true, "fs": true, "fsx": true, "vb": true, "asm": true,
-	"s": true, "cmake": true, "mk": true, "rst": true, "adoc": true, "tex": true,
+	"cmake": true, "rst": true, "adoc": true, "tex": true,
 	"pdf": true, "png": true, "jpg": true, "jpeg": true, "gif": true, "svg": true,
 	"webp": true, "wasm": true,
 }
 
+// Extensions that are also delegated DNS TLDs cannot safely be treated as
+// file extensions unless the token has an explicit path separator and is not
+// multi-dot host-shaped.
+var ambiguousTLDExtensions = map[string]bool{
+	"sh": true, "py": true, "pl": true, "rs": true, "cc": true, "md": true,
+	"mk": true, "mm": true, "tf": true, "cs": true, "ex": true,
+}
+
 func pathLikeLineSuffixContext(text string, tokenStart int, token string) bool {
-	if !strings.ContainsAny(token, `/\`) {
-		dot := strings.LastIndex(token, ".")
-		if dot <= 0 || dot == len(token)-1 || !recognizedFileExtensions[strings.ToLower(token[dot+1:])] {
-			return false
-		}
+	hasSeparator := strings.ContainsAny(token, `/\`)
+	dot := strings.LastIndex(token, ".")
+	if dot <= 0 || dot == len(token)-1 {
+		return false
+	}
+	ext := strings.ToLower(token[dot+1:])
+	if !recognizedFileExtensions[ext] {
+		return false
+	}
+	if ambiguousTLDExtensions[ext] && !hasSeparator {
+		return false
+	}
+	if !hasSeparator && strings.Count(token, ".") > 1 {
+		return false
 	}
 	hasLetter := false
 	for _, r := range token {
@@ -121,7 +137,6 @@ func pathLikeLineSuffixContext(text string, tokenStart int, token string) bool {
 	}
 	return true
 }
-
 func textTokens(value string) []string {
 	value = normalizeDescriptionInput(value)
 	var tokens []string

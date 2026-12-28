@@ -78,6 +78,21 @@ func TestStableIdentityDeduplicatesAndReusesPriorID(t *testing.T) {
 	if Fingerprint(fileA) != Fingerprint(fileB) {
 		t.Fatal("recognized file extension line suffix was not normalized")
 	}
+	tldA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.sh:8080 lacks timeout.")
+	tldB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.sh:9090 lacks timeout.")
+	if Fingerprint(tldA) == Fingerprint(tldB) {
+		t.Fatal("hostname with TLD-overlapping extension had port stripped")
+	}
+	tldPyA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.py:8080 lacks timeout.")
+	tldPyB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.py:9090 lacks timeout.")
+	if Fingerprint(tldPyA) == Fingerprint(tldPyB) {
+		t.Fatal("single-dot hostname ending in .py had port stripped")
+	}
+	multiA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.go:8080 lacks timeout.")
+	multiB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to api.example.go:9090 lacks timeout.")
+	if Fingerprint(multiA) == Fingerprint(multiB) {
+		t.Fatal("multi-dot hostname had port stripped")
+	}
 	timeA := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:30.")
 	timeB := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:45.")
 	if Fingerprint(timeA) == Fingerprint(timeB) {
@@ -353,5 +368,39 @@ func TestStoreAdvisoryLockIgnoresStaleLockFile(t *testing.T) {
 	loaded, exists, err := store.Load()
 	if err != nil || !exists || len(loaded.Findings) != writers {
 		t.Fatalf("state after stale lock file = %+v exists=%v err=%v", len(loaded.Findings), exists, err)
+	}
+}
+func TestStoreLockContentionFailsBounded(t *testing.T) {
+	root := t.TempDir()
+	scope := Scope{Repository: "/repo", Name: "changes"}
+	store, err := NewStore(root, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(store.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(store.repositoryDir()); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.OpenFile(store.lockPath(), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := lockFileExclusive(lock); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unlockFile(lock) }()
+	oldTimeout := findingLockTimeout
+	findingLockTimeout = 100 * time.Millisecond
+	defer func() { findingLockTimeout = oldTimeout }()
+	start := time.Now()
+	err = store.Save(NewState(scope))
+	if err == nil || !strings.Contains(err.Error(), "timed out waiting for finding state lock") {
+		t.Fatalf("Save while lock held error = %v, want bounded timeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("lock contention waited too long: %v", elapsed)
 	}
 }

@@ -14,13 +14,16 @@ var (
 	procUnlockFileEx = kernel32DLL.NewProc("UnlockFileEx")
 )
 
-const lockfileExclusiveLock = 0x00000002
+const (
+	lockfileExclusiveLock   = 0x00000002
+	lockfileFailImmediately = 0x00000001
+)
 
 func lockFileExclusive(file *os.File) error {
 	var overlapped syscall.Overlapped
 	r1, _, e1 := procLockFileEx.Call(
 		file.Fd(),
-		lockfileExclusiveLock,
+		lockfileExclusiveLock|lockfileFailImmediately,
 		0,
 		1,
 		0,
@@ -28,6 +31,9 @@ func lockFileExclusive(file *os.File) error {
 	)
 	if r1 == 0 {
 		if e1 != nil {
+			if errno, ok := e1.(syscall.Errno); ok && errno == 33 {
+				return errLockBusy
+			}
 			return e1
 		}
 		return syscall.EINVAL

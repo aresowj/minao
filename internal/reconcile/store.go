@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/review"
@@ -211,6 +212,12 @@ func validateRecords(records []Record) error {
 
 var stateRedactor = rt.NewRedactor()
 
+var (
+	errLockBusy         = errors.New("finding state lock is busy")
+	findingLockTimeout  = 5 * time.Second
+	findingLockInterval = 10 * time.Millisecond
+)
+
 func sanitizeText(value string, maxBytes int) string {
 	value = strings.ReplaceAll(value, "\r\n", "\n")
 	value = strings.ReplaceAll(value, "\r", "\n")
@@ -308,8 +315,19 @@ func (s *Store) withLock(fn func() error) error {
 		return err
 	}
 	defer lock.Close()
-	if err := lockFileExclusive(lock); err != nil {
-		return err
+	deadline := time.Now().Add(findingLockTimeout)
+	for {
+		err := lockFileExclusive(lock)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, errLockBusy) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for finding state lock")
+		}
+		time.Sleep(findingLockInterval)
 	}
 	defer func() { _ = unlockFile(lock) }()
 	return fn()
