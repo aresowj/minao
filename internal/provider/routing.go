@@ -75,6 +75,8 @@ func reviewProfileFromResolved(resolved ResolvedProfile) ReviewProfile {
 		MaxAttempts:           resolved.MaxAttempts,
 		AttemptTimeoutSeconds: resolved.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    resolved.TotalBudgetSeconds,
+		BlockingSeverity:      resolved.BlockingSeverity,
+		IncompleteReview:      resolved.IncompleteReview,
 	}
 }
 

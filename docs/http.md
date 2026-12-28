@@ -70,7 +70,10 @@ review.ExecutionResult{
 ```
 
 The Markdown is raw assistant output kept distinct from machine status. The
-backend never returns `pass`; a caller may parse or validate the output later.
+trusted prompt requests the canonical fenced `minao-review` JSON envelope, and
+the engine parses and validates it centrally into structured fields and
+generated Markdown. The backend never returns `pass`; malformed, legacy, or
+inconsistent output cannot approve.
 
 ## Redirects, limits, and cancellation
 
