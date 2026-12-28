@@ -168,9 +168,10 @@ func (b *fakeBackend) Execute(ctx context.Context, request review.ExecutionReque
 		return b.execute(ctx, request, observer)
 	}
 	return review.ExecutionResult{
-		Status:   review.StatusCompleted,
-		Verdict:  review.VerdictComment,
-		Markdown: "## Review\n\nClean.\n\nReview verdict: APPROVE",
+		Status:         review.StatusCompleted,
+		ResponseFormat: review.ResponseFormatStructured,
+		Verdict:        review.VerdictPass,
+		Summary:        "Clean review.",
 	}, nil
 }
 
@@ -869,8 +870,9 @@ func TestStructuredResultBypassesRawParserAndKeepsVerdict(t *testing.T) {
 		if outcome.Result.Status != review.StatusCompleted || outcome.Result.Verdict != review.VerdictPass || !outcome.Result.Approved() {
 			t.Fatalf("structured result was altered: %+v", outcome.Result)
 		}
-		if outcome.Result.Summary != "Structured summary." || outcome.Result.Markdown != "Review verdict: REQUEST_CHANGES\n" {
-			t.Fatalf("summary/markdown were not preserved: %+v", outcome.Result)
+		if outcome.Result.Summary != "Structured summary." ||
+			outcome.Result.Markdown != "## Summary\n\nStructured summary.\n\n## Findings\n\nNo findings.\n\n## Limitations\n\nNo limitations reported.\n\nReview verdict: APPROVE\n" {
+			t.Fatalf("summary/markdown were not canonical: %+v", outcome.Result)
 		}
 		if len(outcome.Result.Attempts) != 1 || outcome.Result.Attempts[0].Verdict != review.VerdictPass {
 			t.Fatalf("attempts = %+v", outcome.Result.Attempts)
@@ -1026,8 +1028,10 @@ func TestInjectedParserHookForRawMarkdown(t *testing.T) {
 	if !containsText(outcome.Result.Limitations, "hook limitation") {
 		t.Fatalf("limitations = %v", outcome.Result.Limitations)
 	}
-	if outcome.Result.Markdown != raw {
-		t.Fatalf("raw markdown not preserved: %q", outcome.Result.Markdown)
+	if !strings.Contains(outcome.Result.Markdown, "Parsed by injected hook.") ||
+		!strings.Contains(outcome.Result.Markdown, "Review verdict: REQUEST_CHANGES") ||
+		strings.Contains(outcome.Result.Markdown, "CUSTOM RAW REVIEW") {
+		t.Fatalf("markdown was not regenerated canonically: %q", outcome.Result.Markdown)
 	}
 	if outcome.Result.Approved() {
 		t.Fatal("changes_requested result must not approve")
@@ -1087,9 +1091,10 @@ func TestActionPrepareResumeBridgeAndSplitInvocation(t *testing.T) {
 		},
 		Resume: func(ctx context.Context, request review.ExecutionRequest, p PreparedAction, completion ActionCompletion) (review.ExecutionResult, error) {
 			return review.ExecutionResult{
-				Status:   review.StatusCompleted,
-				Verdict:  review.VerdictComment,
-				Markdown: "Review verdict: APPROVE",
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Action approval.",
 			}, nil
 		},
 	}

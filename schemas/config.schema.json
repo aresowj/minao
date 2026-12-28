@@ -134,6 +134,25 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 86400
+        },
+        "blockingSeverity": {
+          "type": "string",
+          "enum": [
+            "",
+            "none",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        },
+        "incompleteReview": {
+          "type": "string",
+          "enum": [
+            "",
+            "comment",
+            "fail"
+          ]
         }
       }
     },

@@ -62,7 +62,7 @@ func TestCITrustedInstructions(t *testing.T) {
 				if !found {
 					t.Fatal("missing PR title in untrusted context")
 				}
-			} else if strings.Index(prompt, "End with exactly one standalone line") <= strings.Index(prompt, "Trusted policy canary") {
+			} else if strings.Index(prompt, "canonical structured result") <= strings.Index(prompt, "Trusted policy canary") {
 				t.Fatal("Claude verdict contract must follow project instructions")
 			} else if prepared.PromptSHA256 != sha256Hex(prompt) || prepared.PromptBytes != len(prompt) {
 				t.Fatal("action prompt metadata does not include policy")

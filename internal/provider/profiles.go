@@ -29,6 +29,15 @@ const (
 	// bound the array form of criteria to the same limits as the JSON schema.
 	maxProfileCriteriaArrayEntries    = 16
 	maxProfileCriteriaArrayEntryChars = 1023
+	// DefaultBlockingSeverity is the trusted default minimum severity that
+	// forces a changes_requested verdict.
+	DefaultBlockingSeverity = "high"
+	// BlockingSeverityNone disables trusted severity escalation.
+	BlockingSeverityNone = "none"
+	// IncompleteReviewComment downgrades an incomplete review to comment.
+	IncompleteReviewComment = "comment"
+	// IncompleteReviewFail fails an incomplete review as an incomplete error.
+	IncompleteReviewFail = "fail"
 )
 
 // ReviewProfile is one named, trusted review profile record. Profiles select a
@@ -45,6 +54,8 @@ type ReviewProfile struct {
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
+	BlockingSeverity      string          `json:"blockingSeverity,omitempty"`
+	IncompleteReview      string          `json:"incompleteReview,omitempty"`
 }
 
 // UnmarshalJSON decodes a profile strictly. Criteria may be a string or an
@@ -68,6 +79,8 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		MaxAttempts           int             `json:"maxAttempts"`
 		AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds"`
 		TotalBudgetSeconds    int             `json:"totalBudgetSeconds"`
+		BlockingSeverity      string          `json:"blockingSeverity"`
+		IncompleteReview      string          `json:"incompleteReview"`
 	}
 	var fields profileFields
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
@@ -118,6 +131,8 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		MaxAttempts:           fields.MaxAttempts,
 		AttemptTimeoutSeconds: fields.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    fields.TotalBudgetSeconds,
+		BlockingSeverity:      fields.BlockingSeverity,
+		IncompleteReview:      fields.IncompleteReview,
 	}
 	return nil
 }
@@ -148,6 +163,8 @@ type ResolvedProfile struct {
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
+	BlockingSeverity      string          `json:"blockingSeverity,omitempty"`
+	IncompleteReview      string          `json:"incompleteReview,omitempty"`
 }
 
 // Clone returns a defensive copy of p.
@@ -280,6 +297,24 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 	if totalBudget < 0 || totalBudget > MaxProfileTotalBudgetSeconds {
 		return ResolvedProfile{}, fmt.Errorf("profile totalBudgetSeconds must be between 0 and %d", MaxProfileTotalBudgetSeconds)
 	}
+	blockingSeverity := strings.ToLower(strings.TrimSpace(profile.BlockingSeverity))
+	if blockingSeverity == "" {
+		blockingSeverity = DefaultBlockingSeverity
+	}
+	switch blockingSeverity {
+	case BlockingSeverityNone, "low", "medium", "high", "critical":
+	default:
+		return ResolvedProfile{}, fmt.Errorf("profile blockingSeverity must be none, low, medium, high, or critical")
+	}
+	incompleteReview := strings.ToLower(strings.TrimSpace(profile.IncompleteReview))
+	if incompleteReview == "" {
+		incompleteReview = IncompleteReviewComment
+	}
+	switch incompleteReview {
+	case IncompleteReviewComment, IncompleteReviewFail:
+	default:
+		return ResolvedProfile{}, fmt.Errorf("profile incompleteReview must be comment or fail")
+	}
 
 	var providerName, model string
 	if trimmedProvider != "" {
@@ -340,6 +375,8 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 		MaxAttempts:           maxAttempts,
 		AttemptTimeoutSeconds: attemptTimeout,
 		TotalBudgetSeconds:    totalBudget,
+		BlockingSeverity:      blockingSeverity,
+		IncompleteReview:      incompleteReview,
 	}, nil
 }
 
