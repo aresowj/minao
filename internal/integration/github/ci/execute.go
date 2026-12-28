@@ -44,8 +44,11 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if err != nil {
 		return RunResult{Phase: phase}, err
 	}
-	state, err := LoadState(StateFilePath(stateDir))
+	state, err := r.loadRunnerState(stateDir)
 	if err != nil {
+		if workspaceDir, workspaceErr := cleanAbsPath(req.Workspace, "workspace"); workspaceErr == nil {
+			r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
+		}
 		return RunResult{Phase: phase}, err
 	}
 	if err := validateRunPaths(stateDir, &state, req.TrustedRoot, req.PolicyRoot, req.Workspace); err != nil {

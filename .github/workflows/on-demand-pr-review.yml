@@ -68,7 +68,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          state_key="$(openssl rand -hex 32)"
+          echo "::add-mask::$state_key"
           echo "dir=$(mktemp -d "${RUNNER_TEMP}/minao-trusted.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+          echo "state_key=$state_key" >> "$GITHUB_OUTPUT"
 
       - &setup_go
         name: Set up Go
@@ -329,6 +332,7 @@ jobs:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
           MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_KEY: ${{ steps.trusted.outputs.state_key }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -409,6 +413,7 @@ jobs:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
           MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_KEY: ${{ steps.trusted.outputs.state_key }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EXECUTION_FILE: ${{ steps.claude_review.outputs.execution_file }}
           CLAUDE_OUTCOME: ${{ steps.claude_review.outcome }}
@@ -453,6 +458,7 @@ jobs:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
           MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_KEY: ${{ steps.trusted.outputs.state_key }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -488,6 +494,7 @@ jobs:
         env:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_KEY: ${{ steps.trusted.outputs.state_key }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           JOB_STATUS: ${{ job.status }}
           FAILURE_FROM: ${{ steps.claude_resume.outcome }}
@@ -511,6 +518,7 @@ jobs:
         shell: bash
         env:
           MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          MINAO_STATE_KEY: ${{ steps.trusted.outputs.state_key }}
         run: |
           set -euo pipefail
           if [[ -f "${GITHUB_WORKSPACE}/.git/config" ]] && command -v git >/dev/null 2>&1; then

@@ -345,6 +345,12 @@ func TestStateProfileSnapshotContractAndUnprofiledCompatibility(t *testing.T) {
 func writeLegacyV1StateFile(t *testing.T, path string, state PhaseState) {
 	t.Helper()
 	state.Version = legacyStateVersionV1
+	if key := lookupRegisteredStateKey(filepath.Dir(path)); len(key) > 0 {
+		if err := saveAuthenticatedState(path, &state, key); err != nil {
+			t.Fatalf("save legacy v1 state: %v", err)
+		}
+		return
+	}
 	state.Integrity = ""
 	sum, err := checksumState(&state)
 	if err != nil {

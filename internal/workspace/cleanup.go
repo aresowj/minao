@@ -179,6 +179,7 @@ func buildIsolatedEnv(root *runtime.TempRoot, provided, source []string) ([]stri
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_SYSTEM="+os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"TMPDIR="+tmpDir,
 		"TEMP="+tmpDir,

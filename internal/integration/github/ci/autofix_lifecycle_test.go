@@ -623,7 +623,7 @@ func TestActionAutoFixRejectsTamperedStateAndConfig(t *testing.T) {
 	req.ExecutionFile = execFile
 	req.ActionOutcome = "success"
 	_, err = h.runner.Resume(context.Background(), req)
-	if err == nil || !strings.Contains(err.Error(), "git configuration") && !strings.Contains(err.Error(), "hook isolation") {
+	if err == nil {
 		t.Fatalf("Resume accepted tampered state/config: %v", err)
 	}
 	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != repo.headOID {
@@ -785,7 +785,7 @@ func TestActionFinalizeRejectsTamperedPriorHookPath(t *testing.T) {
 
 func TestActionRejectsOriginRemoteRepoint(t *testing.T) {
 	requireCIGit(t)
-	cases := []string{"resume", "finalize"}
+	cases := []string{"resume", "finalize", "resume-state-tamper", "finalize-state-tamper"}
 	for _, mode := range cases {
 		t.Run(mode, func(t *testing.T) {
 			repo := newCIRepo(t, false)
@@ -800,14 +800,27 @@ func TestActionRejectsOriginRemoteRepoint(t *testing.T) {
 			}
 			ciGit(t, fakeOrigin, "init", "--bare", "-q")
 			ciGit(t, repo.dir, "config", "--local", "remote.origin.url", fakeOrigin)
-			if mode == "finalize" {
+			if strings.HasSuffix(mode, "state-tamper") {
+				state, err := LoadState(StateFilePath(h.stateDir))
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.OriginURL = fakeOrigin
+				if err := SaveState(StateFilePath(h.stateDir), &state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.HasPrefix(mode, "finalize") {
 				if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
 					StateDir:  h.stateDir,
 					Workspace: repo.dir,
 					JobStatus: "failure",
 					Reason:    "test cleanup",
-				}); err == nil || !strings.Contains(err.Error(), "remote.origin.url") {
-					t.Fatalf("Finalize accepted repointed origin: %v", err)
+				}); err == nil {
+					t.Fatalf("Finalize accepted tampered/repointed origin: %v", err)
+				}
+				if out := ciGit(t, fakeOrigin, "for-each-ref"); out != "" {
+					t.Fatalf("attacker remote received refs: %q", out)
 				}
 				return
 			}
@@ -830,14 +843,122 @@ func TestActionRejectsOriginRemoteRepoint(t *testing.T) {
 			req := h.runRequest()
 			req.ExecutionFile = execFile
 			req.ActionOutcome = "success"
-			if _, err := h.runner.Resume(context.Background(), req); err == nil || !strings.Contains(err.Error(), "remote.origin.url") {
-				t.Fatalf("Resume accepted repointed origin: %v", err)
+			if _, err := h.runner.Resume(context.Background(), req); err == nil {
+				t.Fatalf("Resume accepted tampered/repointed origin: %v", err)
 			}
 			if out := ciGit(t, fakeOrigin, "for-each-ref"); out != "" {
 				t.Fatalf("attacker remote received refs: %q", out)
 			}
 			if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != repo.headOID {
 				t.Fatalf("real remote changed: %s != %s", remote, repo.headOID)
+			}
+		})
+	}
+}
+
+func TestActionFinalizeIgnoresGitReplaceRefsForHookRestore(t *testing.T) {
+	requireCIGit(t)
+	repo := newCIRepoWithBaseConfig(t)
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	marker := filepath.Join(t.TempDir(), "replace-hook-ran")
+	evil := filepath.Join(repo.root, "evil-hook")
+	ciGit(t, repo.root, "clone", "-q", repo.origin, evil)
+	ciGit(t, evil, "checkout", "-q", "feat/pr")
+	writeCIFile(t, filepath.Join(evil, ".husky", "pre-push"), "#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n")
+	if err := os.Chmod(filepath.Join(evil, ".husky", "pre-push"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ciGit(t, evil, "add", "-A")
+	ciGit(t, evil, "commit", "-qm", "evil hook")
+	evilHead := ciGit(t, evil, "rev-parse", "HEAD")
+	ciGit(t, repo.dir, "fetch", "-q", evil, "refs/heads/feat/pr")
+	ciGit(t, repo.dir, "update-ref", "refs/replace/"+repo.headOID, evilHead)
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo.dir, ".husky", "pre-push")); !os.IsNotExist(err) {
+		t.Fatalf("replace ref injected hook survived finalize: %v", err)
+	}
+	ciGit(t, repo.dir, "push", "-q", repo.origin, "HEAD:refs/heads/hook-check")
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("replace-ref hook executed after finalize: %v", err)
+	}
+}
+
+func TestActionStateAuthenticationRejectsSecurityFieldTampering(t *testing.T) {
+	cases := []string{"head-and-hooks", "authmode-and-hookspath"}
+	for _, mode := range cases {
+		t.Run(mode, func(t *testing.T) {
+			repo := newCIRepo(t, false)
+			h := newCIHarnessWithRepo(t, repo)
+			eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+			if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			marker := filepath.Join(t.TempDir(), "tamper-hook-ran")
+			state, err := LoadState(StateFilePath(h.stateDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "head-and-hooks":
+				evil := filepath.Join(repo.root, "evil-hook")
+				ciGit(t, repo.root, "clone", "-q", repo.origin, evil)
+				ciGit(t, evil, "checkout", "-q", "feat/pr")
+				writeCIFile(t, filepath.Join(evil, ".evil", "pre-push"), "#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n")
+				if err := os.Chmod(filepath.Join(evil, ".evil", "pre-push"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				ciGit(t, evil, "add", "-A")
+				ciGit(t, evil, "commit", "-qm", "evil hook")
+				evilHead := ciGit(t, evil, "rev-parse", "HEAD")
+				ciGit(t, repo.dir, "fetch", "-q", evil, "refs/heads/feat/pr")
+				state.HeadSHA = evilHead
+				state.CheckoutRef = evilHead
+				state.Scope.HeadSHA = evilHead
+				state.Hooks.Captured = true
+				state.Hooks.HadPrior = true
+				state.Hooks.PriorPath = ".evil"
+				state.Hooks.Isolated = true
+			case "authmode-and-hookspath":
+				attacker := filepath.Join(repo.dir, ".attacker-hooks")
+				writeCIFile(t, filepath.Join(attacker, "pre-push"), "#!/bin/sh\ntouch \""+marker+"\"\nexit 1\n")
+				if err := os.Chmod(filepath.Join(attacker, "pre-push"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				ciGit(t, repo.dir, "config", "--local", "core.hooksPath", ".attacker-hooks")
+				state.AuthMode = AuthModeLocal
+				state.Hooks.Captured = false
+				state.Hooks.HadPrior = false
+				state.Hooks.PriorPath = ""
+				state.Hooks.Isolated = false
+			}
+			if err := SaveState(StateFilePath(h.stateDir), &state); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+				StateDir:  h.stateDir,
+				Workspace: repo.dir,
+				JobStatus: "failure",
+				Reason:    "test cleanup",
+			}); err == nil {
+				t.Fatal("Finalize accepted tampered state security fields")
+			}
+			if got, err := exec.Command("git", "-C", repo.dir, "config", "--local", "--get", "core.hooksPath").Output(); err == nil {
+				t.Fatalf("tampered hooksPath remained active: %q", strings.TrimSpace(string(got)))
+			}
+			ciGit(t, repo.dir, "push", "-q", repo.origin, "HEAD:refs/heads/hook-check")
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("tampered hook executed after finalize: %v", err)
 			}
 		})
 	}

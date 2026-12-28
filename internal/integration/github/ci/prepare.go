@@ -47,6 +47,9 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	if err := validateTrustedRoots(trustedRoot, policyRoot, workspaceDir, stateDir); err != nil {
 		return PrepareResult{}, err
 	}
+	if _, err := r.ensureStateKey(stateDir); err != nil {
+		return PrepareResult{}, err
+	}
 	if err := EnsureStateDir(stateDir); err != nil {
 		return PrepareResult{}, err
 	}

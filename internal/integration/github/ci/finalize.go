@@ -69,8 +69,9 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 	if stateErr != nil {
 		return FinalizeResult{}, stateErr
 	}
-	state, err := LoadState(statePath)
+	state, err := r.loadRunnerState(stateDir)
 	if err != nil {
+		r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
 		return FinalizeResult{}, err
 	}
 	if workspaceDir != "" && state.Workspace != "" && workspaceDir != state.Workspace {
@@ -223,7 +224,7 @@ func (r *Runner) markFailure(ctx context.Context, stateDir string, state *PhaseS
 	}
 	state.UpdatedAt = r.nowString()
 	path := StateFilePath(stateDir)
-	_ = SaveState(path, state)
+	_ = saveAuthenticatedState(path, state, r.storedStateKey(stateDir))
 }
 
 func (r *Runner) markFinish(stateDir string, state *PhaseState, phase StatePhase, resultState *ResultState, finalized bool) {
@@ -234,7 +235,7 @@ func (r *Runner) markFinish(stateDir string, state *PhaseState, phase StatePhase
 	state.Finalized = finalized
 	state.Result = resultState
 	state.UpdatedAt = r.nowString()
-	_ = SaveState(StateFilePath(stateDir), state)
+	_ = r.saveRunnerState(stateDir, state)
 }
 
 func (r *Runner) updateStatusTerminal(ctx context.Context, stateDir string, state *PhaseState, kind publish.StatusKind, reason string, exitCode int) error {
@@ -297,5 +298,5 @@ func (r *Runner) saveCheckedState(stateDir string, state *PhaseState, _ *intake.
 	if err := validateStateHasNoSecrets(state, r.secretValues()); err != nil {
 		return err
 	}
-	return SaveState(StateFilePath(stateDir), state)
+	return r.saveRunnerState(stateDir, state)
 }

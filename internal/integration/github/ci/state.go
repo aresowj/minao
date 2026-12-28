@@ -218,6 +218,7 @@ type PhaseState struct {
 	UpdatedAt           string       `json:"updated_at,omitempty"`
 
 	Integrity string `json:"integrity,omitempty"`
+	StateMAC  string `json:"state_mac,omitempty"`
 }
 
 // StateFilePath returns the state file path inside stateDir.
@@ -287,11 +288,17 @@ func checksumState(s *PhaseState) (string, error) {
 
 // SaveState atomically writes checksummed phase state with private permissions.
 func SaveState(path string, state *PhaseState) error {
+	return saveStateWithVersion(path, state, false)
+}
+
+func saveStateWithVersion(path string, state *PhaseState, preserveVersion bool) error {
 	if state == nil {
 		return review.WrapError(review.ClassInvalidRequest, "ci.state", errors.New("state is required"))
 	}
 	copied := *state
-	copied.Version = StateVersion
+	if !preserveVersion {
+		copied.Version = StateVersion
+	}
 	copied.Integrity = ""
 	if err := validateStateFields(&copied); err != nil {
 		return err

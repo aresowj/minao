@@ -172,6 +172,15 @@ func verifyEmptyHooksDir(hooksDir string) error {
 	return nil
 }
 
+func (r *Runner) neutralizeWorkspaceHooksOnStateFailure(workspaceDir string) {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return
+	}
+	_ = sanitizeWorkspaceHooksDir(workspaceDir)
+	_, _ = r.gitOutput(context.Background(), workspaceDir, isolatedGitEnv(r.opts.Environ),
+		"config", "--local", "--unset", "core.hooksPath")
+}
+
 func sanitizeWorkspaceHooksDir(workspaceDir string) error {
 	hooksDir := filepath.Join(workspaceDir, ".git", "hooks")
 	info, err := os.Lstat(hooksDir)
@@ -550,6 +559,7 @@ func isolatedGitEnv(source []string) []string {
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_SYSTEM="+os.DevNull,
 		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_PAGER=cat",
