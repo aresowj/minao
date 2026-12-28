@@ -88,12 +88,13 @@ offline tests can exercise the scorer; real reports come from your own
 
 ## Scoring a real report, step by step
 
-1. **Choose a case.** `minao eval cases` lists the embedded case IDs and
-   fixtures. To score your own change instead, create a custom corpus directory
-   with `cases.json` and a fixture file (use
-   `internal/eval/testdata/corpus/cases.json` as the format reference), then
-   pass `--corpus <dir>`. Labels are written by hand: the tool does not infer
-   expected findings or PR verdicts automatically.
+1. **Choose a case.** `minao eval cases` lists case IDs, metadata, expected
+   finding counts, and material labels (such as `pr:diff`); fixture file paths
+   are under `internal/eval/testdata/corpus/fixtures/`. To score your own change
+   instead, create a custom corpus directory with `cases.json` and a fixture
+   file (use `internal/eval/testdata/corpus/cases.json` as the format reference),
+   then pass `--corpus <dir>`. Labels are written by hand: the tool does not
+   infer expected findings or PR verdicts automatically.
 
 2. **Produce and save a report for that same input.** This is the manual,
    possibly paid step and the only part that may call a model or GitHub. For a
