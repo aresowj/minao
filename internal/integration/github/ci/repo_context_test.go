@@ -199,3 +199,51 @@ func TestCIContextWithoutOptInOmitsRepositoryFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestCIEvidenceAllowsWorkspaceSymlinksAndSymlinkedAncestor(t *testing.T) {
+	repo := newCIRepoWidget(t)
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
+	if _, err := h.runner.Prepare(context.Background(), PrepareRequest{
+		StateDir:    h.stateDir,
+		TrustedRoot: h.trustedRoot,
+		PolicyRoot:  h.policyRoot,
+		Workspace:   repo.dir,
+		EventName:   "workflow_dispatch",
+		EventPath:   eventPath,
+	}); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	writeCIFile(t, filepath.Join(repo.dir, "build", "real-lint.txt"), "internal/widget/widget.go:9: ERROR symlinked evidence report\n")
+	writeCIFile(t, filepath.Join(repo.dir, "build", "ancestor-lint.txt"), "internal/widget/widget.go:9: ERROR symlinked ancestor report\n")
+	linkPath := filepath.Join(repo.dir, "build", "lint-link.txt")
+	if err := os.Symlink(filepath.Join(repo.dir, "build", "real-lint.txt"), linkPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	ancestorLink := filepath.Join(repo.root, "workspace-link")
+	if err := os.Symlink(repo.dir, ancestorLink); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	req := h.runRequest()
+	req.Evidence = []string{linkPath, filepath.Join(ancestorLink, "build", "ancestor-lint.txt")}
+	if _, err := h.runner.Execute(context.Background(), req); err != nil {
+		t.Fatalf("Execute with workspace evidence symlinks: %v", err)
+	}
+	if len(h.backend.contexts) != 1 {
+		t.Fatalf("backend contexts = %d, want 1", len(h.backend.contexts))
+	}
+	collected := h.backend.contexts[0]
+	all := ""
+	for _, block := range collected.Text {
+		all += block.Label + "\n" + block.Text + "\n"
+	}
+	if !hasContextLabelPrefix(collected.Text, "evidence:lint:") || strings.Count(all, "evidence:lint:") < 2 {
+		t.Fatalf("workspace evidence blocks missing: %s", all)
+	}
+	if !strings.Contains(all, "symlinked evidence report") || !strings.Contains(all, "symlinked ancestor report") {
+		t.Fatalf("workspace evidence content missing: %s", all)
+	}
+	if strings.Contains(strings.Join(collected.Limitations, "\n"), "outside allowed evidence root") {
+		t.Fatalf("workspace evidence incorrectly rejected by root confinement: %+v", collected.Limitations)
+	}
+}

@@ -305,6 +305,63 @@ func TestCollectCapsCandidateReadsBeforeSelection(t *testing.T) {
 	}
 }
 
+func TestCollectFiltersCredentialPathsAndCandidates(t *testing.T) {
+	tree := &fakeTree{
+		label: "index",
+		files: map[string]string{
+			"config.go":                 "package x\n",
+			"config/config.schema.yaml": "SAFE_CONFIG_CONTENT",
+			"config/credentials.yaml":   "CREDENTIALS_YAML_CANARY",
+			".kube/config":              "KUBE_CONFIG_CANARY",
+			".docker/config.json":       "DOCKER_CONFIG_CANARY",
+			".config/gcloud/application_default_credentials.json": "GCLOUD_CANARY",
+			".config/gh/hosts.yml":                                "GH_HOSTS_CANARY",
+			".vault/token":                                        "VAULT_TOKEN_CANARY",
+		},
+	}
+	result := collectResult(t, tree, []string{"config.go"}, Limits{})
+	labels := ""
+	all := ""
+	for _, block := range result.Blocks {
+		labels += block.Label + "\n"
+		all += block.Text + "\n"
+	}
+	if !strings.Contains(labels, "repo:config:config/config.schema.yaml") {
+		t.Fatalf("safe related config missing: %s", labels)
+	}
+	for _, canary := range []string{"CREDENTIALS_YAML_CANARY", "KUBE_CONFIG_CANARY", "DOCKER_CONFIG_CANARY", "GCLOUD_CANARY", "GH_HOSTS_CANARY", "VAULT_TOKEN_CANARY"} {
+		if strings.Contains(all, canary) {
+			t.Fatalf("credential canary %q leaked into context: %s", canary, all)
+		}
+	}
+	for _, readPath := range tree.readPaths {
+		if readPath != "config/config.schema.yaml" {
+			t.Fatalf("credential or unrelated candidate was read: %v", tree.readPaths)
+		}
+	}
+
+	// A changed credential-named source file is itself skipped and cannot
+	// drive related credential reads.
+	credTree := &fakeTree{
+		label: "index",
+		files: map[string]string{
+			"credentials.go":          "package x\n",
+			"credentials.yaml":        "CREDENTIALS_CANDIDATE_CANARY",
+			"config/credentials.yaml": "NESTED_CREDENTIALS_CANARY",
+		},
+	}
+	result = collectResult(t, credTree, []string{"credentials.go"}, Limits{})
+	if credTree.readCalls != 0 {
+		t.Fatalf("credential changed file caused related reads: %v", credTree.readPaths)
+	}
+	if _, text, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(text, "Analyzed changed files: 0") {
+		t.Fatalf("credential changed file coverage = %q", text)
+	}
+	if !strings.Contains(strings.Join(result.Limitations, "\n"), "skipped") {
+		t.Fatalf("credential changed file skip not reported: %+v", result.Limitations)
+	}
+}
+
 func TestCollectValidatesInputsAndHonorsCancellation(t *testing.T) {
 	if _, err := Collect(context.Background(), Request{}); err == nil {
 		t.Fatal("expected error for nil tree")
@@ -325,12 +382,12 @@ func TestSensitivePathFiltering(t *testing.T) {
 			t.Errorf("SensitivePath(%q) = %q, want safe", safe, reason)
 		}
 	}
-	for _, blocked := range []string{"../secret", "src/foo.generated.go", "__snapshots__/x.json", ".git/config", ".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".env", ".ENV", "secrets/key.txt", "node_modules/x.js", "vendor/x.go", "auth.json", "cert.pem", "go.sum"} {
+	for _, blocked := range []string{"../secret", "src/foo.generated.go", "__snapshots__/x.json", ".git/config", ".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".env", ".ENV", "secrets/key.txt", "node_modules/x.js", "vendor/x.go", "auth.json", "cert.pem", "go.sum", ".kube/config", ".KUBE/config", ".docker/config.json", ".config/gcloud/application_default_credentials.json", ".config/gh/hosts.yml", ".vault/token", "config/credentials.yaml", "config/credentials.prod.yaml", "credentials.go", "kubeconfig", "token.json", "password.txt", "api_key.json"} {
 		if reason := SensitivePath(blocked); reason == "" {
 			t.Errorf("SensitivePath(%q) allowed, want blocked", blocked)
 		}
 	}
-	for _, blocked := range []string{".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".SECRET/key"} {
+	for _, blocked := range []string{".Git/config", ".SSH/config", ".AWS/credentials", ".GNUPG/private-keys", ".SECRET/key", ".Kube/config", ".Docker/config.json", ".config/gcloud/application_default_credentials.json", ".vault/token", "credentials.yaml", "token.json"} {
 		if reason := SecretPathReason(blocked); reason == "" {
 			t.Errorf("SecretPathReason(%q) allowed, want blocked", blocked)
 		}

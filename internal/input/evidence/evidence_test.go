@@ -161,8 +161,14 @@ func TestCollectSkipsSecretAndBinaryEvidence(t *testing.T) {
 	gitConfigPath := writeEvidenceFile(t, filepath.Join(dir, ".git"), "config", "[remote \"origin\"]\nurl=https://user:git-secret-canary@example.test/repo.git\n")
 	sshPath := writeEvidenceFile(t, filepath.Join(dir, ".ssh"), "config", "Host *\nIdentityFile ~/.ssh/id_rsa\n")
 	secretsPath := writeEvidenceFile(t, filepath.Join(dir, "secrets"), "report.txt", "evidence-secret-canary\n")
+	kubePath := writeEvidenceFile(t, filepath.Join(dir, ".kube"), "config", "kube-secret-canary\n")
+	dockerPath := writeEvidenceFile(t, filepath.Join(dir, ".docker"), "config.json", "docker-secret-canary\n")
+	gcloudPath := writeEvidenceFile(t, filepath.Join(dir, ".config", "gcloud"), "application_default_credentials.json", "gcloud-secret-canary\n")
+	ghPath := writeEvidenceFile(t, filepath.Join(dir, ".config", "gh"), "hosts.yml", "gh-hosts-canary\n")
+	credsYAMLPath := writeEvidenceFile(t, dir, "credentials.yaml", "credentials-yaml-canary\n")
+	tokenPath := writeEvidenceFile(t, dir, "token.json", "token-json-canary\n")
 	result, err := Collect(context.Background(), Options{
-		Paths:        []string{envPath, binaryPath, gitConfigPath, sshPath, secretsPath},
+		Paths:        []string{envPath, binaryPath, gitConfigPath, sshPath, secretsPath, kubePath, dockerPath, gcloudPath, ghPath, credsYAMLPath, tokenPath},
 		ChangedFiles: []string{"src/app.go"},
 	})
 	if err != nil {
@@ -175,13 +181,15 @@ func TestCollectSkipsSecretAndBinaryEvidence(t *testing.T) {
 	if !strings.Contains(joined, "skipped") {
 		t.Fatalf("limitations = %s", joined)
 	}
-	for _, path := range []string{".git/config", ".ssh/config", "secrets/report.txt"} {
-		if !strings.Contains(joined, filepath.Base(path)) && !strings.Contains(joined, "secret") {
+	for _, path := range []string{".git/config", ".ssh/config", "secrets/report.txt", ".kube/config", ".docker/config.json", ".config/gcloud/application_default_credentials.json", ".config/gh/hosts.yml", "credentials.yaml", "token.json"} {
+		if !strings.Contains(joined, filepath.Base(path)) && !strings.Contains(joined, "secret") && !strings.Contains(joined, "credentials") && !strings.Contains(joined, "config") && !strings.Contains(joined, "token") {
 			t.Fatalf("sensitive path %q was not reported: %s", path, joined)
 		}
 	}
-	if strings.Contains(joined, "git-secret-canary") || strings.Contains(joined, "evidence-secret-canary") {
-		t.Fatalf("sensitive content leaked into limitations: %s", joined)
+	for _, canary := range []string{"git-secret-canary", "evidence-secret-canary", "kube-secret-canary", "docker-secret-canary", "gcloud-secret-canary", "gh-hosts-canary", "credentials-yaml-canary", "token-json-canary"} {
+		if strings.Contains(joined, canary) {
+			t.Fatalf("sensitive content %q leaked into limitations: %s", canary, joined)
+		}
 	}
 }
 

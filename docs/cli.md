@@ -107,11 +107,13 @@ are not fix-capable fail with an unavailable-capability exit.
 Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use
 private snapshots with hook isolation, scrubbed OpenCode project config, and
-cleanup on success, failure, timeout, or cancellation. Clean Git scopes
-(`--changes`, `--staged`, `--base`, and PR scopes with no reviewable files)
-return an explicit skipped result without invoking a backend or creating a
-snapshot. GitHub PR reviews also receive pinned PR description/linked
-requirement context and pinned branch commit summaries when available. See
+cleanup on success, failure, timeout, or cancellation. Clean local Git scopes
+(`--changes`, `--staged`, `--base`) return an explicit skipped result without
+invoking a backend or creating a snapshot. Clean PR scopes with no reviewable
+files also skip without invoking a backend; PR and CI preparation create an
+isolated snapshot to resolve scope and close it on the skip path. GitHub PR
+reviews also receive pinned PR description/linked requirement context and
+pinned branch commit summaries when available. See
 [inputs and repository context](inputs.md#repository-context-and-evidence) for
 collection bounds, privacy, and coverage reporting.
 

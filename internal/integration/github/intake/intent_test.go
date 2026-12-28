@@ -64,6 +64,9 @@ func TestFetchPRIntentBoundsAndOnlyFetchesSameRepositoryLinkedIssues(t *testing.
 	if !strings.Contains(notes, "example/other#9") || !strings.Contains(notes, "example/other#10") {
 		t.Fatalf("outside-repository notes = %q", notes)
 	}
+	if lims := strings.Join(intent.LimitationsList(), "\n"); !strings.Contains(lims, "outside the reviewed repository") {
+		t.Fatalf("outside-repository notes not promoted to limitations: %q", lims)
+	}
 	mu.Lock()
 	gotRequests := append([]string(nil), requests...)
 	mu.Unlock()
@@ -89,5 +92,42 @@ func TestFetchPRIntentBoundsAndOnlyFetchesSameRepositoryLinkedIssues(t *testing.
 	}
 	if len(result.LimitationsList()) == 0 {
 		t.Fatal("expected truncation limitation")
+	}
+}
+
+func TestFetchPRIntentPromotesLinkedRequirementGapsToLimitations(t *testing.T) {
+	pr := PullRequest{
+		Repository: "example/review",
+		Number:     42,
+		Title:      "PR title",
+		Body:       "Fixes #1, fixes #2, fixes #3, fixes #4, fixes #5, fixes #6",
+		HeadSHA:    testSHA,
+	}
+	intent, err := FetchPRIntent(context.Background(), nil, "example/review", pr)
+	if err != nil {
+		t.Fatalf("FetchPRIntent nil client: %v", err)
+	}
+	lims := strings.Join(intent.LimitationsList(), "\n")
+	if !strings.Contains(lims, "Only the first 5 of 6 linked requirement references") {
+		t.Fatalf("truncation note not promoted to limitations: %q", lims)
+	}
+	if !strings.Contains(lims, "GitHub client is unavailable") {
+		t.Fatalf("unavailable client note not promoted to limitations: %q", lims)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"not found"}`))
+	}))
+	defer server.Close()
+	client := newTestClient(t, server, 1)
+	pr.Body = "Fixes #404"
+	intent, err = FetchPRIntent(context.Background(), client, "example/review", pr)
+	if err != nil {
+		t.Fatalf("FetchPRIntent missing issue: %v", err)
+	}
+	lims = strings.Join(intent.LimitationsList(), "\n")
+	if !strings.Contains(lims, "Linked requirement #404 was not available from GitHub") {
+		t.Fatalf("fetch failure note not promoted to limitations: %q", lims)
 	}
 }

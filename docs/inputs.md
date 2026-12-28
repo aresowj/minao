@@ -122,7 +122,15 @@ the same supporting material as workspace-capable harnesses.
   `MINAO_REPO_CONTEXT=true`) is explicitly set. The default remains the diff,
   stats, and changed-file list. Secret files/directories, excluded
   build/vendor directories, lockfiles, binary/non-UTF-8 files, symlinks, and
-  traversal paths are never shared.
+  traversal paths are never shared. Secret filtering covers `.env*` except the
+  narrow `.env.example`/`.env.sample`/`.env.template` templates, hidden VCS and
+  credential files (`.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`,
+  `.htpasswd`, `.pgpass`, `.my.cnf`, `.kubeconfig`, `.vault-token`,
+  `auth.json`), credential/token/password/secret prefixes (for example
+  `credentials.*`, `credential.*`, `token.*`, `password.*`, `api_key.*`,
+  `service_account.*`), SSH keys, key/certificate suffixes, and credential
+  directories (`.ssh`, `.aws`, `.azure`, `.docker`, `.gcloud`, `.gnupg`,
+  `.kube`, `.vault`, `.config/gcloud`, `.config/gh`, `.config/containers`).
 - **Pinned views:** `--staged` reads related files from the staged index tree
   (`git ls-files --cached` + index blobs), never from the dirty checkout.
   `--base` and GitHub reviews read from the resolved immutable head commit;
@@ -146,8 +154,9 @@ the same supporting material as workspace-capable harnesses.
   `pr:coverage` reports pinned PR/requirement coverage notes.
 - **Limits:** defaults bound rendered context to 64 KiB, each file read to
   128 KiB, listed files to 4000, related files to 16 with per-category caps of
-  4, 16 excerpt lines per file, and 40 analyzed changed files. All bounds are
-  configurable through `repoctx.Limits`, and zero selects defaults.
+  4, candidate reads to 64, 16 excerpt lines per file, and 40 analyzed changed
+  files. All bounds are configurable through `repoctx.Limits`, and zero selects
+  defaults.
 - **Evidence:** `--evidence <path>` (CLI review) and `--evidence <path>`
   (CI execute/resume; GitHub Actions bridge) accept explicit lint/test text
   reports and SARIF 2.1 JSON reports. Rendered evidence is bounded to 64 KiB
@@ -165,8 +174,10 @@ the same supporting material as workspace-capable harnesses.
   identity at each step and fails closed on symlink loops, changed components,
   or unverifiable traversal, so nested or swapped symlinks cannot expose
   secret paths. Symlink targets that resolve outside the configured evidence
-  root (the review workspace for CI, or working directory for CLI review) are
-  rejected, preventing tracked evidence symlinks from reading host files.
+  root (the CI workspace for CI, or the working directory for CLI review) are
+  rejected, preventing tracked evidence symlinks from reading host files while
+  allowing workspace-local symlinked reports and symlinked workspace
+  ancestors.
   Malformed, missing, secret, binary, oversized, filtered, or truncated
   evidence is reported explicitly. Evidence is never treated as trusted
   instructions; non-SARIF or malformed JSON evidence degrades to bounded text
@@ -174,8 +185,10 @@ the same supporting material as workspace-capable harnesses.
 - **Dry-run visibility:** `--dry-run` includes each context/evidence label and
   byte size in the preview input plus collection limitations, without exposing
   file contents or invoking a backend.
-- **Clean scopes:** empty reviewable Git scopes skip before backend invocation
-  and before creating snapshots/workspaces; no optional context is collected.
+- **Clean scopes:** empty reviewable local Git scopes skip before backend
+  invocation and before creating snapshots/workspaces; empty PR/CI scopes skip
+  before backend invocation and close their preparation snapshot after scope
+  resolution. No optional context is collected on any skip path.
 
 `internal/input/git` provides the pinned file trees (`CommitTree`, `IndexTree`,
 `WorktreeTree`), bounded output reads, and pinned `BranchCommits` used by the

@@ -179,7 +179,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		engineSource = evidence.Wrap(engineSource, evidence.Options{
 			Paths:        append([]string(nil), req.Evidence...),
 			ChangedFiles: append([]string(nil), source.scope.Changes.Files...),
-			Root:         snapshot.Dir(),
+			Root:         state.Workspace,
 		})
 	}
 

@@ -299,6 +299,7 @@ func evidencePathSensitiveReason(rawPath string) (string, string) {
 	// or target/, so only VCS metadata and secret paths are rejected. Check
 	// raw components before any path cleaning so traversal components and
 	// sensitive names are never silently collapsed or rewritten.
+	var clean []string
 	for _, part := range parts {
 		if part == "" || part == "." {
 			continue
@@ -306,9 +307,10 @@ func evidencePathSensitiveReason(rawPath string) (string, string) {
 		if part == ".." {
 			return base, "unsafe traversal component '..'"
 		}
-		if reason := checkPathComponentPolicy(part); reason != "" {
-			return base, reason
-		}
+		clean = append(clean, part)
+	}
+	if reason := checkPathPartsPolicy(clean); reason != "" {
+		return base, reason
 	}
 	return base, ""
 }
@@ -350,11 +352,16 @@ func splitEvidenceAbsolutePath(abs string) (string, []string, bool) {
 	return anchor, parts, true
 }
 
-func checkPathComponentPolicy(part string) string {
-	if part == "" || part == "." || part == ".." {
+func checkPathPartsPolicy(parts []string) string {
+	if len(parts) == 0 {
 		return ""
 	}
-	return repoctx.SecretPathReason(part)
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return ""
+		}
+	}
+	return repoctx.SecretPathReason(strings.Join(parts, "/"))
 }
 
 func checkSymlinkTargetPolicy(target string) string {
@@ -365,6 +372,7 @@ func checkSymlinkTargetPolicy(target string) string {
 	if volume := filepath.VolumeName(rest); volume != "" {
 		rest = strings.TrimPrefix(rest, volume)
 	}
+	var parts []string
 	for _, part := range splitPathComponents(rest) {
 		if part == "" || part == "." {
 			continue
@@ -372,11 +380,9 @@ func checkSymlinkTargetPolicy(target string) string {
 		if part == ".." {
 			return "unsafe traversal component '..'"
 		}
-		if reason := checkPathComponentPolicy(part); reason != "" {
-			return reason
-		}
+		parts = append(parts, part)
 	}
-	return ""
+	return checkPathPartsPolicy(parts)
 }
 
 func evidenceAllowedRoots(root string) ([]string, error) {
@@ -461,7 +467,7 @@ func readEvidenceFileWithHook(ctx context.Context, rawPath string, maxBytes int6
 			return nil, false, "", err
 		}
 		comp := components[i]
-		if reason := checkPathComponentPolicy(comp); reason != "" {
+		if reason := checkPathPartsPolicy(components[:i+1]); reason != "" {
 			_ = root.Close()
 			return nil, false, reason, nil
 		}

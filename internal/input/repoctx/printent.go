@@ -152,16 +152,28 @@ func (p PRIntent) Blocks() []review.LabeledText {
 }
 
 // LimitationsList returns the review limitations associated with pinned PR
-// intent (truncated descriptions and linked requirement limits).
+// intent (truncated descriptions, skipped/unavailable linked requirements,
+// and explicit intent limitations). Coverage notes representing incomplete
+// requested context are promoted so approval is withheld when they occur.
 func (p PRIntent) LimitationsList() []string {
 	var out []string
+	seen := make(map[string]bool)
+	add := func(value string) {
+		trimmed := sanitizeOneLine(value)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		out = append(out, truncateUTF8Bytes(trimmed, 400))
+	}
 	if p.BodyTruncated {
-		out = append(out, fmt.Sprintf("PR description was truncated at the %d-byte context limit", MaxPRBodyBytes))
+		add(fmt.Sprintf("PR description was truncated at the %d-byte context limit", MaxPRBodyBytes))
+	}
+	for _, note := range p.Notes {
+		add(note)
 	}
 	for _, limitation := range p.Limitations {
-		if trimmed := sanitizeOneLine(limitation); trimmed != "" {
-			out = append(out, truncateUTF8Bytes(trimmed, 400))
-		}
+		add(limitation)
 	}
 	return out
 }

@@ -21,26 +21,61 @@ var excludedDirectoryNames = map[string]bool{
 }
 
 var sensitiveDirectoryNames = map[string]bool{
-	".aws":   true,
-	".gnupg": true,
-	".ssh":   true,
+	".aws":    true,
+	".azure":  true,
+	".docker": true,
+	".gcloud": true,
+	".gnupg":  true,
+	".kube":   true,
+	".ssh":    true,
+	".vault":  true,
+}
+
+var sensitiveConfigDirectories = map[string]bool{
+	"containers": true,
+	"gcloud":     true,
+	"gh":         true,
 }
 
 var sensitiveFileNames = map[string]bool{
-	".git-credentials": true,
-	".htpasswd":        true,
-	".netrc":           true,
-	".npmrc":           true,
-	".pypirc":          true,
-	"auth.json":        true,
-	"credentials":      true,
-	"credentials.json": true,
-	"id_dsa":           true,
-	"id_ecdsa":         true,
-	"id_ed25519":       true,
-	"id_rsa":           true,
-	"secret":           true,
-	"secrets":          true,
+	".dockercfg":                           true,
+	".git-credentials":                     true,
+	".htpasswd":                            true,
+	".kubeconfig":                          true,
+	".my.cnf":                              true,
+	".netrc":                               true,
+	".npmrc":                               true,
+	".pgpass":                              true,
+	".pgpass.conf":                         true,
+	".pypirc":                              true,
+	".vault-token":                         true,
+	"access-token":                         true,
+	"access_token":                         true,
+	"application_default_credentials.json": true,
+	"api-key":                              true,
+	"api_key":                              true,
+	"apikey":                               true,
+	"auth.json":                            true,
+	"credential":                           true,
+	"credentials":                          true,
+	"credentials.json":                     true,
+	"id_dsa":                               true,
+	"id_ecdsa":                             true,
+	"id_ed25519":                           true,
+	"id_rsa":                               true,
+	"kubeconfig":                           true,
+	"passwd":                               true,
+	"password":                             true,
+	"password.txt":                         true,
+	"passwords":                            true,
+	"private-key":                          true,
+	"private_key":                          true,
+	"secret":                               true,
+	"service-account.json":                 true,
+	"service_account.json":                 true,
+	"secrets":                              true,
+	"token":                                true,
+	"tokens":                               true,
 }
 
 var sensitiveFileSuffixes = []string{
@@ -125,7 +160,8 @@ func SecretPathReason(raw string) string {
 		if lower == ".git" {
 			return "Git metadata"
 		}
-		if sensitiveDirectoryNames[lower] || (i < len(parts)-1 && isSensitiveFileName(part)) {
+		if sensitiveDirectoryNames[lower] || (lower == ".config" && i+1 < len(parts) && sensitiveConfigDirectories[strings.ToLower(parts[i+1])]) ||
+			(i < len(parts)-1 && isSensitiveFileName(part)) {
 			return "secret directory"
 		}
 		if i == len(parts)-1 && isSensitiveFileName(part) {
@@ -157,14 +193,28 @@ func CleanPath(raw string) (string, bool) {
 
 func isSensitiveFileName(name string) bool {
 	lower := strings.ToLower(name)
+	if allowedEnvTemplates[lower] {
+		return false
+	}
 	if sensitiveFileNames[lower] {
 		return true
 	}
-	if strings.HasPrefix(lower, ".env") && !allowedEnvTemplates[lower] {
+	if strings.HasPrefix(lower, ".env") {
 		return true
 	}
-	if strings.HasPrefix(lower, "secret.") || strings.HasPrefix(lower, "secrets.") {
-		return true
+	for _, prefix := range []string{
+		"credential.", "credentials.",
+		"secret.", "secrets.",
+		"token.", "tokens.",
+		"password.", "passwords.", "passwd.",
+		"apikey.", "api-key.", "api_key.",
+		"access-token.", "access_token.",
+		"private-key.", "private_key.",
+		"service-account.", "service_account.",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
 	}
 	for _, suffix := range sensitiveFileSuffixes {
 		if strings.HasSuffix(lower, suffix) {
