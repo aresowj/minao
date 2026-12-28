@@ -51,14 +51,11 @@ Review flags:
   `codex`, or `http`).
 - `--model <id>`: explicit model (no fallback).
 - `--effort <value>`: model effort override.
-- `--mode <fast|standard|deep>` (alias `--verification-mode`): trusted finding
-  verification mode. Default is the legacy single review with no extra model
-  calls. `fast` adds deterministic validation in the same single review call;
-  `standard` opts into one independent verification call for significant
-  (critical/high/medium) candidates; `deep` opts into correctness/security/tests
-  specialist reviews plus deduplication and one verification call. Modes can
-  also be pinned by trusted `verificationMode` configuration or a selected
-  profile; untrusted project configuration cannot select a mode.
+- `--verify-findings`: opt into one explicit, bounded, read-only independent
+  verification pass for significant (critical/high/medium) findings. The default
+  remains one review call; use `--verify-findings=false` to override an enabled
+  trusted profile or config. The pass reuses the standard `minao-review`
+  structured contract, adds no finding fields, and preserves previous findings.
 - `--shell-mode <read-only|allowlist|full>`: trusted review shell policy
   (default `read-only`, which keeps the bounded read-only shell rules).
 - `--allow-shell <pattern>` (repeatable): allow one shell command pattern in
@@ -78,15 +75,26 @@ Review flags:
   Requires `--publish` with `--pr`.
 - `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
 
-Verification modes reuse the structured `minao-review` envelope and report
-`evidence`, `impact`, `confidence`, `remediation`, and `verification_status`
-on each finding. Verifier and specialist calls always use a read-only backend,
-even during guarded auto-fix. They honor cancellation, total/step budgets, and
-candidate bounds; incomplete or failed verification preserves unresolved
-candidates as `unverified` with explicit limitations rather than dropping them
-or approving. The final result is published once after verification completes.
-Every selected verification mode (and every extra call) is opt-in; legacy runs
-keep their single review call and output behavior.
+Reviews use a canonical structured result contract: prompts require one
+versioned fenced `minao-review` JSON envelope with validated summary, findings,
+and limitations; the parser validates locations against the collected material
+or pinned Git scope, generates deterministic Markdown with a single matching
+verdict line, and rejects or downgrades malformed, incomplete, or legacy prose
+so it cannot approve. Selected trusted profiles may set `blockingSeverity`
+(default `high`) to escalate blocking findings to `changes_requested` and
+`incompleteReview` (`comment` default or `fail`) to gate incomplete results.
+
+`--verify-findings` (or trusted `verifyFindings` configuration) runs at most one
+extra independent verification call for up to 16 significant findings using the
+same provider/model through a separately constructed strictly read-only backend.
+The verifier returns the same structured envelope and location validation runs
+against the pinned material; it may omit a candidate only by recording a
+`Refuted candidate <n>: <counterevidence>` limitation. Missing, failed,
+timed-out, malformed, or ambiguous verification leaves every finding unchanged
+and adds an explicit limitation, so the normal result policy withholds approval
+(or fails when `incompleteReview` is `fail`). Verification honors cancellation,
+step/total budgets, and input limits, never sees mutable auto-fix workspace
+paths, and publishes once after completion.
 
 `--publish`, `--reviewer`, `--fix`, and all input-mode combinations are
 validated before collection or transport I/O. Fork or untrusted PR heads and

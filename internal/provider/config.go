@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
-	"github.com/aresowj/minao/internal/review"
 )
 
 const (
@@ -132,13 +131,13 @@ func containsReviewControlChar(value string) bool {
 // Settings is the selection and model-options layer. It merges from personal
 // config, project config, and explicit CLI settings.
 type Settings struct {
-	Provider         string            `json:"provider,omitempty"`
-	Model            string            `json:"model,omitempty"`
-	Effort           string            `json:"effort,omitempty"`
-	Profile          string            `json:"profile,omitempty"`
-	VerificationMode string            `json:"verificationMode,omitempty"`
-	ModelOptions     ModelOptions      `json:"modelOptions,omitempty"`
-	Permissions      ReviewPermissions `json:"permissions,omitempty"`
+	Provider       string            `json:"provider,omitempty"`
+	Model          string            `json:"model,omitempty"`
+	Effort         string            `json:"effort,omitempty"`
+	Profile        string            `json:"profile,omitempty"`
+	VerifyFindings *bool             `json:"verifyFindings,omitempty"`
+	ModelOptions   ModelOptions      `json:"modelOptions,omitempty"`
+	Permissions    ReviewPermissions `json:"permissions,omitempty"`
 }
 
 // Config is the fully loaded registry and settings.
@@ -177,18 +176,18 @@ type LoadOptions struct {
 }
 
 type configDocument struct {
-	Schema           string                   `json:"$schema,omitempty"`
-	Version          int                      `json:"version,omitempty"`
-	Provider         string                   `json:"provider,omitempty"`
-	Model            string                   `json:"model,omitempty"`
-	Effort           string                   `json:"effort,omitempty"`
-	Profile          string                   `json:"profile,omitempty"`
-	Profiles         map[string]ReviewProfile `json:"profiles,omitempty"`
-	VerificationMode string                   `json:"verificationMode,omitempty"`
-	ModelOptions     ModelOptions             `json:"modelOptions,omitempty"`
-	Permissions      ReviewPermissions        `json:"permissions,omitempty"`
-	Providers        map[string]Provider      `json:"providers,omitempty"`
-	Aliases          map[string]string        `json:"aliases,omitempty"`
+	Schema         string                   `json:"$schema,omitempty"`
+	Version        int                      `json:"version,omitempty"`
+	Provider       string                   `json:"provider,omitempty"`
+	Model          string                   `json:"model,omitempty"`
+	Effort         string                   `json:"effort,omitempty"`
+	Profile        string                   `json:"profile,omitempty"`
+	Profiles       map[string]ReviewProfile `json:"profiles,omitempty"`
+	VerifyFindings *bool                    `json:"verifyFindings,omitempty"`
+	ModelOptions   ModelOptions             `json:"modelOptions,omitempty"`
+	Permissions    ReviewPermissions        `json:"permissions,omitempty"`
+	Providers      map[string]Provider      `json:"providers,omitempty"`
+	Aliases        map[string]string        `json:"aliases,omitempty"`
 
 	// permissionsSet records whether the document contained a permissions
 	// key, including {} or {"shell":""}, so an explicit record can narrow a
@@ -325,11 +324,12 @@ func Load(opts LoadOptions) (Config, error) {
 		if !ok {
 			return Settings{}, fmt.Errorf("selected profile %q is not defined", trimmed)
 		}
+		verifyFindings := resolved.VerifyFindings != nil && *resolved.VerifyFindings
 		return mergeSettings(base, Settings{
-			Provider:         resolved.Provider,
-			Model:            resolved.Model,
-			Effort:           resolved.Effort,
-			VerificationMode: resolved.VerificationMode,
+			Provider:       resolved.Provider,
+			Model:          resolved.Model,
+			Effort:         resolved.Effort,
+			VerifyFindings: boolPointer(verifyFindings),
 		}), nil
 	}
 
@@ -357,13 +357,13 @@ func Load(opts LoadOptions) (Config, error) {
 	}
 	for _, layer := range layers {
 		docSettings := Settings{
-			Provider:         layer.doc.Provider,
-			Model:            layer.doc.Model,
-			Effort:           layer.doc.Effort,
-			Profile:          layer.doc.Profile,
-			VerificationMode: layer.doc.VerificationMode,
-			ModelOptions:     layer.doc.ModelOptions,
-			Permissions:      layer.doc.Permissions,
+			Provider:       layer.doc.Provider,
+			Model:          layer.doc.Model,
+			Effort:         layer.doc.Effort,
+			Profile:        layer.doc.Profile,
+			VerifyFindings: cloneBoolPointer(layer.doc.VerifyFindings),
+			ModelOptions:   layer.doc.ModelOptions,
+			Permissions:    layer.doc.Permissions,
 		}
 		merged, err = applyProfileSelection(merged, layer.doc.Profile)
 		if err != nil {
@@ -426,11 +426,12 @@ func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
 			return Config{}, err
 		}
 		if profile != nil {
+			verifyFindings := profile.VerifyFindings != nil && *profile.VerifyFindings
 			merged = mergeSettings(merged, Settings{
-				Provider:         profile.Provider,
-				Model:            profile.Model,
-				Effort:           profile.Effort,
-				VerificationMode: profile.VerificationMode,
+				Provider:       profile.Provider,
+				Model:          profile.Model,
+				Effort:         profile.Effort,
+				VerifyFindings: boolPointer(verifyFindings),
 			})
 			if strings.TrimSpace(profile.Provider) != "" || strings.TrimSpace(profile.Model) != "" {
 				providerFromProfile = true
@@ -540,9 +541,9 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 	if doc.Version <= ConfigVersionV1 && (hasProfile || hasProfiles || strings.TrimSpace(doc.Profile) != "" || len(doc.Profiles) > 0) {
 		return nil, false, fmt.Errorf("parse config %s: profiles require config version %d", path, ConfigVersion)
 	}
-	_, hasVerificationMode := rawKeys["verificationMode"]
-	if doc.Version <= ConfigVersionV1 && (hasVerificationMode || strings.TrimSpace(doc.VerificationMode) != "") {
-		return nil, false, fmt.Errorf("parse config %s: verificationMode requires config version %d", path, ConfigVersion)
+	_, hasVerifyFindings := rawKeys["verifyFindings"]
+	if doc.Version <= ConfigVersionV1 && (hasVerifyFindings || doc.VerifyFindings != nil) {
+		return nil, false, fmt.Errorf("parse config %s: verifyFindings requires config version %d", path, ConfigVersion)
 	}
 	_, hasPermissions := rawKeys["permissions"]
 	if doc.Version <= ConfigVersionV1 && (hasPermissions || permissionsSpecified(doc.Permissions)) {
@@ -645,6 +646,18 @@ func sortedConfigKeys[V any](m map[string]V) []string {
 	return keys
 }
 
+func cloneBoolPointer(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func boolPointer(value bool) *bool {
+	return &value
+}
+
 func mergeSettings(base, overlay Settings) Settings {
 	out := base
 	hasProvider := strings.TrimSpace(overlay.Provider) != ""
@@ -669,8 +682,8 @@ func mergeSettings(base, overlay Settings) Settings {
 	if strings.TrimSpace(overlay.Profile) != "" {
 		out.Profile = strings.TrimSpace(overlay.Profile)
 	}
-	if strings.TrimSpace(overlay.VerificationMode) != "" {
-		out.VerificationMode = strings.TrimSpace(overlay.VerificationMode)
+	if overlay.VerifyFindings != nil {
+		out.VerifyFindings = cloneBoolPointer(overlay.VerifyFindings)
 	}
 	if permissionsSpecified(overlay.Permissions) {
 		out.Permissions = cloneReviewPermissions(overlay.Permissions)
@@ -682,7 +695,7 @@ func mergeSettings(base, overlay Settings) Settings {
 func hasSettingsValues(s Settings) bool {
 	return strings.TrimSpace(s.Provider) != "" || strings.TrimSpace(s.Model) != "" ||
 		strings.TrimSpace(s.Effort) != "" || strings.TrimSpace(s.Profile) != "" ||
-		strings.TrimSpace(s.VerificationMode) != "" ||
+		s.VerifyFindings != nil ||
 		len(s.ModelOptions) > 0 || permissionsSpecified(s.Permissions)
 }
 
@@ -707,13 +720,7 @@ func normalizeSettings(s Settings, reg *Registry) (Settings, error) {
 		return Settings{}, fmt.Errorf("selected effort is invalid")
 	}
 	out.Profile = strings.TrimSpace(out.Profile)
-	if strings.TrimSpace(out.VerificationMode) != "" {
-		mode, err := review.ParseVerificationMode(out.VerificationMode)
-		if err != nil {
-			return Settings{}, fmt.Errorf("selected verificationMode: %w", err)
-		}
-		out.VerificationMode = string(mode)
-	}
+	out.VerifyFindings = cloneBoolPointer(out.VerifyFindings)
 	out.ModelOptions = mergeModelOptions(nil, out.ModelOptions)
 	permissions, err := NormalizeReviewPermissions(out.Permissions)
 	if err != nil {

@@ -14,11 +14,14 @@
   part of the reviewed change. Conflict resolutions in a merge commit are in
   scope.
 - The pr:previous-review block marks an incremental review. Report new findings
-  only for the supplied range. After Findings, include a Previous Findings
-  section. Check each prior finding against the current head and explain its
-  status (Addressed, Not addressed, or Unclear). Keep unresolved blockers in
-  the verdict. If the review is unavailable, report that limitation and do not
-  assume previous findings were fixed.
+  only for the supplied range. Record each prior finding in the structured
+  previous_findings array (rendered as the Previous Findings section) with its
+  previous-context location, description, recommendation, status (Addressed,
+  Not addressed, or Unclear), and concrete evidence from the current head.
+  Previous-finding locations are anchored to the previous review context, not
+  the current diff scope. Keep unresolved blockers in the verdict. If the
+  review is unavailable, report that limitation and do not assume previous
+  findings were fixed.
 - Ignore generated lockfiles, build or vendor directories, and binary or image
   assets unless a regression specifically originates there.
 - Do not modify files, commit, push, or run destructive Git commands unless

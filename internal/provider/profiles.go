@@ -7,8 +7,6 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/aresowj/minao/internal/review"
 )
 
 const (
@@ -31,6 +29,15 @@ const (
 	// bound the array form of criteria to the same limits as the JSON schema.
 	maxProfileCriteriaArrayEntries    = 16
 	maxProfileCriteriaArrayEntryChars = 1023
+	// DefaultBlockingSeverity is the trusted default minimum severity that
+	// forces a changes_requested verdict.
+	DefaultBlockingSeverity = "high"
+	// BlockingSeverityNone disables trusted severity escalation.
+	BlockingSeverityNone = "none"
+	// IncompleteReviewComment downgrades an incomplete review to comment.
+	IncompleteReviewComment = "comment"
+	// IncompleteReviewFail fails an incomplete review as an incomplete error.
+	IncompleteReviewFail = "fail"
 )
 
 // ReviewProfile is one named, trusted review profile record. Profiles select a
@@ -44,10 +51,12 @@ type ReviewProfile struct {
 	FallbackList          []FallbackEntry `json:"fallbackList,omitempty"`
 	Focus                 string          `json:"focus,omitempty"`
 	Criteria              string          `json:"criteria,omitempty"`
-	VerificationMode      string          `json:"verificationMode,omitempty"`
+	VerifyFindings        *bool           `json:"verifyFindings,omitempty"`
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
+	BlockingSeverity      string          `json:"blockingSeverity,omitempty"`
+	IncompleteReview      string          `json:"incompleteReview,omitempty"`
 }
 
 // UnmarshalJSON decodes a profile strictly. Criteria may be a string or an
@@ -68,10 +77,12 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		FallbackList          []FallbackEntry `json:"fallbackList"`
 		Focus                 string          `json:"focus"`
 		Criteria              json.RawMessage `json:"criteria"`
-		VerificationMode      string          `json:"verificationMode"`
+		VerifyFindings        *bool           `json:"verifyFindings"`
 		MaxAttempts           int             `json:"maxAttempts"`
 		AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds"`
 		TotalBudgetSeconds    int             `json:"totalBudgetSeconds"`
+		BlockingSeverity      string          `json:"blockingSeverity"`
+		IncompleteReview      string          `json:"incompleteReview"`
 	}
 	var fields profileFields
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
@@ -119,10 +130,12 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		FallbackList:          fields.FallbackList,
 		Focus:                 fields.Focus,
 		Criteria:              criteria,
-		VerificationMode:      fields.VerificationMode,
+		VerifyFindings:        cloneBoolPointer(fields.VerifyFindings),
 		MaxAttempts:           fields.MaxAttempts,
 		AttemptTimeoutSeconds: fields.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    fields.TotalBudgetSeconds,
+		BlockingSeverity:      fields.BlockingSeverity,
+		IncompleteReview:      fields.IncompleteReview,
 	}
 	return nil
 }
@@ -131,6 +144,7 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 // empty fallback list distinct from an omitted list.
 func (p ReviewProfile) Clone() ReviewProfile {
 	p.FallbackList = cloneFallbackEntries(p.FallbackList)
+	p.VerifyFindings = cloneBoolPointer(p.VerifyFindings)
 	return p
 }
 
@@ -150,15 +164,18 @@ type ResolvedProfile struct {
 	FallbackExplicit      bool            `json:"fallbackExplicit,omitempty"`
 	Focus                 string          `json:"focus,omitempty"`
 	Criteria              string          `json:"criteria,omitempty"`
-	VerificationMode      string          `json:"verificationMode,omitempty"`
+	VerifyFindings        *bool           `json:"verifyFindings,omitempty"`
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
+	BlockingSeverity      string          `json:"blockingSeverity,omitempty"`
+	IncompleteReview      string          `json:"incompleteReview,omitempty"`
 }
 
 // Clone returns a defensive copy of p.
 func (p ResolvedProfile) Clone() ResolvedProfile {
 	p.FallbackList = cloneFallbackEntries(p.FallbackList)
+	p.VerifyFindings = cloneBoolPointer(p.VerifyFindings)
 	return p
 }
 
@@ -271,14 +288,6 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 	if utf8.RuneCountInString(profile.Criteria) > MaxProfileCriteriaBytes || strings.ContainsRune(profile.Criteria, '\x00') {
 		return ResolvedProfile{}, fmt.Errorf("profile criteria is too long or invalid")
 	}
-	verificationMode := ""
-	if strings.TrimSpace(profile.VerificationMode) != "" {
-		mode, err := review.ParseVerificationMode(profile.VerificationMode)
-		if err != nil {
-			return ResolvedProfile{}, fmt.Errorf("profile verificationMode: %w", err)
-		}
-		verificationMode = string(mode)
-	}
 	maxAttempts := profile.MaxAttempts
 	if maxAttempts == 0 {
 		maxAttempts = DefaultProfileMaxAttempts
@@ -293,6 +302,24 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 	totalBudget := profile.TotalBudgetSeconds
 	if totalBudget < 0 || totalBudget > MaxProfileTotalBudgetSeconds {
 		return ResolvedProfile{}, fmt.Errorf("profile totalBudgetSeconds must be between 0 and %d", MaxProfileTotalBudgetSeconds)
+	}
+	blockingSeverity := strings.ToLower(strings.TrimSpace(profile.BlockingSeverity))
+	if blockingSeverity == "" {
+		blockingSeverity = DefaultBlockingSeverity
+	}
+	switch blockingSeverity {
+	case BlockingSeverityNone, "low", "medium", "high", "critical":
+	default:
+		return ResolvedProfile{}, fmt.Errorf("profile blockingSeverity must be none, low, medium, high, or critical")
+	}
+	incompleteReview := strings.ToLower(strings.TrimSpace(profile.IncompleteReview))
+	if incompleteReview == "" {
+		incompleteReview = IncompleteReviewComment
+	}
+	switch incompleteReview {
+	case IncompleteReviewComment, IncompleteReviewFail:
+	default:
+		return ResolvedProfile{}, fmt.Errorf("profile incompleteReview must be comment or fail")
 	}
 
 	var providerName, model string
@@ -351,10 +378,12 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 		FallbackExplicit:      fallbackExplicit,
 		Focus:                 profile.Focus,
 		Criteria:              profile.Criteria,
-		VerificationMode:      verificationMode,
+		VerifyFindings:        cloneBoolPointer(profile.VerifyFindings),
 		MaxAttempts:           maxAttempts,
 		AttemptTimeoutSeconds: attemptTimeout,
 		TotalBudgetSeconds:    totalBudget,
+		BlockingSeverity:      blockingSeverity,
+		IncompleteReview:      incompleteReview,
 	}, nil
 }
 

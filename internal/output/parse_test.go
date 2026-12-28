@@ -98,13 +98,19 @@ func TestParseResponseRetainsMarkdownAndMapsVerdict(t *testing.T) {
 	if result.Verdict != review.VerdictChangesRequested {
 		t.Errorf("verdict = %q", result.Verdict)
 	}
-	if result.Markdown != original {
-		t.Error("original Markdown must be retained verbatim")
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
+		t.Error("Markdown must be canonical for the parsed fields")
 	}
-	if len(result.Findings) != 0 || len(result.Limitations) != 0 {
+	if !strings.Contains(result.Markdown, "Review verdict: REQUEST_CHANGES") {
+		t.Errorf("canonical Markdown missing verdict: %q", result.Markdown)
+	}
+	if len(result.Findings) != 0 || !containsString(result.Limitations, legacyResponseWarning) {
 		t.Errorf("unexpected findings/limitations: %+v %+v", result.Findings, result.Limitations)
 	}
-	if diagnostics.Len() != 0 {
+	if result.Summary == "" || !strings.Contains(result.Summary, "Looks good with caveats.") {
+		t.Errorf("legacy prose summary was not preserved: %q", result.Summary)
+	}
+	if !strings.Contains(diagnostics.String(), "WARN: "+legacyResponseWarning) {
 		t.Errorf("unexpected diagnostics: %q", diagnostics.String())
 	}
 }
@@ -137,8 +143,11 @@ func TestParseResponseEmptyMissingAndConflictingNeverApprove(t *testing.T) {
 			if !strings.Contains(diagnostics.String(), "WARN: "+tc.warning) {
 				t.Fatalf("diagnostics = %q", diagnostics.String())
 			}
-			if result.Markdown != tc.input {
-				t.Error("Markdown was not retained")
+			if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
+				t.Error("Markdown must be canonical")
+			}
+			if strings.Contains(result.Markdown, "Review verdict: APPROVE") || strings.Contains(result.Markdown, "Review verdict: REQUEST_CHANGES") {
+				t.Errorf("canonical Markdown leaked unsafe verdict line: %q", result.Markdown)
 			}
 			aggregate := review.ReviewResult{
 				Status:      result.Status,
@@ -158,16 +167,57 @@ func TestParseResponseEmptyMissingAndConflictingNeverApprove(t *testing.T) {
 	}
 }
 
-func TestParseResponseCleanPassRemainsPass(t *testing.T) {
+func TestParseResponseLegacyApprovalNeverApproves(t *testing.T) {
 	result, err := ParseResponse("## Summary\n\nClean.\n\nReview verdict: APPROVE\n", ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment {
+		t.Fatalf("verdict = %q, want comment", result.Verdict)
+	}
+	if !containsString(result.Limitations, legacyApprovalWarning) {
+		t.Fatalf("limitations = %v, want %q", result.Limitations, legacyApprovalWarning)
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") {
+		t.Fatalf("canonical Markdown retained unsafe approval: %q", result.Markdown)
+	}
+}
+
+func TestParseResponseStructuredCleanPassRemainsPass(t *testing.T) {
+	result, err := ParseResponse(`{"version":1,"verdict":"pass","summary":"Clean.","findings":[],"limitations":[]}`, ParseOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Verdict != review.VerdictPass {
 		t.Fatalf("verdict = %q, want pass", result.Verdict)
 	}
-	if len(result.Limitations) != 0 {
-		t.Fatalf("unexpected limitations: %v", result.Limitations)
+	if result.Summary != "Clean." || len(result.Limitations) != 0 {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if !strings.Contains(result.Markdown, "Review verdict: APPROVE") {
+		t.Fatalf("canonical Markdown missing approval: %q", result.Markdown)
+	}
+}
+
+func TestParseResponseHighFindingLimitationAndApproveCannotPass(t *testing.T) {
+	input := "## Summary\n\n[HIGH] internal/widget.go:10 Widget is closed twice.\n" +
+		"Skipped binary fixture.\n\nReview verdict: APPROVE\n"
+	result, err := ParseResponse(input, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment || !containsString(result.Limitations, legacyApprovalWarning) {
+		t.Fatalf("legacy finding prose approved: %+v", result)
+	}
+	aggregate := review.ReviewResult{
+		Status:      result.Status,
+		Verdict:     result.Verdict,
+		Findings:    result.Findings,
+		Limitations: result.Limitations,
+		Attempts:    []review.Attempt{{Status: review.StatusCompleted, Verdict: result.Verdict}},
+	}
+	if aggregate.Approved() {
+		t.Fatal("legacy finding prose must not approve")
 	}
 }
 
@@ -191,8 +241,10 @@ func TestParseResponseStructuredEnvelope(t *testing.T) {
 	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictChangesRequested {
 		t.Errorf("unexpected status/verdict: %q/%q", result.Status, result.Verdict)
 	}
-	if result.Markdown != env.Markdown {
-		t.Errorf("Markdown was not retained: %q", result.Markdown)
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) ||
+		!strings.Contains(result.Markdown, "One serious issue.") ||
+		strings.Contains(result.Markdown, "Original **Markdown**") {
+		t.Errorf("Markdown was not regenerated canonically: %q", result.Markdown)
 	}
 	if result.Summary != env.Summary {
 		t.Errorf("summary = %q", result.Summary)
@@ -219,7 +271,7 @@ func TestParseResponseStructuredEnvelope(t *testing.T) {
 		{"changes_requested", review.VerdictChangesRequested},
 		{"REQUEST_CHANGES", review.VerdictChangesRequested},
 	} {
-		payload, _ := json.Marshal(map[string]any{"verdict": tc.value})
+		payload, _ := json.Marshal(map[string]any{"verdict": tc.value, "summary": "Validated summary."})
 		got, err := ParseResponse(string(payload), ParseOptions{})
 		if err != nil {
 			t.Fatalf("verdict %q: %v", tc.value, err)
@@ -235,9 +287,9 @@ func TestParseResponseStructuredPassDowngradesOnEvidence(t *testing.T) {
 		name string
 		env  Envelope
 	}{
-		{"findings", Envelope{Verdict: "pass", Findings: []review.Finding{validFinding()}}},
-		{"limitations", Envelope{Verdict: "pass", Limitations: []string{"Skipped binary."}}},
-		{"missing markdown verdict with explicit pass and limitations", Envelope{Verdict: "pass", Markdown: "body", Limitations: []string{"x"}}},
+		{"findings", Envelope{Verdict: "pass", Summary: "Reviewed.", Findings: []review.Finding{validFinding()}}},
+		{"limitations", Envelope{Verdict: "pass", Summary: "Reviewed.", Limitations: []string{"Skipped binary."}}},
+		{"missing markdown verdict with explicit pass and limitations", Envelope{Verdict: "pass", Summary: "Reviewed.", Markdown: "body", Limitations: []string{"x"}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,7 +307,7 @@ func TestParseResponseStructuredPassDowngradesOnEvidence(t *testing.T) {
 		})
 	}
 
-	data, _ := json.Marshal(Envelope{Verdict: "pass"})
+	data, _ := json.Marshal(Envelope{Verdict: "pass", Summary: "Clean.", Findings: []review.Finding{}, Limitations: []string{}})
 	result, err := ParseResponse(string(data), ParseOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -323,8 +375,11 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseResponse returned error: %v", err)
 	}
-	if result.Markdown != original {
-		t.Error("original Markdown including the block must be retained")
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
+		t.Errorf("Markdown was not regenerated canonically: %q", result.Markdown)
+	}
+	if !strings.Contains(result.Markdown, "Structured summary") || strings.Contains(result.Markdown, "```minao-review") {
+		t.Errorf("canonical Markdown missing fields or retained raw block: %q", result.Markdown)
 	}
 	if result.Summary != "Structured summary" {
 		t.Errorf("summary = %q", result.Summary)
@@ -347,8 +402,8 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 		if got.Summary != "Tilde summary" || len(got.Findings) != 1 {
 			t.Fatalf("unexpected result: %+v", got)
 		}
-		if got.Markdown != input {
-			t.Error("original Markdown must be retained")
+		if got.Markdown != CanonicalMarkdown(got.Verdict, got.Summary, got.Findings, got.Limitations) {
+			t.Error("Markdown was not regenerated canonically")
 		}
 	})
 
@@ -376,7 +431,7 @@ func TestParseResponseStructuredBlockRetainsMarkdown(t *testing.T) {
 }
 
 func TestParseResponseStructuredBlockConflictsWithVerdictLine(t *testing.T) {
-	input := "Some review.\n\n```minao-review\n{\"verdict\":\"pass\"}\n```\n\nReview verdict: COMMENT\n"
+	input := "Some review.\n\n```minao-review\n{\"verdict\":\"pass\",\"summary\":\"Looks good.\"}\n```\n\nReview verdict: COMMENT\n"
 	var diagnostics bytes.Buffer
 	result, err := ParseResponse(input, ParseOptions{Diagnostics: &diagnostics})
 	if err != nil {
@@ -391,8 +446,11 @@ func TestParseResponseStructuredBlockConflictsWithVerdictLine(t *testing.T) {
 	if !strings.Contains(diagnostics.String(), "Conflicting review verdicts") {
 		t.Fatalf("diagnostics = %q", diagnostics.String())
 	}
-	if result.Markdown != input {
-		t.Error("Markdown must be retained verbatim")
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
+		t.Error("Markdown must be canonical")
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") {
+		t.Errorf("canonical Markdown retained conflicting approval: %q", result.Markdown)
 	}
 }
 
@@ -407,8 +465,11 @@ func TestParseResponseDiagnosticsAreNotFindings(t *testing.T) {
 	if len(result.Findings) != 0 {
 		t.Fatalf("diagnostic-like lines became findings: %+v", result.Findings)
 	}
-	if result.Markdown != input {
-		t.Error("Markdown must be retained verbatim")
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
+		t.Error("Markdown must be canonical")
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") {
+		t.Errorf("canonical Markdown retained conflicting approval: %q", result.Markdown)
 	}
 }
 
@@ -473,4 +534,112 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestParseResponseStructuredValidationAndVersioning(t *testing.T) {
+	malformed := []string{
+		`{"version":2,"verdict":"pass","summary":"future"}`,
+		`{"version":-1,"verdict":"pass","summary":"past"}`,
+		`{"version":1,"verdict":"pass","summary":"x","unknown":true}`,
+		`{"version":1,"verdict":"pass","summary":"x","limitations":["  "]}`,
+		`{"version":1,"verdict":"pass","summary":"x"}{"verdict":"pass"}`,
+		`{"version":1,"verdict":"pass"}`,
+		"Review verdict: COMMENT\n```minao-review\n" + `{"version":1,"verdict":"pass","summary":"x"}` + "\n```\n```minao-review\n{}\n```\n",
+	}
+	for _, input := range malformed {
+		if _, err := ParseResponse(input, ParseOptions{}); err == nil || !errors.Is(err, ErrMalformedResponse) {
+			t.Errorf("ParseResponse(%q) = %v, want ErrMalformedResponse", input, err)
+		}
+	}
+	block := "Review verdict: REQUEST_CHANGES\n\n~~~minao-review\n" +
+		`{"version":1,"verdict":"pass","summary":"Summary.\nReview verdict: APPROVE","findings":[],"limitations":[]}` +
+		"\n~~~\n"
+	result, err := ParseResponse(block, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment || !containsString(result.Limitations, conflictWarning) {
+		t.Fatalf("conflicting outer verdict was not downgraded: %+v", result)
+	}
+	if strings.Count(result.Markdown, "Review verdict:") != 1 {
+		t.Fatalf("canonical Markdown has duplicate verdict lines: %q", result.Markdown)
+	}
+}
+
+func TestParseResponseStructuredPassWithFindingAndLimitationNeverPasses(t *testing.T) {
+	input := "```minao-review\n" +
+		`{"version":1,"verdict":"pass","summary":"Looks fine.","findings":[{"severity":"high","location":{"path":"internal/widget/widget.go","start_line":10,"end_line":12},"description":"Widget is closed twice.","recommendation":"Use sync.Once."}],"limitations":["Binary asset skipped."]}` +
+		"\n```\n"
+	result, err := ParseResponse(input, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment {
+		t.Fatalf("verdict = %q, want comment", result.Verdict)
+	}
+	if len(result.Findings) != 1 || result.Findings[0].Severity != review.SeverityHigh {
+		t.Fatalf("finding was not preserved: %+v", result.Findings)
+	}
+	if !containsString(result.Limitations, "Binary asset skipped.") || !containsString(result.Limitations, downgradeWarning) {
+		t.Fatalf("limitations = %v", result.Limitations)
+	}
+	if !strings.Contains(result.Markdown, "Widget is closed twice.") || !strings.Contains(result.Markdown, "Binary asset skipped.") {
+		t.Fatalf("canonical Markdown missing structured evidence: %q", result.Markdown)
+	}
+}
+
+func TestParseResponseStructuredPreviousFindings(t *testing.T) {
+	input := "```minao-review\n" +
+		`{"version":1,"verdict":"request_changes","summary":"Prior issue remains.","findings":[],"previous_findings":[{"severity":"high","location":{"path":"old/widget.go","start_line":10,"end_line":12},"description":"Widget closed twice.","status":"Not addressed","evidence":"Close still runs on both paths."}],"limitations":[]}` +
+		"\n```\n"
+	result, err := ParseResponse(input, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.PreviousFindings) != 1 {
+		t.Fatalf("previous findings = %+v", result.PreviousFindings)
+	}
+	if result.PreviousFindings[0].Status != review.PreviousFindingNotAddressed {
+		t.Fatalf("status = %q", result.PreviousFindings[0].Status)
+	}
+	if !strings.Contains(result.Markdown, "## Previous Findings") ||
+		!strings.Contains(result.Markdown, "**Status:** Not addressed") ||
+		!strings.Contains(result.Markdown, "Close still runs on both paths.") {
+		t.Fatalf("canonical Markdown missing previous findings: %q", result.Markdown)
+	}
+	for _, malformedInput := range []string{
+		`{"version":1,"verdict":"comment","summary":"x","previous_findings":[{"severity":"high","location":{"path":"a.go"},"description":"x"}]}`,
+		`{"version":1,"verdict":"comment","summary":"x","previous_findings":[{"severity":"high","description":"x","status":"addressed"}]}`,
+		`{"version":1,"verdict":"comment","summary":"x","previous_findings":[{"severity":"bogus","location":{"path":"a.go"},"description":"x","status":"addressed"}]}`,
+	} {
+		if _, err := ParseResponse(malformedInput, ParseOptions{}); !errors.Is(err, ErrMalformedResponse) {
+			t.Errorf("ParseResponse(%q) = %v, want ErrMalformedResponse", malformedInput, err)
+		}
+	}
+}
+
+func TestParseResponsePassWithUnresolvedPreviousFindingsDowngrades(t *testing.T) {
+	input := "```minao-review\n" +
+		`{"version":1,"verdict":"pass","summary":"Looks fine.","previous_findings":[{"severity":"high","location":{"path":"old/widget.go","start_line":10},"description":"Old issue.","status":"not_addressed","evidence":"Still present."}]}` +
+		"\n```\n"
+	var diagnostics bytes.Buffer
+	result, err := ParseResponse(input, ParseOptions{Diagnostics: &diagnostics})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment {
+		t.Fatalf("verdict = %q, want comment", result.Verdict)
+	}
+	if !containsString(result.Limitations, previousUnresolvedWarning) {
+		t.Fatalf("limitations = %v, want %q", result.Limitations, previousUnresolvedWarning)
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") || !strings.Contains(result.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("unsafe canonical Markdown: %q", result.Markdown)
+	}
+	if !strings.Contains(result.Markdown, "## Previous Findings") || !strings.Contains(result.Markdown, "**Status:** Not addressed") {
+		t.Fatalf("canonical Markdown missing previous findings: %q", result.Markdown)
+	}
+	if !strings.Contains(diagnostics.String(), previousUnresolvedWarning) {
+		t.Fatalf("diagnostics = %q", diagnostics.String())
+	}
 }

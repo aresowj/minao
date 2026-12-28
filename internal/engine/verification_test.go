@@ -2,908 +2,394 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/aresowj/minao/internal/output"
-	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
 
+const verificationPath = "internal/widget/widget.go"
+
 func verificationMaterial() review.ReviewContext {
-	diff := "diff --git a/internal/widget/widget.go b/internal/widget/widget.go\n" +
-		"--- a/internal/widget/widget.go\n" +
-		"+++ b/internal/widget/widget.go\n" +
-		"@@ -1,2 +1,4 @@\n" +
-		" line1\n" +
-		"+line2\n" +
-		"+line3\n" +
-		" line4\n"
+	lines := make([]string, 0, 40)
+	for i := 1; i <= 40; i++ {
+		lines = append(lines, fmt.Sprintf("line %d", i))
+	}
 	return review.ReviewContext{
 		Text: []review.LabeledText{
-			{Label: "git:changed-files", Text: "internal/widget/widget.go"},
-			{Label: "git:diff", Text: diff},
+			{Label: verificationPath, Text: strings.Join(lines, "\n") + "\n"},
+			{Label: "pr:previous-review", Text: "`" + verificationPath + "`"},
 		},
-		Git: &review.GitScope{BaseSHA: testBaseSHA, HeadSHA: testHeadSHA},
 	}
 }
 
-func verificationFinding(line int, description string) review.Finding {
+func verificationFinding(line int, severity review.Severity, description string) review.Finding {
 	return review.Finding{
-		Severity:           review.SeverityHigh,
-		Location:           review.Location{Path: "internal/widget/widget.go", StartLine: line, EndLine: line},
-		Description:        description,
-		Evidence:           "pinned diff adds the defective line",
-		Impact:             "handler panics or leaks data",
-		Confidence:         review.ConfidenceHigh,
-		Remediation:        "add a guard and test",
-		VerificationStatus: review.VerificationStatusCandidate,
+		Severity:       severity,
+		Location:       review.Location{Path: verificationPath, StartLine: line, EndLine: line},
+		Description:    description,
+		Recommendation: "add a guard",
 	}
 }
 
-func envelopeResult(env output.Envelope) review.ExecutionResult {
-	data, err := json.Marshal(env)
-	if err != nil {
-		panic(err)
-	}
+func structuredResult(verdict review.Verdict, summary string, findings []review.Finding, limitations []string, previous []review.PreviousFinding) review.ExecutionResult {
 	return review.ExecutionResult{
-		Status:   review.StatusCompleted,
-		Markdown: "```minao-review\n" + string(data) + "\n```",
+		Status:           review.StatusCompleted,
+		ResponseFormat:   review.ResponseFormatStructured,
+		Verdict:          verdict,
+		Summary:          summary,
+		Findings:         findings,
+		PreviousFindings: previous,
+		Limitations:      limitations,
 	}
 }
 
-func callKind(request review.ExecutionRequest) string {
-	switch {
-	case strings.Contains(request.Instructions, "## Finding Verification Task"):
-		return "verify"
-	case strings.Contains(request.Instructions, "### Specialist Role: correctness"):
-		return "specialist:correctness"
-	case strings.Contains(request.Instructions, "### Specialist Role: security"):
-		return "specialist:security"
-	case strings.Contains(request.Instructions, "### Specialist Role: tests-regressions"):
-		return "specialist:tests-regressions"
-	case strings.Contains(request.Instructions, "## Finding Verification Mode: fast"):
-		return "fast"
-	case strings.Contains(request.Instructions, "## Finding Verification Mode: standard"):
-		return "standard"
-	default:
-		return "legacy"
-	}
+func isVerificationRequest(request review.ExecutionRequest) bool {
+	return strings.Contains(request.Instructions, "## Independent Verification Task")
 }
 
-func verificationEngine(t *testing.T, backend *fakeBackend, contextData review.ReviewContext, publisher review.Publisher) *Engine {
+func testVerificationEngine(t *testing.T, backend review.Backend, opts Options) *Engine {
 	t.Helper()
-	opts := Options{
-		Registry:  mustDefaultRegistry(t),
-		Discovery: okDiscovery(t),
-		Source:    &fakeSource{context: contextData},
-		Backends:  map[string]review.Backend{"deepseek": backend},
-		Publisher: publisher,
+	if opts.Registry == nil {
+		opts.Registry = mustDefaultRegistry(t)
+	}
+	if opts.Discovery == nil {
+		opts.Discovery = okDiscovery(t)
+	}
+	if opts.Source == nil {
+		opts.Source = &fakeSource{context: verificationMaterial()}
+	}
+	if opts.Backends == nil {
+		opts.Backends = map[string]review.Backend{"deepseek": backend}
 	}
 	return mustEngine(t, opts)
 }
 
-func stdRunOptions(mode review.VerificationMode) RunOptions {
+func verificationRunOptions(enable bool) RunOptions {
 	return RunOptions{
 		ExplicitProvider: "deepseek",
 		ExplicitModel:    "deepseek/deepseek-flash",
-		VerificationMode: mode,
+		VerifyFindings:   enable,
 	}
 }
 
-func TestLegacyModeMakesNoExtraCallsAndHasNoModeGuidance(t *testing.T) {
+func TestVerificationDefaultKeepsOneCall(t *testing.T) {
 	backend := &fakeBackend{
 		id: "opencode",
 		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-			return review.ExecutionResult{Status: review.StatusCompleted, Verdict: review.VerdictPass, Markdown: "Review verdict: APPROVE\n"}, nil
+			return structuredResult(review.VerdictChangesRequested, "Issue.", []review.Finding{
+				verificationFinding(2, review.SeverityHigh, "nil map write"),
+			}, nil, nil), nil
 		},
 	}
-	engine := verificationEngine(t, backend, verificationMaterial(), nil)
-	outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(""), nil)
+	engine := testVerificationEngine(t, backend, Options{})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(false), nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if backend.callCount() != 1 || outcome.Result.Verdict != review.VerdictPass || !outcome.Result.Approved() {
-		t.Fatalf("calls=%d result=%+v", backend.callCount(), outcome.Result)
+	if backend.callCount() != 1 || len(outcome.Result.Attempts) != 1 {
+		t.Fatalf("calls=%d attempts=%d, want 1/1", backend.callCount(), len(outcome.Result.Attempts))
 	}
-	if outcome.Result.VerificationMode != "" {
-		t.Fatalf("verification mode = %q, want empty", outcome.Result.VerificationMode)
+	if len(outcome.Result.Findings) != 1 || outcome.Result.Verdict != review.VerdictChangesRequested {
+		t.Fatalf("result = %+v", outcome.Result)
 	}
-	if strings.Contains(backend.captured()[0].Instructions, "Finding Verification Mode") {
-		t.Fatal("legacy prompt unexpectedly included verification guidance")
+	if isVerificationRequest(backend.captured()[0]) {
+		t.Fatal("default prompt unexpectedly requested verification")
 	}
 }
 
-func TestFastModeSingleReviewAndDeterministicValidation(t *testing.T) {
-	t.Run("deterministic valid finding with no extra call", func(t *testing.T) {
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				return envelopeResult(output.Envelope{
-					Verdict:  "changes_requested",
-					Summary:  "One issue.",
-					Findings: []review.Finding{verificationFinding(2, "nil map write")},
-				}), nil
-			},
-		}
-		publisher := &fakePublisher{}
-		engine := verificationEngine(t, backend, verificationMaterial(), publisher)
-		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
-			ExplicitProvider: "deepseek",
-			ExplicitModel:    "deepseek/deepseek-flash",
-			VerificationMode: review.VerificationModeFast,
-			AuthorizePublish: true,
-		}, nil)
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if backend.callCount() != 1 || len(outcome.Result.Attempts) != 1 {
-			t.Fatalf("calls=%d attempts=%d, want 1/1", backend.callCount(), len(outcome.Result.Attempts))
-		}
-		if callKind(backend.captured()[0]) != "fast" {
-			t.Fatalf("primary prompt kind = %q", callKind(backend.captured()[0]))
-		}
-		if outcome.Result.VerificationMode != review.VerificationModeFast {
-			t.Fatalf("result mode = %q", outcome.Result.VerificationMode)
-		}
-		if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusDeterministic {
-			t.Fatalf("findings = %+v", outcome.Result.Findings)
-		}
-		if outcome.Result.Findings[0].Evidence == "" || outcome.Result.Findings[0].Impact == "" ||
-			outcome.Result.Findings[0].Confidence != review.ConfidenceHigh ||
-			outcome.Result.Findings[0].Remediation == "" {
-			t.Fatalf("detail fields were not preserved: %+v", outcome.Result.Findings[0])
-		}
-		if outcome.Result.Verdict != review.VerdictChangesRequested || outcome.Result.Markdown != "" {
-			t.Fatalf("verdict/markdown = %q/%q", outcome.Result.Verdict, outcome.Result.Markdown)
-		}
-		if publisher.callCount() != 1 || len(publisher.results[0].Findings) != 1 {
-			t.Fatalf("publisher calls=%d results=%+v", publisher.callCount(), publisher.results)
-		}
-	})
-
-	t.Run("unverifiable candidate preserved with unverified status", func(t *testing.T) {
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				return envelopeResult(output.Envelope{
-					Verdict: "changes_requested",
-					Summary: "Candidate outside pinned scope.",
-					Findings: []review.Finding{
-						verificationFinding(1, "unchanged context line"),
-					},
-				}), nil
-			},
-		}
-		engine := verificationEngine(t, backend, verificationMaterial(), nil)
-		outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeFast), nil)
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if backend.callCount() != 1 {
-			t.Fatalf("calls = %d, want 1", backend.callCount())
-		}
-		if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusUnverified {
-			t.Fatalf("findings = %+v", outcome.Result.Findings)
-		}
-		if !strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), "not in the changed lines") {
-			t.Fatalf("limitations = %v", outcome.Result.Limitations)
-		}
-		if outcome.Result.Approved() {
-			t.Fatal("unverified finding must never approve")
-		}
-	})
-
-	t.Run("clean structured pass approves in one call", func(t *testing.T) {
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				return envelopeResult(output.Envelope{Verdict: "pass", Summary: "No issues."}), nil
-			},
-		}
-		engine := verificationEngine(t, backend, verificationMaterial(), nil)
-		outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeFast), nil)
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if backend.callCount() != 1 || outcome.Result.Verdict != review.VerdictPass || !outcome.Result.Approved() {
-			t.Fatalf("calls=%d result=%+v", backend.callCount(), outcome.Result)
-		}
-	})
-
-	t.Run("clean markdown pass without required envelope is limited", func(t *testing.T) {
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				return review.ExecutionResult{Status: review.StatusCompleted, Verdict: review.VerdictPass, Markdown: "Review verdict: APPROVE\n"}, nil
-			},
-		}
-		engine := verificationEngine(t, backend, verificationMaterial(), nil)
-		outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeFast), nil)
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if outcome.Result.Verdict != review.VerdictPass && outcome.Result.Verdict != review.VerdictComment {
-			t.Fatalf("verdict = %q", outcome.Result.Verdict)
-		}
-		if outcome.Result.Approved() || !strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), "structured minao-review envelope") {
-			t.Fatalf("result = %+v", outcome.Result)
-		}
-	})
-}
-
-func TestStandardModeIndependentVerificationRefutesAndPublishesOnce(t *testing.T) {
-	f1 := verificationFinding(2, "nil map write")
-	f2 := verificationFinding(3, "secret leaked in error log")
-	verified := f1
-	verified.VerificationStatus = review.VerificationStatusVerified
-	verified.Evidence = "verifier confirmed the nil map write at line 2"
-	refuted := f2
-	refuted.VerificationStatus = review.VerificationStatusRefuted
-	refuted.Evidence = "the logger redacts secrets before writing"
-
-	var verifyRequest review.ExecutionRequest
+func TestVerificationOptInRefutesWithCounterevidenceAndPreservesPrevious(t *testing.T) {
+	previous := []review.PreviousFinding{{
+		Severity:    review.SeverityMedium,
+		Location:    review.Location{Path: verificationPath, StartLine: 1, EndLine: 1},
+		Description: "previous issue",
+		Status:      review.PreviousFindingAddressed,
+		Evidence:    "fixed",
+	}}
+	mainFindings := []review.Finding{
+		verificationFinding(2, review.SeverityHigh, "nil map write"),
+		verificationFinding(3, review.SeverityLow, "style note"),
+	}
 	backend := &fakeBackend{
 		id: "opencode",
 		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			switch callKind(request) {
-			case "standard":
-				return envelopeResult(output.Envelope{
-					Verdict:  "changes_requested",
-					Summary:  "Two candidates.",
-					Findings: []review.Finding{f1, f2},
-				}), nil
-			case "verify":
-				verifyRequest = request
-				return envelopeResult(output.Envelope{
-					Verdict:  "comment",
-					Summary:  "One confirmed, one refuted.",
-					Findings: []review.Finding{verified, refuted},
-				}), nil
-			default:
-				t.Fatalf("unexpected call kind %q", callKind(request))
-				return review.ExecutionResult{}, nil
+			if isVerificationRequest(request) {
+				return structuredResult(review.VerdictComment, "Refuted.", nil,
+					[]string{"Refuted candidate 1: a focused test covers this path"}, nil), nil
 			}
+			return structuredResult(review.VerdictComment, "Issues.", mainFindings, nil, previous), nil
 		},
 	}
-	publisher := &fakePublisher{}
-	engine := verificationEngine(t, backend, verificationMaterial(), publisher)
-	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
-		ExplicitProvider: "deepseek",
-		ExplicitModel:    "deepseek/deepseek-flash",
-		VerificationMode: review.VerificationModeStandard,
-		AuthorizePublish: true,
-	}, nil)
+	engine := testVerificationEngine(t, backend, Options{})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if backend.callCount() != 2 {
-		t.Fatalf("backend calls = %d, want 2", backend.callCount())
+	if backend.callCount() != 2 || len(outcome.Result.Attempts) != 2 {
+		t.Fatalf("calls=%d attempts=%d, want 2/2", backend.callCount(), len(outcome.Result.Attempts))
 	}
-	if verifyRequest.Instructions == "" || !strings.Contains(verifyRequest.Instructions, "Finding Verification Task") {
-		t.Fatalf("verifier prompt = %q", verifyRequest.Instructions)
+	requests := backend.captured()
+	if !isVerificationRequest(requests[1]) || requests[1].RequestID != sampleRequest().ID+"-verify" {
+		t.Fatalf("verification request = id %q", requests[1].RequestID)
 	}
-	foundCandidates := false
-	for _, block := range verifyRequest.Context.Text {
-		if block.Label == "verification:candidates" && strings.Contains(block.Text, "nil map write") && strings.Contains(block.Text, "secret leaked") {
-			foundCandidates = true
+	candidatesFound := false
+	for _, block := range requests[1].Context.Text {
+		if block.Label == "verification:candidates" && strings.Contains(block.Text, `"candidate": 1`) {
+			candidatesFound = true
 		}
 	}
-	if !foundCandidates {
-		t.Fatalf("verifier context missing candidate block: %+v", verifyRequest.Context.Text)
+	if !candidatesFound {
+		t.Fatalf("verification request missing candidate payload: %+v", requests[1].Context.Text)
 	}
-	if len(outcome.Result.Findings) != 1 {
-		t.Fatalf("final findings = %+v", outcome.Result.Findings)
+	if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].Description != "style note" {
+		t.Fatalf("findings = %+v", outcome.Result.Findings)
 	}
-	final := outcome.Result.Findings[0]
-	if final.Description != f1.Description || final.VerificationStatus != review.VerificationStatusVerified {
-		t.Fatalf("final finding = %+v", final)
+	if len(outcome.Result.PreviousFindings) != 1 || outcome.Result.PreviousFindings[0].Status != review.PreviousFindingAddressed {
+		t.Fatalf("previous findings = %+v", outcome.Result.PreviousFindings)
 	}
-	if !strings.Contains(final.Evidence, "verifier confirmed") {
-		t.Fatalf("final evidence = %q", final.Evidence)
-	}
-	if outcome.Result.Verdict != review.VerdictChangesRequested {
-		t.Fatalf("verdict = %q", outcome.Result.Verdict)
-	}
-	if outcome.Result.VerificationMode != review.VerificationModeStandard {
-		t.Fatalf("verification mode = %q", outcome.Result.VerificationMode)
-	}
-	if len(outcome.Result.Attempts) != 2 || outcome.Result.Attempts[1].Status != review.StatusCompleted {
-		t.Fatalf("attempts = %+v", outcome.Result.Attempts)
-	}
-	if publisher.callCount() != 1 || len(publisher.results) != 1 || len(publisher.results[0].Findings) != 1 {
-		t.Fatalf("publisher calls=%d results=%+v", publisher.callCount(), publisher.results)
-	}
-	if outcome.Result.Markdown != "" {
-		t.Fatalf("verification result retained raw markdown: %q", outcome.Result.Markdown)
+	for _, limitation := range outcome.Result.Limitations {
+		if strings.Contains(limitation, "Refuted candidate") {
+			t.Fatalf("internal refutation leaked into limitations: %q", limitation)
+		}
 	}
 }
 
-func TestStandardModeAllRefutedApprovesAndUncertainPreservesConcern(t *testing.T) {
-	t.Run("all refuted becomes pass", func(t *testing.T) {
-		f1 := verificationFinding(2, "false positive")
-		refuted := f1
-		refuted.VerificationStatus = review.VerificationStatusRefuted
-		refuted.Evidence = "the call is guarded by an early return"
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-				if callKind(request) == "verify" {
-					return envelopeResult(output.Envelope{Verdict: "pass", Summary: "Refuted.", Findings: []review.Finding{refuted}}), nil
-				}
-				return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
-			},
-		}
-		engine := verificationEngine(t, backend, verificationMaterial(), nil)
-		outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeStandard), nil)
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if outcome.Result.Verdict != review.VerdictPass || !outcome.Result.Approved() || len(outcome.Result.Findings) != 0 {
-			t.Fatalf("result = %+v", outcome.Result)
-		}
-		if len(outcome.Result.Limitations) != 0 {
-			t.Fatalf("limitations = %v", outcome.Result.Limitations)
-		}
-	})
-
-	t.Run("uncertain keeps finding and blocks approval", func(t *testing.T) {
-		f1 := verificationFinding(2, "uncertain issue")
-		uncertain := f1
-		uncertain.VerificationStatus = review.VerificationStatusUncertain
-		uncertain.Evidence = "material was insufficient to confirm"
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-				if callKind(request) == "verify" {
-					return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Uncertain.", Findings: []review.Finding{uncertain}}), nil
-				}
-				return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
-			},
-		}
-		engine := verificationEngine(t, backend, verificationMaterial(), nil)
-		outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeStandard), nil)
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusUncertain {
-			t.Fatalf("findings = %+v", outcome.Result.Findings)
-		}
-		if outcome.Result.Verdict != review.VerdictChangesRequested || outcome.Result.Approved() {
-			t.Fatalf("result = %+v", outcome.Result)
-		}
-	})
-}
-
-func TestIncompleteVerificationPreservesUnresolvedCandidates(t *testing.T) {
-	cases := []struct {
-		name     string
-		verifier func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error)
-		wantText string
-		wantFind int
-	}{
-		{
-			name: "backend failure",
-			verifier: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				return review.ExecutionResult{}, errors.New("verification provider failed")
-			},
-			wantText: "Independent verification did not complete",
-			wantFind: 1,
-		},
-		{
-			name: "malformed response",
-			verifier: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				return review.ExecutionResult{Status: review.StatusCompleted, Markdown: "```minao-review\n{\"verdict\":\n```"}, nil
-			},
-			wantText: "Independent verification did not complete",
-			wantFind: 1,
-		},
-		{
-			name: "missing decision",
-			verifier: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				return envelopeResult(output.Envelope{Verdict: "comment", Summary: "No decisions.", Limitations: nil}), nil
-			},
-			wantText: "unresolved",
-			wantFind: 1,
+func TestVerificationOptInVerifiesKeptCandidateAndAttemptCounts(t *testing.T) {
+	finding := verificationFinding(2, review.SeverityHigh, "nil map write")
+	backend := &fakeBackend{
+		id: "opencode",
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			if isVerificationRequest(request) {
+				return structuredResult(review.VerdictComment, "Confirmed.", []review.Finding{finding}, nil, nil), nil
+			}
+			return structuredResult(review.VerdictChangesRequested, "Issue.", []review.Finding{finding}, nil, nil), nil
 		},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f1 := verificationFinding(2, "candidate issue")
+	engine := testVerificationEngine(t, backend, Options{})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if backend.callCount() != 2 || len(outcome.Result.Attempts) != 2 {
+		t.Fatalf("calls=%d attempts=%d", backend.callCount(), len(outcome.Result.Attempts))
+	}
+	if outcome.Result.Attempts[1].Status != review.StatusCompleted || len(outcome.Result.Findings) != 1 {
+		t.Fatalf("attempts=%+v findings=%+v", outcome.Result.Attempts, outcome.Result.Findings)
+	}
+}
+
+func TestVerificationSkipsCallWhenNoSignificantFindings(t *testing.T) {
+	backend := &fakeBackend{
+		id: "opencode",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return structuredResult(review.VerdictComment, "Minor.", []review.Finding{
+				verificationFinding(2, review.SeverityLow, "style note"),
+			}, nil, nil), nil
+		},
+	}
+	engine := testVerificationEngine(t, backend, Options{})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if backend.callCount() != 1 || len(outcome.Result.Attempts) != 1 || len(outcome.Result.Findings) != 1 {
+		t.Fatalf("calls=%d attempts=%d findings=%+v", backend.callCount(), len(outcome.Result.Attempts), outcome.Result.Findings)
+	}
+}
+
+func TestVerificationFailsClosedOnIncompleteVerification(t *testing.T) {
+	mainFinding := verificationFinding(2, review.SeverityHigh, "nil map write")
+	cases := map[string]func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error){
+		"call error": func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{}, errors.New("verification backend failed")
+		},
+		"malformed response": func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{Status: review.StatusCompleted, Markdown: "not a structured review"}, nil
+		},
+		"missing decision": func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return structuredResult(review.VerdictComment, "Done.", nil, nil, nil), nil
+		},
+		"extra limitation": func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return structuredResult(review.VerdictComment, "Done.", []review.Finding{mainFinding},
+				[]string{"could not inspect a file"}, nil), nil
+		},
+	}
+	for name, verifyResponse := range cases {
+		t.Run(name, func(t *testing.T) {
 			backend := &fakeBackend{
 				id: "opencode",
-				execute: func(ctx context.Context, request review.ExecutionRequest, observer review.Observer) (review.ExecutionResult, error) {
-					if callKind(request) == "verify" {
-						return tc.verifier(ctx, request, observer)
+				execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+					if isVerificationRequest(request) {
+						return verifyResponse(context.Background(), request, nil)
 					}
-					return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
+					return structuredResult(review.VerdictComment, "Issue.", []review.Finding{mainFinding}, nil, nil), nil
 				},
 			}
-			engine := verificationEngine(t, backend, verificationMaterial(), nil)
-			outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeStandard), nil)
+			engine := testVerificationEngine(t, backend, Options{})
+			outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
-			if len(outcome.Result.Findings) != tc.wantFind || outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusUnverified {
-				t.Fatalf("findings = %+v", outcome.Result.Findings)
+			if backend.callCount() != 2 || len(outcome.Result.Attempts) != 2 {
+				t.Fatalf("calls=%d attempts=%d", backend.callCount(), len(outcome.Result.Attempts))
 			}
-			if !strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), tc.wantText) {
-				t.Fatalf("limitations = %v, want %q", outcome.Result.Limitations, tc.wantText)
+			if outcome.Result.Attempts[1].Status != review.StatusFailed {
+				t.Fatalf("verification attempt = %+v", outcome.Result.Attempts[1])
 			}
-			if outcome.Result.Verdict != review.VerdictChangesRequested || outcome.Result.Approved() {
-				t.Fatalf("result = %+v", outcome.Result)
+			if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].Description != mainFinding.Description {
+				t.Fatalf("findings were dropped or changed: %+v", outcome.Result.Findings)
 			}
-			if backend.callCount() != 2 {
-				t.Fatalf("calls = %d, want 2", backend.callCount())
+			foundLimitation := false
+			for _, limitation := range outcome.Result.Limitations {
+				if strings.Contains(limitation, "Independent verification did not complete") {
+					foundLimitation = true
+				}
+			}
+			if !foundLimitation || outcome.Result.Approved() {
+				t.Fatalf("result not fail-closed: %+v", outcome.Result)
 			}
 		})
 	}
 }
 
-func TestVerificationRespectsCancellationAndBudgets(t *testing.T) {
-	t.Run("parent cancellation stops verification immediately", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		f1 := verificationFinding(2, "candidate issue")
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(execCtx context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-				if callKind(request) == "verify" {
-					cancel()
-					<-execCtx.Done()
-					return review.ExecutionResult{}, execCtx.Err()
-				}
-				return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
-			},
-		}
-		publisher := &fakePublisher{}
-		engine := verificationEngine(t, backend, verificationMaterial(), publisher)
-		outcome, err := engine.Run(ctx, sampleRequest(), RunOptions{
-			ExplicitProvider: "deepseek",
-			ExplicitModel:    "deepseek/deepseek-flash",
-			VerificationMode: review.VerificationModeStandard,
-			AuthorizePublish: true,
-		}, nil)
-		if err == nil || review.ErrorClassOf(err) != review.ClassCanceled {
-			t.Fatalf("err = %v (class %s)", err, review.ErrorClassOf(err))
-		}
-		if outcome.Result.Status != review.StatusFailed || outcome.Result.Approved() {
-			t.Fatalf("result = %+v", outcome.Result)
-		}
-		if backend.callCount() != 2 {
-			t.Fatalf("calls = %d, want 2 (no further calls after cancel)", backend.callCount())
-		}
-		if len(outcome.Result.Attempts) != 2 || outcome.Result.Attempts[1].Status != review.StatusFailed {
-			t.Fatalf("attempts = %+v", outcome.Result.Attempts)
-		}
-		if publisher.callCount() != 0 {
-			t.Fatalf("canceled run published %d times", publisher.callCount())
-		}
-	})
-
-	t.Run("step budget exhaustion skips verifier and preserves unverified finding", func(t *testing.T) {
-		clock := newFakeClock()
-		f1 := verificationFinding(2, "candidate issue")
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
-				clock.Advance(91 * time.Second)
-				return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
-			},
-		}
-		engine := verificationEngine(t, backend, verificationMaterial(), nil)
-		engine.clock = clock
-		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
-			ExplicitProvider: "deepseek",
-			ExplicitModel:    "deepseek/deepseek-flash",
-			VerificationMode: review.VerificationModeStandard,
-			StepBudget:       StepBudgetReserve + MinimumAttemptBudget + 30*time.Second,
-		}, nil)
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-		if backend.callCount() != 1 {
-			t.Fatalf("calls = %d, want 1 (no room for verifier)", backend.callCount())
-		}
-		if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusUnverified {
-			t.Fatalf("findings = %+v", outcome.Result.Findings)
-		}
-		if !strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), "budget") {
-			t.Fatalf("limitations = %v", outcome.Result.Limitations)
-		}
-		if outcome.Result.Verdict != review.VerdictChangesRequested || outcome.Result.Approved() {
-			t.Fatalf("result = %+v", outcome.Result)
-		}
-	})
-
-	t.Run("logical total budget deadline during verification fails closed", func(t *testing.T) {
-		clock := newFakeClock()
-		reg := mustDefaultRegistry(t)
-		profile := resolvedTestProfile(t, reg, provider.ReviewProfile{
-			Provider:           "deepseek",
-			Model:              "deepseek/deepseek-flash",
-			FallbackList:       []provider.FallbackEntry{},
-			TotalBudgetSeconds: 100,
-		})
-		f1 := verificationFinding(2, "candidate issue")
-		backend := &fakeBackend{
-			id: "opencode",
-			execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-				if callKind(request) == "verify" {
-					clock.Advance(20 * time.Second)
-					return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Done."}), nil
-				}
-				clock.Advance(90 * time.Second)
-				return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
-			},
-		}
-		engine := mustEngine(t, Options{
-			Registry:  reg,
-			Discovery: okDiscovery(t),
-			Source:    &fakeSource{context: verificationMaterial()},
-			Backends:  map[string]review.Backend{"deepseek": backend},
-			Profile:   &profile,
-			Clock:     clock,
-		})
-		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
-			VerificationMode: review.VerificationModeStandard,
-		}, nil)
-		if err == nil || review.ErrorClassOf(err) != review.ClassTimeout {
-			t.Fatalf("err = %v (class %s)", err, review.ErrorClassOf(err))
-		}
-		if outcome.Result.Status != review.StatusFailed || outcome.Result.Approved() {
-			t.Fatalf("result = %+v", outcome.Result)
-		}
-		if backend.callCount() != 2 {
-			t.Fatalf("calls = %d, want 2", backend.callCount())
-		}
-		if len(outcome.Result.Attempts) != 2 || !strings.Contains(outcome.Result.Attempts[1].Reason, "deadline") {
-			t.Fatalf("attempts = %+v", outcome.Result.Attempts)
-		}
-	})
-}
-
-func TestDeepModeSpecialistsDeduplicateAndVerify(t *testing.T) {
-	a := verificationFinding(2, "nil map write in handler")
-	a2 := verificationFinding(2, "nil map write in handler path")
-	c := verificationFinding(3, "secret leaked in error log")
-	verifiedA := a
-	verifiedA.VerificationStatus = review.VerificationStatusVerified
-	verifiedA.Evidence = "verifier confirmed nil map write"
-	verifiedC := c
-	verifiedC.VerificationStatus = review.VerificationStatusVerified
-	verifiedC.Evidence = "verifier confirmed secret log"
-
-	var verifyRequest review.ExecutionRequest
-	var kinds []string
+func TestVerificationBoundsCandidates(t *testing.T) {
+	mainFindings := make([]review.Finding, 0, 17)
+	for i := 1; i <= 17; i++ {
+		mainFindings = append(mainFindings, verificationFinding(i, review.SeverityHigh, fmt.Sprintf("issue %d", i)))
+	}
 	backend := &fakeBackend{
 		id: "opencode",
 		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			kind := callKind(request)
-			kinds = append(kinds, kind)
-			switch kind {
-			case "specialist:correctness":
-				return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Correctness summary.", Findings: []review.Finding{a}}), nil
-			case "specialist:security":
-				return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Security summary.", Findings: []review.Finding{a2, c}}), nil
-			case "specialist:tests-regressions":
-				return envelopeResult(output.Envelope{Verdict: "pass", Summary: "Tests summary."}), nil
-			case "verify":
-				verifyRequest = request
-				return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Verified.", Findings: []review.Finding{verifiedA, verifiedC}}), nil
-			default:
-				t.Fatalf("unexpected call kind %q", kind)
-				return review.ExecutionResult{}, nil
+			if isVerificationRequest(request) {
+				return structuredResult(review.VerdictComment, "Verified.", mainFindings[:16], nil, nil), nil
 			}
+			return structuredResult(review.VerdictChangesRequested, "Many issues.", mainFindings, nil, nil), nil
 		},
 	}
-	publisher := &fakePublisher{}
-	engine := verificationEngine(t, backend, verificationMaterial(), publisher)
-	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
-		ExplicitProvider: "deepseek",
-		ExplicitModel:    "deepseek/deepseek-flash",
-		VerificationMode: review.VerificationModeDeep,
-		AuthorizePublish: true,
-	}, nil)
+	engine := testVerificationEngine(t, backend, Options{})
+	outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	wantKinds := []string{"specialist:correctness", "specialist:security", "specialist:tests-regressions", "verify"}
-	if len(kinds) != len(wantKinds) {
-		t.Fatalf("kinds = %v, want %v", kinds, wantKinds)
+	if backend.callCount() != 2 || len(outcome.Result.Findings) != 17 {
+		t.Fatalf("calls=%d findings=%d", backend.callCount(), len(outcome.Result.Findings))
 	}
-	for i := range wantKinds {
-		if kinds[i] != wantKinds[i] {
-			t.Fatalf("kinds = %v, want %v", kinds, wantKinds)
+	foundLimit := false
+	for _, limitation := range outcome.Result.Limitations {
+		if strings.Contains(limitation, "beyond the 16-candidate limit") {
+			foundLimit = true
 		}
 	}
-	var candidatePayload string
-	for _, block := range verifyRequest.Context.Text {
-		if block.Label == "verification:candidates" {
-			candidatePayload = block.Text
-		}
-	}
-	var candidates []map[string]any
-	if err := json.Unmarshal([]byte(candidatePayload), &candidates); err != nil {
-		t.Fatalf("candidate payload invalid: %v\n%s", err, candidatePayload)
-	}
-	if len(candidates) != 2 {
-		t.Fatalf("deduplicated candidates = %d, want 2: %s", len(candidates), candidatePayload)
-	}
-	if len(outcome.Result.Findings) != 2 {
-		t.Fatalf("final findings = %+v", outcome.Result.Findings)
-	}
-	for _, finding := range outcome.Result.Findings {
-		if finding.VerificationStatus != review.VerificationStatusVerified {
-			t.Fatalf("finding not verified: %+v", finding)
-		}
-	}
-	if !strings.Contains(outcome.Result.Summary, "Correctness summary.") ||
-		!strings.Contains(outcome.Result.Summary, "Security summary.") ||
-		!strings.Contains(outcome.Result.Summary, "Tests summary.") {
-		t.Fatalf("summary = %q", outcome.Result.Summary)
-	}
-	if outcome.Result.Verdict != review.VerdictChangesRequested {
-		t.Fatalf("verdict = %q", outcome.Result.Verdict)
-	}
-	if len(outcome.Result.Attempts) != 4 {
-		t.Fatalf("attempts = %d, want 4: %+v", len(outcome.Result.Attempts), outcome.Result.Attempts)
-	}
-	if publisher.callCount() != 1 {
-		t.Fatalf("publisher calls = %d, want 1", publisher.callCount())
+	if !foundLimit {
+		t.Fatalf("limitations = %+v", outcome.Result.Limitations)
 	}
 }
 
-func TestDeepModeIncompleteSpecialistCoveragePreventsApproval(t *testing.T) {
-	backend := &fakeBackend{
+func TestVerificationRequiresReadOnlyBackendAndSeparateAutoFixResolver(t *testing.T) {
+	primary := &fakeBackend{
 		id: "opencode",
-		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			switch callKind(request) {
-			case "specialist:correctness":
-				return envelopeResult(output.Envelope{Verdict: "pass", Summary: "Correctness clean."}), nil
-			case "specialist:security":
-				return review.ExecutionResult{}, errors.New("security specialist failed")
-			case "specialist:tests-regressions":
-				return envelopeResult(output.Envelope{Verdict: "pass", Summary: "Tests clean."}), nil
-			default:
-				t.Fatalf("unexpected call kind %q", callKind(request))
-				return review.ExecutionResult{}, nil
-			}
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return structuredResult(review.VerdictComment, "Issue.", []review.Finding{
+				verificationFinding(2, review.SeverityHigh, "nil map write"),
+			}, nil, nil), nil
 		},
 	}
-	engine := verificationEngine(t, backend, verificationMaterial(), nil)
-	outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeDeep), nil)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if backend.callCount() != 3 {
-		t.Fatalf("calls = %d, want 3 (no verifier call without candidates)", backend.callCount())
-	}
-	if !strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), `Deep specialist review (security) did not complete`) {
-		t.Fatalf("limitations = %v", outcome.Result.Limitations)
-	}
-	if outcome.Result.Verdict != review.VerdictComment || outcome.Result.Approved() {
-		t.Fatalf("result = %+v", outcome.Result)
-	}
-}
-
-func TestVerificationUsesReadOnlyResolverForAutofix(t *testing.T) {
-	workspace := t.TempDir()
-	material := verificationMaterial()
-	material.Workspace = workspace
-	grant := policyGrantForTest()
-	f1 := verificationFinding(2, "candidate issue")
-	verified := f1
-	verified.VerificationStatus = review.VerificationStatusVerified
-	verified.Evidence = "read-only verifier confirmed"
-
-	writable := &fakeBackend{
-		id:   "opencode",
-		caps: review.Capabilities{ReadOnly: false, NetworkAccess: true, MaxInputBytes: 1 << 20, MaxTimeoutSeconds: 1200},
-		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			if callKind(request) == "verify" {
-				t.Fatal("writable backend received verification call")
-			}
-			return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
-		},
-	}
-	readOnly := &fakeBackend{
-		id: "opencode",
-		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			if callKind(request) != "verify" {
-				t.Fatalf("read-only backend received non-verification call %q", callKind(request))
-			}
-			return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Verified.", Findings: []review.Finding{verified}}), nil
-		},
-	}
-	engine := mustEngine(t, Options{
-		Registry:  mustDefaultRegistry(t),
-		Discovery: okDiscovery(t),
-		Source:    &fakeSource{context: material},
-		BackendFor: func(provider.ResolvedProvider, string) (review.Backend, error) {
-			return writable, nil
-		},
-		BackendForReadOnly: func(provider.ResolvedProvider, string) (review.Backend, error) {
-			return readOnly, nil
+	nonReadOnlyCalls := 0
+	engine := testVerificationEngine(t, primary, Options{
+		BackendForReadOnly: func(_ provider.ResolvedProvider, _ string) (review.Backend, error) {
+			nonReadOnlyCalls++
+			return &fakeBackend{
+				id:   "opencode",
+				caps: review.Capabilities{ReadOnly: false, MaxInputBytes: 1 << 20, MaxTimeoutSeconds: 1200},
+				execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+					return structuredResult(review.VerdictComment, "Unexpected.", nil, nil, nil), nil
+				},
+			}, nil
 		},
 	})
-	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
-		ExplicitProvider: "deepseek",
-		ExplicitModel:    "deepseek/deepseek-flash",
-		VerificationMode: review.VerificationModeStandard,
-		AutoFix:          true,
-		FixAuthorized:    true,
-		FixGrant:         grant,
-	}, nil)
+	outcome, err := engine.Run(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if writable.callCount() != 1 || readOnly.callCount() != 1 {
-		t.Fatalf("writable=%d readOnly=%d, want 1/1", writable.callCount(), readOnly.callCount())
+	if primary.callCount() != 1 || nonReadOnlyCalls != 1 {
+		t.Fatalf("primary calls=%d read-only resolver calls=%d", primary.callCount(), nonReadOnlyCalls)
 	}
-	if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusVerified {
-		t.Fatalf("findings = %+v", outcome.Result.Findings)
+	if len(outcome.Result.Findings) != 1 {
+		t.Fatalf("findings were dropped: %+v", outcome.Result.Findings)
+	}
+	found := false
+	for _, limitation := range outcome.Result.Limitations {
+		if strings.Contains(limitation, "read-only") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("limitations = %+v", outcome.Result.Limitations)
 	}
 
-	// Without a separate read-only resolver, autofix verification refuses to
-	// call the writable backend and preserves the unresolved candidate.
-	noReadOnly := &fakeBackend{
-		id:   "opencode",
-		caps: readableWritableCaps(),
-		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidate.", Findings: []review.Finding{f1}}), nil
-		},
-	}
-	engine = mustEngine(t, Options{
-		Registry:  mustDefaultRegistry(t),
-		Discovery: okDiscovery(t),
-		Source:    &fakeSource{context: material},
-		BackendFor: func(provider.ResolvedProvider, string) (review.Backend, error) {
-			return noReadOnly, nil
+	missing := &Engine{registry: mustDefaultRegistry(t)}
+	_, routeErr := missing.verificationRoute(verificationState{
+		opts: RunOptions{AutoFix: true},
+		route: RoutePlan{
+			Selection: provider.Selection{Provider: "deepseek"},
+			Model:     review.Model{Provider: "deepseek", ID: "deepseek/deepseek-flash"},
 		},
 	})
-	outcome, err = engine.Run(context.Background(), sampleRequest(), RunOptions{
-		ExplicitProvider: "deepseek",
-		ExplicitModel:    "deepseek/deepseek-flash",
-		VerificationMode: review.VerificationModeStandard,
-		AutoFix:          true,
-		FixAuthorized:    true,
-		FixGrant:         grant,
-	}, nil)
-	if err != nil {
-		t.Fatalf("Run without read-only resolver: %v", err)
-	}
-	if noReadOnly.callCount() != 1 {
-		t.Fatalf("writable backend calls = %d, want 1", noReadOnly.callCount())
-	}
-	if len(outcome.Result.Findings) != 1 || outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusUnverified {
-		t.Fatalf("findings = %+v", outcome.Result.Findings)
-	}
-	if !strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), "read-only") {
-		t.Fatalf("limitations = %v", outcome.Result.Limitations)
+	if routeErr == nil || !strings.Contains(routeErr.Error(), "separate read-only backend resolver") {
+		t.Fatalf("verificationRoute auto-fix error = %v", routeErr)
 	}
 }
 
-func readableWritableCaps() review.Capabilities {
-	return review.Capabilities{ReadOnly: false, NetworkAccess: true, MaxInputBytes: 1 << 20, MaxTimeoutSeconds: 1200}
-}
-
-func policyGrantForTest() policy.FixGrant {
-	return policy.FixGrant{AllowFix: true, HeadRef: "feat/fix", BaseRef: "main", HeadOID: testHeadSHA}
-}
-
-func TestActionResumeRunsIndependentVerificationReadOnlyAndPublishesOnce(t *testing.T) {
-	finding := verificationFinding(2, "candidate issue")
-	verified := finding
-	verified.VerificationStatus = review.VerificationStatusVerified
-	verified.Evidence = "read-only post-action verifier confirmed"
-	var preparedReq review.ExecutionRequest
+func TestVerificationActionResumeUsesReadOnlyBackend(t *testing.T) {
+	verifyBackend := &fakeBackend{
+		id: "opencode",
+		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+			if !isVerificationRequest(request) {
+				t.Fatal("action resume verification call had wrong prompt")
+			}
+			return structuredResult(review.VerdictComment, "Refuted.", nil,
+				[]string{"Refuted candidate 1: contradicting test"}, nil), nil
+		},
+	}
+	actionBackend := &fakeBackend{
+		id: "claude",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			t.Fatal("action primary backend Execute must not run")
+			return review.ExecutionResult{}, nil
+		},
+	}
 	bridge := &ActionBridge{
-		Prepare: func(_ context.Context, request review.ExecutionRequest) (PreparedAction, error) {
-			preparedReq = request
+		Prepare: func(ctx context.Context, request review.ExecutionRequest) (PreparedAction, error) {
 			return &fakePrep{}, nil
 		},
-		Resume: func(context.Context, review.ExecutionRequest, PreparedAction, ActionCompletion) (review.ExecutionResult, error) {
-			return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Action candidate.", Findings: []review.Finding{finding}}), nil
+		Resume: func(ctx context.Context, request review.ExecutionRequest, _ PreparedAction, completion ActionCompletion) (review.ExecutionResult, error) {
+			return structuredResult(review.VerdictComment, "Issue.", []review.Finding{
+				verificationFinding(2, review.SeverityHigh, "nil map write"),
+			}, nil, nil), nil
 		},
 	}
-	writable := &fakeBackend{id: "opencode"}
-	readOnly := &fakeBackend{
-		id: "opencode",
-		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			if callKind(request) != "verify" {
-				t.Fatalf("read-only backend received %q", callKind(request))
-			}
-			return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Verified.", Findings: []review.Finding{verified}}), nil
-		},
-	}
-	publisher := &fakePublisher{}
-	eng := mustEngine(t, Options{
-		Registry:  mustDefaultRegistry(t),
-		Discovery: okDiscovery(t),
-		Source:    &fakeSource{context: verificationMaterial()},
-		BackendFor: func(provider.ResolvedProvider, string) (review.Backend, error) {
-			return writable, nil
-		},
+	engine := testVerificationEngine(t, actionBackend, Options{
+		Backends: map[string]review.Backend{"deepseek": actionBackend, "opencode": verifyBackend},
+		Action:   bridge,
 		BackendForReadOnly: func(provider.ResolvedProvider, string) (review.Backend, error) {
-			return readOnly, nil
+			return verifyBackend, nil
 		},
-		Action:    bridge,
-		Publisher: publisher,
 	})
-	inv, err := eng.PrepareAction(context.Background(), sampleRequest(), RunOptions{
-		ExplicitProvider: "deepseek",
-		ExplicitModel:    "deepseek/deepseek-flash",
-		VerificationMode: review.VerificationModeStandard,
-		AuthorizePublish: true,
-	}, nil)
+	inv, err := engine.PrepareAction(context.Background(), sampleRequest(), verificationRunOptions(true), nil)
 	if err != nil {
 		t.Fatalf("PrepareAction: %v", err)
 	}
-	defer inv.Close()
-	if !strings.Contains(preparedReq.Instructions, "Finding Verification Mode: standard") {
-		t.Fatalf("action prompt missing standard guidance: %q", preparedReq.Instructions)
-	}
-	outcome, err := eng.ResumeAction(context.Background(), inv, ActionCompletion{ExitCode: 0}, nil)
+	outcome, err := engine.ResumeAction(context.Background(), inv, ActionCompletion{ExitCode: 0}, nil)
 	if err != nil {
 		t.Fatalf("ResumeAction: %v", err)
 	}
-	if writable.callCount() != 0 {
-		t.Fatalf("writable backend called %d times", writable.callCount())
+	if verifyBackend.callCount() != 1 || len(outcome.Result.Attempts) != 2 {
+		t.Fatalf("verify calls=%d attempts=%d", verifyBackend.callCount(), len(outcome.Result.Attempts))
 	}
-	if readOnly.callCount() != 1 {
-		t.Fatalf("read-only verifier calls = %d, want 1", readOnly.callCount())
-	}
-	if outcome.Result.VerificationMode != review.VerificationModeStandard ||
-		len(outcome.Result.Findings) != 1 ||
-		outcome.Result.Findings[0].VerificationStatus != review.VerificationStatusVerified {
-		t.Fatalf("result = %+v", outcome.Result)
-	}
-	if len(outcome.Result.Attempts) != 2 {
-		t.Fatalf("attempts = %d, want 2: %+v", len(outcome.Result.Attempts), outcome.Result.Attempts)
-	}
-	if publisher.callCount() != 1 {
-		t.Fatalf("publisher calls = %d, want 1", publisher.callCount())
-	}
-}
-
-func TestStandardModeVerifierCandidateIDsPreventMisattribution(t *testing.T) {
-	f1 := verificationFinding(2, "nil map write in handler")
-	f2 := verificationFinding(2, "secret leaked in error log")
-	verifiedF2 := f2
-	verifiedF2.CandidateID = "candidate-1"
-	verifiedF2.VerificationStatus = review.VerificationStatusVerified
-	verifiedF2.Evidence = "verifier confirmed secret leak"
-	refutedF1 := f1
-	refutedF1.CandidateID = "candidate-0"
-	refutedF1.VerificationStatus = review.VerificationStatusRefuted
-	refutedF1.Evidence = "handler guards nil map"
-	backend := &fakeBackend{
-		id: "opencode",
-		execute: func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-			if callKind(request) == "verify" {
-				// Reordered outputs rely on candidate_id identity, not position.
-				return envelopeResult(output.Envelope{Verdict: "comment", Summary: "Verified.", Findings: []review.Finding{verifiedF2, refutedF1}}), nil
-			}
-			return envelopeResult(output.Envelope{Verdict: "changes_requested", Summary: "Candidates.", Findings: []review.Finding{f1, f2}}), nil
-		},
-	}
-	engine := verificationEngine(t, backend, verificationMaterial(), nil)
-	outcome, err := engine.Run(context.Background(), sampleRequest(), stdRunOptions(review.VerificationModeStandard), nil)
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if len(outcome.Result.Findings) != 1 {
-		t.Fatalf("findings = %+v", outcome.Result.Findings)
-	}
-	final := outcome.Result.Findings[0]
-	if final.Description != f2.Description || final.VerificationStatus != review.VerificationStatusVerified || final.CandidateID != "" {
-		t.Fatalf("misattributed final finding = %+v", final)
-	}
-	if strings.Contains(strings.Join(outcome.Result.Limitations, "\n"), "unresolved") {
-		t.Fatalf("unexpected unresolved limitation: %v", outcome.Result.Limitations)
+	if len(outcome.Result.Findings) != 0 {
+		t.Fatalf("refuted finding was not removed: %+v", outcome.Result.Findings)
 	}
 }

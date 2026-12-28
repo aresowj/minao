@@ -47,7 +47,6 @@ type ActionPlanInput struct {
 	PRNumber             string
 	AutoFix              bool
 	ReviewMode           string
-	VerificationMode     string
 	LastReviewedSHA      string
 	ReviewHead           string
 	ReviewBase           string

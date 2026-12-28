@@ -9,14 +9,15 @@ settings, binaries, endpoints, or policy changes.
 
 Configuration is loaded in descending precedence:
 
-1. **Explicit CLI settings** (`provider`, `model`, `effort`, `modelOptions`, `permissions`)
+1. **Explicit CLI settings** (`provider`, `model`, `effort`, `verifyFindings`, `modelOptions`, `permissions`)
 2. **Trusted project config**: `<root>/.minao/config.json`
 3. **Personal config**: `os.UserConfigDir()/minao/config.json` and
    `os.UserConfigDir()/minao/providers.json`
 4. **Embedded defaults** (`assets/providers.json` and `assets/skills.json`)
 
 Fields merge individually: non-empty `provider`, `model`, `effort`, and
-`profile` override lower layers. Because `provider` and `model` are a pair, an
+`profile` override lower layers, and explicit `verifyFindings` overrides a
+lower layer or selected profile (including `false`). Because `provider` and `model` are a pair, an
 overlay that sets only one clears the lower layer's other field: a
 `provider`-only override falls back to that provider's default model, and a
 `model`-only override infers the provider from the model. `modelOptions` merge
@@ -24,8 +25,8 @@ per selector and per provider key, so a higher layer replaces only the entries
 it names. Higher-precedence trusted layers replace `permissions` as a whole
 when specified.
 
-Version 2 config documents also accept named `profiles` and a selected
-`profile`. Profile definitions merge by name as **whole records**: a
+Version 2 config documents also accept named `profiles`, a selected `profile`,
+and optional `verifyFindings`. Profile definitions merge by name as **whole records**: a
 higher-precedence profile with the same name replaces the lower record without
 field inheritance. When a layer selects a profile, the profile supplies its
 selection fields for that layer before that layer's own explicit fields; the
@@ -254,9 +255,10 @@ by personal `providers.json`) are described by `schemas/config.schema.json`.
 The embedded `internal/provider/assets/providers.json` file is a full registry
 document described in the Registry schema section above; it is not validated
 by the config schema. Config version 1 keeps its original fields and semantics.
-Version 2 explicitly adds `profile`, `profiles`, `verificationMode`, and
-`permissions`; any `profile`, `profiles`, `verificationMode`, or `permissions`
-field in a version 1 (or unversioned) document is rejected, even when empty.
+Version 2 explicitly adds `profile`, `profiles`, `verifyFindings`, and
+`permissions`; any `profile`, `profiles`, `verifyFindings`, or `permissions`
+field in a version 1 (or unversioned) document is rejected, even when empty or
+false.
 
 `config.json` version 1 (personal or trusted project `.minao/config.json`):
 
@@ -294,7 +296,7 @@ field in a version 1 (or unversioned) document is rejected, even when empty.
       ],
       "focus": "Prioritize authorization and input-validation paths.",
       "criteria": "Report concrete security regressions with exact locations.",
-      "verificationMode": "standard",
+      "verifyFindings": true,
       "maxAttempts": 2,
       "attemptTimeoutSeconds": 600,
       "totalBudgetSeconds": 1800
@@ -316,16 +318,27 @@ Profile fields:
   automatic fallback. Explicit profile entries may name an already configured
   opt-in `http` or `codex` provider; `manualOnly` providers are never allowed.
   The embedded `Registry.FallbackList` is never mutated.
+- `verifyFindings`: optional boolean opt-in for one bounded independent
+  read-only verification pass. Omitted or `false` keeps the default single
+  review call. See [Independent finding verification](#independent-finding-verification).
 - `focus`, `criteria`: inline trusted operator text (bounded to 8192 and 16384
   characters). `criteria` may be a string or an array of up to 16 strings
   (each up to 1023 characters) joined by newlines. Never source either from
   untrusted review material.
-- `verificationMode`: `fast`, `standard`, or `deep`. Omitted keeps the legacy
-  single review with no extra calls. See [Finding verification modes](#finding-verification-modes).
 - `maxAttempts`: bounded 1–10; `0` or omitted means the legacy default 4.
 - `attemptTimeoutSeconds`: bounded 0–86400; `0` or omitted means the legacy
   harness/provider timeout. `totalBudgetSeconds`: bounded 0–86400; `0` or
   omitted means the legacy CLI/engine step budget.
+- `blockingSeverity`: trusted minimum finding severity that deterministically
+  escalates the final verdict to `changes_requested`. Accepts `none`, `low`,
+  `medium`, `high` (default), or `critical`. Model verdicts cannot downgrade a
+  finding at or above this threshold; the engine records a limitation when it
+  escalates the verdict. `none` disables severity escalation.
+- `incompleteReview`: trusted gate for results with limitations, warnings, or
+  legacy non-structured responses. `comment` (default) downgrades a would-be
+  approval to `comment`; `fail` rejects the review as an `incomplete` error so
+  incomplete, legacy, or partly-inspected work cannot be reported as a
+  successful review. Neither mode can approve incomplete evidence.
 - Profiles cannot declare executable hooks, command paths, endpoints,
   credentials, or permission/capability changes.
 
@@ -335,12 +348,46 @@ returns a defensive `RoutingPolicy` (`fallbackList`, limits) that engine
 callers can supply to `ResolveProviderWithRouting` / `NextProviderWithRouting`.
 Legacy `ResolveProvider` and `NextProvider` keep the embedded fallback list.
 The CLI, CI review phases, `Config.Resolve`, and the engine apply the selected
-profile's primary candidate, fallback list, focus, criteria, and limits.
+profile's primary candidate, fallback list, focus, criteria, limits, and
+`verifyFindings` opt-in.
 Explicit CLI or repository provider/model overrides take precedence over the
 profile and keep the legacy no-fallback behavior.
 The same precedence and trust rules apply to profiles: an untrusted project
 config (including profiles) is ignored entirely, and CI reads profiles only
 from the separate policy root.
+
+### Independent finding verification
+
+Trusted version 2 configuration (or a selected profile) may set
+`"verifyFindings": true`. CLI `--verify-findings` / `--verify-findings=false`
+overrides it. Configuration precedence and trust are the same as other trusted
+settings; untrusted project/PR content can never enable verification.
+
+- Default runs make one review call and are unchanged.
+- Opt-in runs make at most two calls: the normal structured review, then one
+  independent verification call for up to 16 significant (critical/high/medium)
+  findings. Low findings and findings beyond the candidate cap stay in the
+  result; overflow is recorded as a limitation.
+- The verification call uses the same provider/model through a separately
+  constructed read-only backend. Guarded auto-fix runs require a separate
+  read-only resolver and strip mutable workspace paths, so verification can
+  never inherit write authorization.
+- The verifier returns the same #60 `minao-review` structured envelope.
+  `engine.parseResponse` runs `output.NormalizeExecutionResult` and
+  `output.ValidateLocations` against the pinned material. The verifier copies
+  kept candidate fields unchanged and omits a candidate only with a
+  `Refuted candidate <n>: <counterevidence>` limitation line. No extra finding
+  fields, specialist calls, modes, confidence scores, or similarity heuristics
+  are used.
+- Missing, failed, timed-out, malformed, or ambiguous verification fails closed:
+  all findings remain, an explicit limitation is recorded, and the normal
+  `blockingSeverity`/`incompleteReview` policy and canonical Markdown/JSON
+  rendering decide the result. Verification never maintains an independent
+  verdict computation and leaves `previous_findings` untouched.
+- Cancellation, total/step budgets, input limits, and phase-state pinning apply.
+  CI prepare stores the effective opt-in in checksummed phase state so execute
+  and action resume use it even if live configuration changes. Publication
+  happens once after verification.
 
 ### Review shell permissions (version 2)
 
@@ -390,50 +437,6 @@ policy root and threads them into both local backends and the Claude action
 plan. Review profiles cannot declare or change permissions. Equivalent CLI
 overrides are `--shell-mode` and repeatable `--allow-shell`.
 
-### Finding verification modes
-
-Trusted version 2 configuration (or a selected profile) may opt into
-independent finding verification with `"verificationMode"`. CLI `--mode` /
-`--verification-mode` overrides it. The trusted configuration precedence is
-the same as other settings; untrusted project configuration, PR text, prompts,
-or webhook content can never select a mode.
-
-| Mode | Calls | Behavior |
-| --- | --- | --- |
-| omitted | 1 | Legacy single review, legacy output contract; no verification calls and no behavior change. |
-| `fast` | 1 | Single review requesting the structured `minao-review` envelope, followed by deterministic validation against pinned material. |
-| `standard` | up to 2 | Single structured review plus one independent read-only verification call for significant (critical/high/medium) candidates. Low candidates receive deterministic validation only. |
-| `deep` | up to 4 | Correctness, security, and tests/regressions specialist reviews, deterministic deduplication of candidates, then one independent read-only verification call for significant deduplicated candidates. |
-
-Findings in verification modes carry additive structured fields: `evidence`,
-`impact`, `confidence` (`high`, `medium`, or `low`; `unknown` when missing),
-`remediation`, and `verification_status`. Verification status values are
-`candidate` during model output, `deterministic` after deterministic checks,
-`verified`, `refuted`, `uncertain`, or `unverified`. The existing
-`recommendation` field remains accepted for compatibility.
-
-Deterministic validation checks path/line reachability, evidence and detail
-presence, changed-file/line scope for Git targets, and file line bounds when
-the pinned workspace is available. Model verification and specialist prompts
-check reachability, whether the pinned change introduced the regression, and
-counterevidence from tests, callers, guards, and configuration in the pinned
-material. Verification never uses the writable auto-fix backend: CLI and CI
-wire a separate read-only resolver, and autofix runs without one refuse extra
-calls and preserve candidates as unverified. Missing, failed, timed-out, or
-incomplete verification keeps unresolved concerns with `unverified` status
-and an explicit limitation; `refuted` candidates are omitted only when the
-verifier completes with counterevidence. `uncertain` candidates remain.
-Verification honors context cancellation, total review deadlines, step
-budgets, input limits, and a bounded candidate count, and publication happens
-once after verification. Verifier responses carry an internal `candidate_id`
-identity; missing, duplicate, unknown, or ambiguous identities leave the
-candidate `unverified` instead of applying a decision to the wrong finding.
-Selected verification modes request the current structured envelope with
-mode-specific trusted guidance, so they do not depend on default
-structured-output changes. Claude local execution and Claude Action
-finalization recognize a valid structured envelope verdict without requiring
-a legacy standalone verdict line.
-
 ### Profile opt-in and compatibility
 
 Profiles are opt-in: defining `profiles` in a version 2 document is validated
@@ -448,11 +451,13 @@ unsafe or untrusted configuration cannot define profiles because untrusted
 project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
-semantics; version 2 adds profiles, finding verification modes, and review shell permissions. Both versions are parsed strictly, reject
-unknown fields and unsupported versions, and are documented by
-`schemas/config.schema.json`. Additive configuration fields may appear in a
-compatible way, while breaking changes require explicit versioning and
-documentation.
+semantics; version 2 adds profiles (including the trusted `blockingSeverity`
+and `incompleteReview` result gates), optional `verifyFindings`, and review
+shell permissions. Both
+versions are parsed strictly, reject unknown fields and unsupported versions,
+and are documented by `schemas/config.schema.json`. Additive configuration
+fields may appear in a compatible way, while breaking changes require explicit
+versioning and documentation.
 
 `providers.json` (personal only, schema version 1 or 2) accepts `providers`
 and `aliases` only. Unknown fields and unsupported versions are errors.

@@ -74,14 +74,18 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
-	cfg, err := app.loadConfig(provider.Settings{
-		Provider:         opts.Provider,
-		Profile:          opts.Profile,
-		Model:            opts.Model,
-		Effort:           opts.Effort,
-		VerificationMode: opts.VerificationMode,
-		Permissions:      permissions,
-	})
+	explicit := provider.Settings{
+		Provider:    opts.Provider,
+		Profile:     opts.Profile,
+		Model:       opts.Model,
+		Effort:      opts.Effort,
+		Permissions: permissions,
+	}
+	if opts.VerifyFindingsSet {
+		value := opts.VerifyFindings
+		explicit.VerifyFindings = &value
+	}
+	cfg, err := app.loadConfig(explicit)
 	if err != nil {
 		app.fail(err)
 		return exitForError(err)
@@ -144,6 +148,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		return exitForError(err)
 	}
 	repoProvider, repoModel := cfg.RepoOverride()
+	verifyFindings := cfg.Settings.VerifyFindings != nil && *cfg.Settings.VerifyFindings
 	runOpts := engine.RunOptions{
 		ExplicitProvider: opts.Provider,
 		ExplicitModel:    opts.Model,
@@ -151,7 +156,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		RepoModel:        repoModel,
 		Profile:          profile,
 		ProfileName:      profileName,
-		VerificationMode: review.VerificationMode(cfg.Settings.VerificationMode),
+		VerifyFindings:   verifyFindings,
 		DryRun:           opts.DryRun,
 		AuthorizePublish: opts.Publish,
 		AutoFix:          prepared.fix.state.enabled,
@@ -537,8 +542,8 @@ func renderPreview(w io.Writer, preview engine.Preview, format output.Format) er
 		preview.Provider, preview.Harness, preview.Model, preview.Effort)
 	fmt.Fprintf(&b, "- **Backend:** `%s`\n", preview.Backend)
 	fmt.Fprintf(&b, "- **Timeout:** %ds\n", preview.TimeoutSeconds)
-	if preview.VerificationMode != "" {
-		fmt.Fprintf(&b, "- **Verification mode:** `%s`\n", preview.VerificationMode)
+	if preview.VerifyFindings {
+		fmt.Fprintf(&b, "- **Verify findings:** enabled\n")
 	}
 	fmt.Fprintf(&b, "- **Auto-fix:** %t\n", preview.AutoFix)
 	fmt.Fprintf(&b, "- **Prompt:** %d bytes (SHA-256 `%s`)\n", preview.PromptBytes, preview.PromptSHA256)

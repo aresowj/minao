@@ -688,7 +688,7 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 		"effort":             "",
 		"focusConfigured":    false,
 		"criteriaConfigured": false,
-		"verificationMode":   "",
+		"verifyFindings":     false,
 	}
 	if profile != nil {
 		profileView["provider"] = profile.Provider
@@ -696,7 +696,7 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 		profileView["effort"] = profile.Effort
 		profileView["focusConfigured"] = strings.TrimSpace(profile.Focus) != ""
 		profileView["criteriaConfigured"] = strings.TrimSpace(profile.Criteria) != ""
-		profileView["verificationMode"] = profile.VerificationMode
+		profileView["verifyFindings"] = profile.VerifyFindings != nil && *profile.VerifyFindings
 	}
 	routing := make([]any, 0, len(policy.FallbackList)+1)
 	repoProvider, repoModel := cfg.RepoOverride()
@@ -740,12 +740,12 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 	view := map[string]any{
 		"sources": append([]string(nil), cfg.Sources...),
 		"settings": map[string]any{
-			"profile":          profileName,
-			"provider":         cfg.Settings.Provider,
-			"model":            cfg.Settings.Model,
-			"effort":           cfg.Settings.Effort,
-			"verificationMode": cfg.Settings.VerificationMode,
-			"modelOptions":     toPlainValue(cfg.Settings.ModelOptions),
+			"profile":        profileName,
+			"provider":       cfg.Settings.Provider,
+			"model":          cfg.Settings.Model,
+			"effort":         cfg.Settings.Effort,
+			"verifyFindings": cfg.Settings.VerifyFindings != nil && *cfg.Settings.VerifyFindings,
+			"modelOptions":   toPlainValue(cfg.Settings.ModelOptions),
 		},
 		"profile": profileView,
 		"routing": routing,
@@ -775,7 +775,8 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 	fmt.Fprintf(app.Stdout(), "- Provider: %s\n", nonEmptyOr(cfg.Settings.Provider, "(default routing)"))
 	fmt.Fprintf(app.Stdout(), "- Model: %s\n", nonEmptyOr(cfg.Settings.Model, "(provider default)"))
 	fmt.Fprintf(app.Stdout(), "- Effort: %s\n", nonEmptyOr(cfg.Settings.Effort, "(provider default)"))
-	fmt.Fprintf(app.Stdout(), "- Verification mode: %s\n", nonEmptyOr(cfg.Settings.VerificationMode, "(legacy single review)"))
+	verifyFindings := cfg.Settings.VerifyFindings != nil && *cfg.Settings.VerifyFindings
+	fmt.Fprintf(app.Stdout(), "- Verify findings: %t\n", verifyFindings)
 	fmt.Fprintf(app.Stdout(), "\n## Effective Routing\n\n")
 	if len(routing) == 0 {
 		fmt.Fprintln(app.Stdout(), "- (none)")
@@ -919,9 +920,8 @@ Review flags:
   --backend <id>         Require a specific backend adapter.
   --model <id>           Explicit model selection (no fallback).
   --effort <value>       Model effort override.
-  --mode <mode>          Trusted finding verification mode: fast, standard, or deep
-                         (default: legacy single review; no extra calls).
-  --verification-mode <mode> Alias for --mode.
+  --verify-findings      Opt into one bounded read-only independent verification pass
+                         for significant findings (default: one review call; use=false to disable).
   --shell-mode <mode>    Review shell policy: read-only (default), allowlist, or full.
   --allow-shell <pattern> Allow one shell command pattern; repeatable; implies allowlist.
   --format json|markdown Output format (default markdown).

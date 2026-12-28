@@ -51,81 +51,6 @@ func (v Verdict) Valid() bool {
 	}
 }
 
-// VerificationMode selects how candidate findings are independently verified.
-// The zero value keeps the legacy single-review behavior with no extra calls.
-type VerificationMode string
-
-const (
-	// VerificationModeFast runs one review and deterministic validation only.
-	VerificationModeFast VerificationMode = "fast"
-	// VerificationModeStandard verifies significant candidates in one extra call.
-	VerificationModeStandard VerificationMode = "standard"
-	// VerificationModeDeep runs specialist reviews, then verification and deduplication.
-	VerificationModeDeep VerificationMode = "deep"
-)
-
-// Valid reports whether m is a known verification mode.
-func (m VerificationMode) Valid() bool {
-	switch m {
-	case VerificationModeFast, VerificationModeStandard, VerificationModeDeep:
-		return true
-	default:
-		return false
-	}
-}
-
-// ParseVerificationMode parses a trusted verification mode name.
-func ParseVerificationMode(value string) (VerificationMode, error) {
-	mode := VerificationMode(strings.ToLower(strings.TrimSpace(value)))
-	if !mode.Valid() {
-		return "", fmt.Errorf("verification mode must be fast, standard, or deep")
-	}
-	return mode, nil
-}
-
-// Confidence classifies how strongly evidence supports a finding.
-type Confidence string
-
-const (
-	ConfidenceHigh    Confidence = "high"
-	ConfidenceMedium  Confidence = "medium"
-	ConfidenceLow     Confidence = "low"
-	ConfidenceUnknown Confidence = "unknown"
-)
-
-// Valid reports whether c is a known confidence value.
-func (c Confidence) Valid() bool {
-	switch c {
-	case ConfidenceHigh, ConfidenceMedium, ConfidenceLow, ConfidenceUnknown:
-		return true
-	default:
-		return false
-	}
-}
-
-// VerificationStatus reports the outcome of independent finding verification.
-type VerificationStatus string
-
-const (
-	VerificationStatusCandidate     VerificationStatus = "candidate"
-	VerificationStatusDeterministic VerificationStatus = "deterministic"
-	VerificationStatusVerified      VerificationStatus = "verified"
-	VerificationStatusRefuted       VerificationStatus = "refuted"
-	VerificationStatusUncertain     VerificationStatus = "uncertain"
-	VerificationStatusUnverified    VerificationStatus = "unverified"
-)
-
-// Valid reports whether s is a known verification status.
-func (s VerificationStatus) Valid() bool {
-	switch s {
-	case VerificationStatusCandidate, VerificationStatusDeterministic, VerificationStatusVerified,
-		VerificationStatusRefuted, VerificationStatusUncertain, VerificationStatusUnverified:
-		return true
-	default:
-		return false
-	}
-}
-
 // Severity classifies a finding's impact.
 type Severity string
 
@@ -366,14 +291,15 @@ func (f ResponseFormat) Valid() bool {
 
 // ExecutionResult is one backend's raw outcome before aggregation.
 type ExecutionResult struct {
-	Status         Status         `json:"status"`
-	ResponseFormat ResponseFormat `json:"response_format,omitempty"`
-	Verdict        Verdict        `json:"verdict,omitempty"`
-	Summary        string         `json:"summary,omitempty"`
-	Findings       []Finding      `json:"findings,omitempty"`
-	Limitations    []string       `json:"limitations,omitempty"`
-	Markdown       string         `json:"markdown,omitempty"`
-	Reason         string         `json:"reason,omitempty"`
+	Status           Status            `json:"status"`
+	ResponseFormat   ResponseFormat    `json:"response_format,omitempty"`
+	Verdict          Verdict           `json:"verdict,omitempty"`
+	Summary          string            `json:"summary,omitempty"`
+	Findings         []Finding         `json:"findings,omitempty"`
+	PreviousFindings []PreviousFinding `json:"previous_findings,omitempty"`
+	Limitations      []string          `json:"limitations,omitempty"`
+	Markdown         string            `json:"markdown,omitempty"`
+	Reason           string            `json:"reason,omitempty"`
 }
 
 // Location points at a file and optional line range in the reviewed material.
@@ -398,24 +324,72 @@ func (l Location) String() string {
 	return fmt.Sprintf("%s:%d", path, l.StartLine)
 }
 
-// Finding is one actionable review observation. Evidence, Impact,
-// Confidence, Remediation, and VerificationStatus are additive structured
-// fields populated by review verification modes; older findings may leave them
-// empty. Recommendation remains the legacy remediation field and is preserved
-// for compatibility.
+// PreviousFindingStatus classifies an incremental review's verification of a
+// finding reported by the previous review.
+type PreviousFindingStatus string
+
+const (
+	PreviousFindingAddressed    PreviousFindingStatus = "addressed"
+	PreviousFindingNotAddressed PreviousFindingStatus = "not_addressed"
+	PreviousFindingUnclear      PreviousFindingStatus = "unclear"
+)
+
+// Valid reports whether s is a known previous-finding status.
+func (s PreviousFindingStatus) Valid() bool {
+	switch s {
+	case PreviousFindingAddressed, PreviousFindingNotAddressed, PreviousFindingUnclear:
+		return true
+	default:
+		return false
+	}
+}
+
+// PreviousFinding records one finding from the previous review and its
+// verification status against the current head. Its location is anchored to
+// the previous review context rather than the current diff scope.
+type PreviousFinding struct {
+	Severity       Severity              `json:"severity"`
+	Location       Location              `json:"location"`
+	Description    string                `json:"description"`
+	Recommendation string                `json:"recommendation,omitempty"`
+	Status         PreviousFindingStatus `json:"status"`
+	Evidence       string                `json:"evidence,omitempty"`
+}
+
+// Validate checks that a previous finding has a severity, location,
+// description, and valid verification status.
+func (p PreviousFinding) Validate() error {
+	const op = "PreviousFinding.Validate"
+	if !p.Severity.Valid() {
+		return invalid(op, "severity is missing or invalid")
+	}
+	if strings.TrimSpace(p.Location.Path) == "" {
+		return invalid(op, "location.path is required")
+	}
+	if p.Location.StartLine < 0 || p.Location.EndLine < 0 {
+		return invalid(op, "location lines must not be negative")
+	}
+	if p.Location.EndLine > 0 && p.Location.StartLine == 0 {
+		return invalid(op, "location.end_line requires start_line")
+	}
+	if p.Location.EndLine > 0 && p.Location.EndLine < p.Location.StartLine {
+		return invalid(op, "location.end_line must not precede start_line")
+	}
+	if strings.TrimSpace(p.Description) == "" {
+		return invalid(op, "description is required")
+	}
+	if !p.Status.Valid() {
+		return invalid(op, "status must be addressed, not_addressed, or unclear")
+	}
+	return nil
+}
+
+// Finding is one actionable review observation.
 type Finding struct {
-	Severity           Severity           `json:"severity"`
-	Location           Location           `json:"location"`
-	Description        string             `json:"description"`
-	Recommendation     string             `json:"recommendation,omitempty"`
-	Evidence           string             `json:"evidence,omitempty"`
-	Impact             string             `json:"impact,omitempty"`
-	Confidence         Confidence         `json:"confidence,omitempty"`
-	Remediation        string             `json:"remediation,omitempty"`
-	VerificationStatus VerificationStatus `json:"verification_status,omitempty"`
-	// CandidateID is an optional verifier-only identity echoed from the
-	// candidate list. It is cleared before final results are published.
-	CandidateID string `json:"candidate_id,omitempty"`
+	Severity       Severity `json:"severity"`
+	Location       Location `json:"location"`
+	Description    string   `json:"description"`
+	Recommendation string   `json:"recommendation,omitempty"`
 }
 
 // Validate checks that a finding has a severity, location, and description.
@@ -430,28 +404,16 @@ func (f Finding) Validate() error {
 	if f.Location.StartLine < 0 || f.Location.EndLine < 0 {
 		return invalid(op, "location lines must not be negative")
 	}
+	if f.Location.EndLine > 0 && f.Location.StartLine == 0 {
+		return invalid(op, "location.end_line requires start_line")
+	}
 	if f.Location.EndLine > 0 && f.Location.EndLine < f.Location.StartLine {
 		return invalid(op, "location.end_line must not precede start_line")
 	}
 	if strings.TrimSpace(f.Description) == "" {
 		return invalid(op, "description is required")
 	}
-	if f.Confidence != "" && !f.Confidence.Valid() {
-		return invalid(op, "confidence is invalid")
-	}
-	if f.VerificationStatus != "" && !f.VerificationStatus.Valid() {
-		return invalid(op, "verification_status is invalid")
-	}
 	return nil
-}
-
-// EffectiveRemediation returns the structured remediation, falling back to
-// the legacy recommendation field.
-func (f Finding) EffectiveRemediation() string {
-	if value := strings.TrimSpace(f.Remediation); value != "" {
-		return value
-	}
-	return strings.TrimSpace(f.Recommendation)
 }
 
 // Attempt records one backend try, including skipped and failed attempts.
@@ -466,14 +428,14 @@ type Attempt struct {
 
 // ReviewResult is the aggregate outcome of a review pipeline.
 type ReviewResult struct {
-	Status           Status           `json:"status"`
-	Verdict          Verdict          `json:"verdict,omitempty"`
-	Summary          string           `json:"summary,omitempty"`
-	Findings         []Finding        `json:"findings,omitempty"`
-	Limitations      []string         `json:"limitations,omitempty"`
-	Attempts         []Attempt        `json:"attempts,omitempty"`
-	Markdown         string           `json:"markdown,omitempty"`
-	VerificationMode VerificationMode `json:"verification_mode,omitempty"`
+	Status           Status            `json:"status"`
+	Verdict          Verdict           `json:"verdict,omitempty"`
+	Summary          string            `json:"summary,omitempty"`
+	Findings         []Finding         `json:"findings,omitempty"`
+	PreviousFindings []PreviousFinding `json:"previous_findings,omitempty"`
+	Limitations      []string          `json:"limitations,omitempty"`
+	Attempts         []Attempt         `json:"attempts,omitempty"`
+	Markdown         string            `json:"markdown,omitempty"`
 }
 
 // Approved reports whether the result is a complete, unqualified pass. A
@@ -485,6 +447,11 @@ func (r ReviewResult) Approved() bool {
 	}
 	if len(r.Findings) > 0 || len(r.Limitations) > 0 || len(r.Attempts) == 0 {
 		return false
+	}
+	for _, previous := range r.PreviousFindings {
+		if previous.Status != PreviousFindingAddressed {
+			return false
+		}
 	}
 	completed := false
 	for _, attempt := range r.Attempts {
@@ -505,11 +472,7 @@ func (r ReviewResult) Approved() bool {
 func (r ReviewResult) Normalize() ReviewResult {
 	n := r
 	n.Findings = append([]Finding(nil), r.Findings...)
-	for i := range n.Findings {
-		// CandidateID is internal verifier identity and must never reach
-		// published results, even if a model supplied one in its output.
-		n.Findings[i].CandidateID = ""
-	}
+	n.PreviousFindings = append([]PreviousFinding(nil), r.PreviousFindings...)
 	n.Limitations = append([]string(nil), r.Limitations...)
 	n.Attempts = make([]Attempt, len(r.Attempts))
 	copy(n.Attempts, r.Attempts)
@@ -558,12 +521,14 @@ func (r ReviewResult) Validate() error {
 	if !r.Status.Valid() {
 		return invalid(op, "status is missing or invalid")
 	}
-	if r.VerificationMode != "" && !r.VerificationMode.Valid() {
-		return invalid(op, "verification_mode is invalid")
-	}
 	for i, finding := range r.Findings {
 		if err := finding.Validate(); err != nil {
 			return fmt.Errorf("findings[%d]: %w", i, err)
+		}
+	}
+	for i, previous := range r.PreviousFindings {
+		if err := previous.Validate(); err != nil {
+			return fmt.Errorf("previous_findings[%d]: %w", i, err)
 		}
 	}
 	if r.Status != StatusCompleted {

@@ -108,10 +108,10 @@ type Options struct {
 	// the second argument is the selected route model. New validates and
 	// rejects typed nil functions and unsupported values.
 	BackendFor any
-	// BackendForReadOnly constructs a read-only backend for independent
-	// verification and specialist calls. When nil, non-autofix runs fall back
-	// to BackendFor; autofix runs refuse extra calls without a separate
-	// read-only resolver so verifiers can never inherit write permissions.
+	// BackendForReadOnly constructs a strictly read-only backend for the
+	// optional independent verification pass. When nil, non-autofix runs fall
+	// back to BackendFor; autofix runs require a separate resolver so
+	// verification can never inherit write authorization.
 	BackendForReadOnly any
 	// Profile is the immutable validated resolved profile used by default for
 	// routing, prompt layers, and run limits. New clones and validates it.
@@ -147,9 +147,9 @@ type RunOptions struct {
 	// ProfileName is the trusted configured name to report for a run-level
 	// Profile in safe previews.
 	ProfileName string
-	// VerificationMode selects trusted finding verification. Empty preserves
-	// the legacy single review with no extra calls.
-	VerificationMode review.VerificationMode
+	// VerifyFindings opts into one bounded, read-only independent verification
+	// pass for significant findings. Default false keeps one review call.
+	VerifyFindings   bool
 	Excludes         []string
 	Check            provider.CheckOptions
 	MaxAttempts      int
@@ -191,10 +191,11 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 		Effort:                input.Effort,
 		Focus:                 input.Focus,
 		Criteria:              input.Criteria,
-		VerificationMode:      input.VerificationMode,
 		MaxAttempts:           input.MaxAttempts,
 		AttemptTimeoutSeconds: input.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    input.TotalBudgetSeconds,
+		BlockingSeverity:      input.BlockingSeverity,
+		IncompleteReview:      input.IncompleteReview,
 	}
 	if input.FallbackExplicit || input.FallbackList != nil {
 		raw.FallbackList = make([]provider.FallbackEntry, len(input.FallbackList))
@@ -217,9 +218,10 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 
 func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
 	if a.Provider != b.Provider || a.Model != b.Model || a.Effort != b.Effort ||
-		a.Focus != b.Focus || a.Criteria != b.Criteria || a.VerificationMode != b.VerificationMode ||
+		a.Focus != b.Focus || a.Criteria != b.Criteria ||
 		a.MaxAttempts != b.MaxAttempts || a.AttemptTimeoutSeconds != b.AttemptTimeoutSeconds ||
-		a.TotalBudgetSeconds != b.TotalBudgetSeconds || len(a.FallbackList) != len(b.FallbackList) {
+		a.TotalBudgetSeconds != b.TotalBudgetSeconds || a.BlockingSeverity != b.BlockingSeverity ||
+		a.IncompleteReview != b.IncompleteReview || len(a.FallbackList) != len(b.FallbackList) {
 		return false
 	}
 	for i := range a.FallbackList {
@@ -289,12 +291,16 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, mode review.VerificationMode, stage, role string) (prompt.Composition, error) {
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, error) {
+	return e.composePromptForMode(request, material, profile, false)
+}
+
+func (e *Engine) composePromptForMode(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, verification bool) (prompt.Composition, error) {
 	effective := e.opts.Prompt
 	if profile != nil {
 		effective = e.promptOptionsFor(profile)
 	}
-	return e.composePromptStage(request, material, effective, mode, stage, role)
+	return e.composePromptStage(request, material, effective, verification)
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {

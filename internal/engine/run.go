@@ -28,11 +28,6 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	if err != nil {
 		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
 	}
-	mode, err := effectiveVerificationMode(opts, profile)
-	if err != nil {
-		return RunOutcome{ExitCode: ExitCodeFor(err)}, err
-	}
-	opts.VerificationMode = mode
 	applyProfileLimits(&opts, profile)
 	if opts.MaxAttempts == 0 {
 		opts.MaxAttempts = DefaultMaxAttempts
@@ -102,8 +97,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	material = cloneReviewContext(material)
 
-	verificationStage, verificationRole := initialVerificationStage(mode)
-	composed, err := e.composePromptFor(request, material, profile, mode, verificationStage, verificationRole)
+	composed, err := e.composePromptFor(request, material, profile)
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
 	}
@@ -344,29 +338,26 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 
 		var parsed review.ExecutionResult
 		if execErr == nil && result.Status == review.StatusCompleted {
-			parsed, execErr = e.parseResponse(result)
+			parsed, execErr = e.parseResponse(result, material)
 			if execErr != nil {
 				result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
 			}
 		}
 		if execErr == nil && result.Status == review.StatusCompleted && parsed.Status == review.StatusCompleted {
-			if mode != "" && parsed.Verdict == review.VerdictPass && len(parsed.Findings) == 0 && missingStructuredEnvelope(result) {
-				parsed.Limitations = append(parsed.Limitations, "Verification mode requires the structured minao-review envelope; the response did not include one.")
-			}
 			attempts = append(attempts, review.Attempt{
 				Backend: current.BackendID, Model: current.Model,
 				Status: review.StatusCompleted, Verdict: parsed.Verdict, DurationMilliseconds: durationMS,
 			})
-			if mode != "" {
-				state := &verificationState{
+			if opts.VerifyFindings {
+				state := verificationState{
 					engine: e, ctx: ctx, parentCtx: parentCtx,
 					hasRunDeadline: hasRunDeadline, runDeadline: runDeadline,
 					chainStart: chainStart, stepBudget: opts.StepBudget,
 					request: request, material: material, profile: profile,
-					opts: opts, route: current, observer: observer, notify: notify, mode: mode,
+					opts: opts, route: current, observer: observer, notify: notify,
 				}
-				verified, extraAttempts, verifyErr := e.verifyCandidates(state, parsed)
-				attempts = append(attempts, extraAttempts...)
+				verified, verifyAttempts, verifyErr := e.verifyFindings(state, parsed)
+				attempts = append(attempts, verifyAttempts...)
 				if verifyErr != nil {
 					final := failedReviewResult(attempts, &material)
 					message := "review canceled"
@@ -378,7 +369,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 				}
 				parsed = verified
 			}
-			final, finishErr := e.completeResult(parsed, attempts, material, mode)
+			final, finishErr := e.completeResult(parsed, attempts, material, profile)
 			if finishErr != nil {
 				final = failedReviewResult(attempts, &material)
 				notify("complete", "review result was incomplete", attempt, &current)

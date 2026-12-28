@@ -128,13 +128,13 @@ func TestComposeWithoutGitOrOptionalLayers(t *testing.T) {
 			t.Errorf("prompt unexpectedly contains %q", unwanted)
 		}
 	}
-	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract", "Return the review as Markdown only", "Do not include a fenced minao-review JSON"} {
+	for _, want := range []string{"## Review Criteria", "## Review Intent", "## Untrusted Review Material", "## Output Contract", "canonical structured result", "fenced code block", "minao-review", `"version":1`, "previous_findings", "limitations"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("prompt missing %q", want)
 		}
 	}
-	if strings.Contains(out, "place exactly one fenced code block") {
-		t.Error("default output contract must not request an optional structured JSON block")
+	if strings.Contains(out, "Return the review as Markdown only") || strings.Contains(out, "Do not include a fenced minao-review JSON") {
+		t.Error("default output contract must require the structured minao-review block")
 	}
 }
 
@@ -230,107 +230,32 @@ func TestComposeIsSubjectAgnostic(t *testing.T) {
 	}
 }
 
-func TestComposeVerificationModeGuidanceIsAdditiveAndModeSpecific(t *testing.T) {
-	base, err := Compose(testInput())
+func TestComposeVerificationTaskReusesOutputContract(t *testing.T) {
+	in := testInput()
+	in.Verification = true
+	out, err := Compose(in)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Compose verification: %v", err)
 	}
-	if strings.Contains(base, "Finding Verification Mode") || strings.Contains(base, "Finding Verification Task") {
-		t.Fatal("default prompt must not include verification guidance")
-	}
-	if !strings.Contains(base, "Return the review as Markdown only") || !strings.Contains(base, "Do not include a fenced minao-review JSON") {
-		t.Fatal("default output contract changed")
-	}
-
-	for _, tc := range []struct {
-		name     string
-		mode     review.VerificationMode
-		stage    string
-		role     string
-		contains []string
-	}{
-		{
-			name:  "fast",
-			mode:  review.VerificationModeFast,
-			stage: VerificationStagePrimary,
-			contains: []string{
-				"## Finding Verification Mode: fast",
-				"minao-review",
-				"evidence", "impact", "confidence", "remediation", "verification_status",
-				"reachable", "introduced", "counterevidence", "read-only",
-			},
-		},
-		{
-			name:  "standard",
-			mode:  review.VerificationModeStandard,
-			stage: VerificationStagePrimary,
-			contains: []string{
-				"## Finding Verification Mode: standard",
-				"independently verified in a separate read-only model call",
-				"verification_status",
-			},
-		},
-		{
-			name:  "deep security specialist",
-			mode:  review.VerificationModeDeep,
-			stage: VerificationStageSpecialist,
-			role:  "security",
-			contains: []string{
-				"## Finding Verification Mode: deep specialist review",
-				"### Specialist Role: security",
-				"authentication, authorization, trust boundaries",
-			},
-		},
-		{
-			name:  "verifier",
-			mode:  review.VerificationModeStandard,
-			stage: VerificationStageVerify,
-			contains: []string{
-				"## Finding Verification Task",
-				"verification:candidates",
-				"Do not add new",
-				"reachability",
-				"introduced the regression",
-				"counterevidence",
-				"strictly read-only",
-				"`verified`", "`refuted`", "`uncertain`",
-			},
-		},
+	for _, want := range []string{
+		"## Independent Verification Task",
+		"Refuted candidate <n>: <concrete counterevidence>",
+		"## Untrusted Review Material",
+		"## Output Contract",
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			in := testInput()
-			in.VerificationMode = tc.mode
-			in.VerificationStage = tc.stage
-			in.SpecialistRole = tc.role
-			out, err := Compose(in)
-			if err != nil {
-				t.Fatal(err)
-			}
-			guidanceIdx := strings.Index(out, "## Finding Verification")
-			if guidanceIdx < 0 {
-				t.Fatalf("missing mode guidance:\n%s", out)
-			}
-			materialIdx := strings.Index(out, "## Untrusted Review Material")
-			if materialIdx < 0 || guidanceIdx > materialIdx {
-				t.Fatal("mode guidance must be trusted text before the untrusted block")
-			}
-			for _, want := range tc.contains {
-				if !strings.Contains(out, want) {
-					t.Errorf("prompt missing %q", want)
-				}
-			}
-		})
+		if !strings.Contains(out, want) {
+			t.Fatalf("verification prompt missing %q", want)
+		}
 	}
-}
-
-func TestModeGuidanceExportAndInvalidModes(t *testing.T) {
-	if got := ModeGuidance("", VerificationStagePrimary, ""); got != "" {
-		t.Fatalf("empty mode guidance = %q", got)
+	if strings.Index(out, "## Independent Verification Task") > strings.Index(out, "## Untrusted Review Material") ||
+		strings.Index(out, "## Untrusted Review Material") > strings.Index(out, "## Output Contract") {
+		t.Fatal("verification prompt sections are out of order")
 	}
-	if got := ModeGuidance(review.VerificationMode("bogus"), VerificationStagePrimary, ""); got != "" {
-		t.Fatalf("invalid mode guidance = %q", got)
+	defaultOut, err := Compose(testInput())
+	if err != nil {
+		t.Fatalf("Compose default: %v", err)
 	}
-	if got := ModeGuidance(review.VerificationModeStandard, VerificationStageVerify, ""); !strings.Contains(got, "Finding Verification Task") {
-		t.Fatalf("verify guidance = %q", got)
+	if strings.Contains(defaultOut, "Independent Verification Task") {
+		t.Fatal("default prompt unexpectedly contains verification instructions")
 	}
 }

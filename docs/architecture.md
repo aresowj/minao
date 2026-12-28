@@ -17,9 +17,9 @@ API. Production dependencies point inward toward shared contracts:
 | Shared contracts | `internal/review`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants. `review` depends only on the standard library and image decoder. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
 | Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
-| Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition including mode-specific verification guidance, response parsing, central result normalization, Markdown/JSON rendering. |
-| Finding verification | `internal/verify` | Pure deterministic finding validation against pinned material, candidate deduplication, verifier candidate bounds, and verified/unverified/refuted result merging. |
-| Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, runs opt-in verification modes with read-only extra calls, normalizes results once at the boundary, and invokes an optional publisher only when explicitly authorized. |
+| Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, canonical structured response parsing, location validation, central result normalization, generated Markdown/JSON rendering. |
+| Finding verification | `internal/verify` | Bounded significant-candidate selection, candidate payload serialization, and fail-closed reconciliation of a verifier response against the standard structured contract. |
+| Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, normalizes results once at the boundary, optionally runs one read-only independent verification call, and invokes an optional publisher only when explicitly authorized. |
 | Trusted policy and data | `internal/provider` | Embedded provider/harness/skill defaults, JSON configuration merging, versioned review profiles, routing validation. Target content cannot select binaries, endpoints, credentials, or code. |
 | Adaptable contracts and catalogs | `internal/app`, `internal/backend` | Explicit instance-owned `BackendCatalog` and `TargetCatalog` contracts, `TargetPreparer`/`PreparedTarget` contracts, and factories translating trusted resolved providers into concrete adapters. |
 | Concrete model adapters | `internal/backend/claude`, `codex`, `opencode`, `openai` | Protocol/harness implementations of `review.Backend`. They own argv/env/transcript or HTTP details and stay read-only unless separately reviewed for guarded fix support. |
@@ -44,20 +44,28 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   IDs and isolated snapshots. Process execution, output capture, input size,
   attachments, temporary roots, and retries are bounded; cancellation and
   timeouts propagate and clean up temporary resources.
-- **Central normalization.** Backends return `review.ExecutionResult`; the
-  engine normalizes results once. Incomplete, empty, malformed, skipped, or
-  failed executions are never reported as a successful review, and `pass`
-  requires a complete, unqualified result.
+- **Central normalization and structured results.** Backends return
+  `review.ExecutionResult`; the engine normalizes results once. Default prompts
+  require one versioned, fenced `minao-review` JSON result with validated
+  verdict, summary, findings, and limitations. The parser rejects malformed or
+  unknown structured fields, downgrades or rejects legacy Markdown prose so it
+  can never approve, generates canonical Markdown from validated fields, and
+  checks every finding location against collected material or the pinned Git
+  diff scope. Incomplete, empty, malformed, skipped, or failed executions are
+  never reported as a successful review; `pass` requires a complete,
+  unqualified structured result. Trusted profile gates deterministically
+  escalate blocking findings by severity and can fail incomplete reviews.
+- **Opt-in independent verification.** Default reviews stay one call. Trusted
+  `verifyFindings` / `--verify-findings` may add one bounded read-only
+  verification call for significant findings; verifier responses reuse the same
+  structured result contract and location validation, and incomplete
+  verification fails closed without dropping findings. The final verdict still
+  comes from `completeResult` and trusted profile policy, not separate verdict
+  logic.
 - **Explicit side effects.** Collection and model execution never publish.
   Publication and fixes require explicit caller gates and adapter-owned
   credential checks. Diagnostics and phase state are credential-free and
   redacted.
-- **Opt-in independent verification.** Legacy and default runs remain a single
-  review call. Trusted `fast`, `standard`, and `deep` modes reuse the
-  structured envelope, run deterministic validation and optional verifier or
-  specialist calls with separate read-only backend construction, honor
-  cancellation/budgets, preserve unresolved candidates as unverified on
-  incomplete verification, and publish once after verification.
 - **Explicit composition.** Backends are selected through an instance-owned
   catalog created and injected by the composition root; only the CLI path
   currently constructs a `TargetPreparer` directly (the GitHub preparer in
@@ -70,6 +78,79 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   publication opt-in, and a no-repository material review. There is no global
   `init` registration, workflow DSL, database, daemon, or background service.
   Multiple instances stay independent.
+
+## Structured result contract
+
+Local, Claude-agent and PR workflows use the same trusted prompt output contract.
+The model returns one fenced `minao-review` JSON block (or a whole-response JSON
+object) with `version: 1` and these fields:
+
+```json
+{
+  "version": 1,
+  "verdict": "pass | comment | changes_requested",
+  "summary": "Required review summary.",
+  "findings": [
+    {
+      "severity": "critical | high | medium | low",
+      "location": {"path": "relative/or/material/path", "start_line": 1, "end_line": 2},
+      "description": "Concrete evidence-backed defect.",
+      "recommendation": "Suggested fix."
+    }
+  ],
+  "previous_findings": [
+    {
+      "severity": "high",
+      "location": {"path": "previous/context/path", "start_line": 10, "end_line": 12},
+      "description": "Prior finding description.",
+      "status": "addressed | not_addressed | unclear",
+      "evidence": "Current-head evidence for the status."
+    }
+  ],
+  "limitations": ["Skipped input or unverified item."]
+}
+```
+
+`internal/output.ParseResponse` strictly validates the version, fields,
+severities, and locations, and rejects malformed or unknown structured content
+as an `incomplete` error. Omitted `version` is accepted as legacy version 0;
+future versions are rejected until explicitly supported. The legacy
+`markdown` envelope field is accepted for compatibility but is ignored for
+machine output. `version` and additive Go/JSON fields keep older machine
+consumers compatible; canonical Markdown generation, legacy prose downgrade,
+and structured location/policy enforcement are documented behavioral changes.
+
+The engine validates current finding locations against collected material (for
+non-Git inputs: matching path and line count; for Git targets: exact
+membership in the pinned `git:changed-files` scope and line ranges inside
+collected old/new diff hunks, handling Git C-quoted paths and deleted files).
+Structured `previous_findings` locations are validated separately against the
+previous review context (`pr:previous-review`) rather than the current diff,
+and unresolved previous findings withhold approval or escalate through the
+same trusted severity gate. The engine regenerates a single canonical Markdown
+body (including Previous Findings when present) whose final
+`Review verdict: ...` line always matches the JSON verdict. Every legacy raw
+Markdown response preserves its prose summary, adds an explicit non-structured
+warning limitation, and can map only to `comment` or `changes_requested`; a
+legacy `APPROVE` line becomes `comment` with a warning.
+
+## Independent finding verification
+
+Verification is strictly opt-in and additive. After the primary structured
+review is validated, significant findings (critical/high/medium, at most 16)
+are serialized as an untrusted `verification:candidates` block and sent with
+the same pinned material to one read-only backend call using the standard
+`minao-review` output contract and trusted verification instructions. The
+verifier must return kept candidate findings verbatim or explicitly refute a
+candidate with a `Refuted candidate <n>: <counterevidence>` limitation. The
+engine parses that response through the same `parseResponse` path
+(`output.NormalizeExecutionResult` + `output.ValidateLocations`), reconciles it
+deterministically, and passes the resulting findings, previous findings, and
+limitations through the unchanged `completeResult` policy and canonical
+Markdown/JSON renderers. Any incomplete, malformed, ambiguous, non-read-only,
+or over-budget verification preserves all findings and adds a limitation so the
+result cannot approve. No mode enums, specialist reviews, confidence fields,
+or finding-matching heuristics are part of the contract.
 
 ## Supported extension surface
 
@@ -94,8 +175,7 @@ with the binary.
   versioning and documentation.
 - **Configuration:** `config.json` and `providers.json` are strictly parsed
   versioned documents (schema versions 1 and 2; version 1 keeps its original
-  fields and semantics, version 2 adds trusted profiles and finding verification
-  modes). Unknown fields and
+  fields and semantics, version 2 adds trusted profiles). Unknown fields and
   unsupported versions are rejected; `schemas/config.schema.json` documents the
   supported shapes.
 - **Go packages:** implementation packages remain under `internal/` and are

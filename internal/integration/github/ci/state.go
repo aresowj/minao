@@ -113,10 +113,11 @@ type ProfileSnapshot struct {
 	FallbackList          []provider.FallbackEntry `json:"fallback_list"`
 	Focus                 string                   `json:"focus,omitempty"`
 	Criteria              string                   `json:"criteria,omitempty"`
-	VerificationMode      string                   `json:"verification_mode,omitempty"`
 	MaxAttempts           int                      `json:"max_attempts,omitempty"`
 	AttemptTimeoutSeconds int                      `json:"attempt_timeout_seconds,omitempty"`
 	TotalBudgetSeconds    int                      `json:"total_budget_seconds,omitempty"`
+	BlockingSeverity      string                   `json:"blocking_severity,omitempty"`
+	IncompleteReview      string                   `json:"incomplete_review,omitempty"`
 }
 
 func snapshotProfile(name string, profile provider.ResolvedProfile) *ProfileSnapshot {
@@ -130,10 +131,11 @@ func snapshotProfile(name string, profile provider.ResolvedProfile) *ProfileSnap
 		FallbackList:          fallback,
 		Focus:                 profile.Focus,
 		Criteria:              profile.Criteria,
-		VerificationMode:      profile.VerificationMode,
 		MaxAttempts:           profile.MaxAttempts,
 		AttemptTimeoutSeconds: profile.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    profile.TotalBudgetSeconds,
+		BlockingSeverity:      profile.BlockingSeverity,
+		IncompleteReview:      profile.IncompleteReview,
 	}
 }
 
@@ -151,10 +153,11 @@ func (s *ProfileSnapshot) resolvedProfile() provider.ResolvedProfile {
 		FallbackExplicit:      true,
 		Focus:                 s.Focus,
 		Criteria:              s.Criteria,
-		VerificationMode:      s.VerificationMode,
 		MaxAttempts:           s.MaxAttempts,
 		AttemptTimeoutSeconds: s.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    s.TotalBudgetSeconds,
+		BlockingSeverity:      s.BlockingSeverity,
+		IncompleteReview:      s.IncompleteReview,
 	}
 }
 
@@ -182,16 +185,16 @@ type PhaseState struct {
 	TrustedHead    bool   `json:"trusted_head,omitempty"`
 	CheckoutRef    string `json:"checkout_ref,omitempty"`
 
-	Provider         string           `json:"provider,omitempty"`
-	Harness          string           `json:"harness,omitempty"`
-	Model            string           `json:"model,omitempty"`
-	Effort           string           `json:"effort,omitempty"`
-	EffortOverride   string           `json:"effort_override,omitempty"`
-	AuthMode         string           `json:"auth_mode,omitempty"`
-	Profile          string           `json:"profile,omitempty"`
-	ProfileRoute     bool             `json:"profile_route,omitempty"`
-	ProfileSnapshot  *ProfileSnapshot `json:"profile_snapshot,omitempty"`
-	VerificationMode string           `json:"verification_mode,omitempty"`
+	Provider        string           `json:"provider,omitempty"`
+	Harness         string           `json:"harness,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	Effort          string           `json:"effort,omitempty"`
+	EffortOverride  string           `json:"effort_override,omitempty"`
+	AuthMode        string           `json:"auth_mode,omitempty"`
+	Profile         string           `json:"profile,omitempty"`
+	ProfileRoute    bool             `json:"profile_route,omitempty"`
+	ProfileSnapshot *ProfileSnapshot `json:"profile_snapshot,omitempty"`
+	VerifyFindings  bool             `json:"verify_findings,omitempty"`
 
 	AutoFix             bool            `json:"auto_fix,omitempty"`
 	AutoFixRequested    bool            `json:"auto_fix_requested,omitempty"`
@@ -437,13 +440,6 @@ func validateStateFields(state *PhaseState) error {
 	default:
 		return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: invalid auth_mode %q", ErrStateInvalid, state.AuthMode))
 	}
-	if strings.TrimSpace(state.VerificationMode) != "" {
-		mode, err := review.ParseVerificationMode(state.VerificationMode)
-		if err != nil {
-			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: verification_mode: %v", ErrStateInvalid, err))
-		}
-		state.VerificationMode = string(mode)
-	}
 	if state.Version == legacyStateVersionV1 {
 		// Legacy v1 states carried only the selected profile name. Execute and
 		// resume reconstruct a fail-closed snapshot from trusted configuration.
@@ -532,15 +528,6 @@ func migrateLegacyProfileState(state *PhaseState, cfg provider.Config) error {
 		}
 		state.ProfileSnapshot = snapshotProfile(state.Profile, canonical)
 	}
-	if strings.TrimSpace(state.VerificationMode) == "" {
-		if mode := strings.TrimSpace(cfg.Settings.VerificationMode); mode != "" {
-			parsed, err := review.ParseVerificationMode(mode)
-			if err != nil {
-				return err
-			}
-			state.VerificationMode = string(parsed)
-		}
-	}
 	state.Version = StateVersion
 	return nil
 }
@@ -573,11 +560,6 @@ func validateProfileSnapshot(s *ProfileSnapshot) error {
 	if utf8.RuneCountInString(s.Criteria) > provider.MaxProfileCriteriaBytes || strings.ContainsRune(s.Criteria, 0) {
 		return errors.New("profile snapshot criteria is too long or invalid")
 	}
-	if strings.TrimSpace(s.VerificationMode) != "" {
-		if _, err := review.ParseVerificationMode(s.VerificationMode); err != nil {
-			return fmt.Errorf("profile snapshot verification_mode: %w", err)
-		}
-	}
 	if s.MaxAttempts < 0 || s.MaxAttempts > provider.MaxProfileMaxAttempts {
 		return errors.New("profile snapshot max attempts is out of range")
 	}
@@ -586,6 +568,16 @@ func validateProfileSnapshot(s *ProfileSnapshot) error {
 	}
 	if s.TotalBudgetSeconds < 0 || s.TotalBudgetSeconds > provider.MaxProfileTotalBudgetSeconds {
 		return errors.New("profile snapshot total budget is out of range")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.BlockingSeverity)) {
+	case "", provider.BlockingSeverityNone, "low", "medium", "high", "critical":
+	default:
+		return errors.New("profile snapshot blocking severity is invalid")
+	}
+	switch strings.ToLower(strings.TrimSpace(s.IncompleteReview)) {
+	case "", provider.IncompleteReviewComment, provider.IncompleteReviewFail:
+	default:
+		return errors.New("profile snapshot incomplete review policy is invalid")
 	}
 	for i, entry := range s.FallbackList {
 		if strings.TrimSpace(entry.Provider) == "" || strings.TrimSpace(entry.Model) == "" ||

@@ -6,10 +6,10 @@ import (
 )
 
 func (e *Engine) composePrompt(request review.ReviewRequest, material review.ReviewContext) (prompt.Composition, error) {
-	return e.composePromptStage(request, material, e.opts.Prompt, "", "", "")
+	return e.composePromptStage(request, material, e.opts.Prompt, false)
 }
 
-func (e *Engine) composePromptStage(request review.ReviewRequest, material review.ReviewContext, opts PromptOptions, mode review.VerificationMode, stage, role string) (prompt.Composition, error) {
+func (e *Engine) composePromptStage(request review.ReviewRequest, material review.ReviewContext, opts PromptOptions, verification bool) (prompt.Composition, error) {
 	input := prompt.Input{
 		Request:             request,
 		Context:             material,
@@ -18,9 +18,7 @@ func (e *Engine) composePromptStage(request review.ReviewRequest, material revie
 		Criteria:            opts.Criteria,
 		InstructionsFile:    opts.InstructionsFile,
 		BackendGuidance:     opts.BackendGuidance,
-		VerificationMode:    mode,
-		VerificationStage:   stage,
-		SpecialistRole:      role,
+		Verification:        verification,
 	}
 	composed, err := e.compose(input)
 	if err != nil {

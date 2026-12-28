@@ -384,7 +384,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	state.Effort = effort
 	state.EffortOverride = effortOverride
 	state.AuthMode = authMode
-	state.VerificationMode = strings.TrimSpace(cfg.Settings.VerificationMode)
+	state.VerifyFindings = cfg.Settings.VerifyFindings != nil && *cfg.Settings.VerifyFindings
 	var profile *provider.ResolvedProfile
 	if selectedName := strings.TrimSpace(cfg.Settings.Profile); selectedName != "" {
 		active, activeErr := cfg.ActiveProfile()
@@ -399,9 +399,6 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			}
 			profile = &canonical
 			state.ProfileSnapshot = snapshotProfile(selectedName, canonical)
-			if strings.TrimSpace(state.VerificationMode) == "" && strings.TrimSpace(canonical.VerificationMode) != "" {
-				state.VerificationMode = strings.TrimSpace(canonical.VerificationMode)
-			}
 		}
 	}
 	repoProvider, repoModel := cfg.RepoOverride()
@@ -442,7 +439,6 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			PRNumber:             strconv.Itoa(pr.Number),
 			AutoFix:              state.AutoFix,
 			ReviewMode:           state.Scope.Mode,
-			VerificationMode:     state.VerificationMode,
 			LastReviewedSHA:      state.Scope.LastReviewedSHA,
 			ReviewHead:           state.HeadSHA,
 			ReviewBase:           state.Scope.BaseSHA,
