@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/aresowj/minao/internal/input/repoctx"
@@ -157,11 +158,7 @@ func extractLinkedRefs(body string) []linkedRef {
 		return nil
 	}
 	// Preserve body order deterministically while deduplicating.
-	for i := 1; i < len(matches); i++ {
-		for j := i; j > 0 && matches[j].pos < matches[j-1].pos; j-- {
-			matches[j], matches[j-1] = matches[j-1], matches[j]
-		}
-	}
+	sort.SliceStable(matches, func(i, j int) bool { return matches[i].pos < matches[j].pos })
 	seen := make(map[string]bool)
 	var out []linkedRef
 	for _, m := range matches {

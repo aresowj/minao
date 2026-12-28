@@ -251,6 +251,19 @@ func Untracked(w *Widget) string { return w.Render() }
 	}
 }
 
+func TestReviewEnvRepoContextDoesNotBreakMaterialReview(t *testing.T) {
+	input := filepath.Join(t.TempDir(), "notes.txt")
+	writeCLIFile(t, input, "review this material\n")
+	opts := isolatedOptions(t, "MINAO_REPO_CONTEXT=true")
+	opts.Discovery = allAuthDiscovery(t)
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", input, "--dry-run", "--provider", "commandcode",
+		"--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("material review with MINAO_REPO_CONTEXT=true = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+}
+
 func TestReviewChangesRepositoryContextUsesWorkingTree(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	writeCLIFile(t, filepath.Join(repo.dir, "internal/widget/widget.go"), `package widget

@@ -59,7 +59,9 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
-	if !opts.RepoContextSet {
+	// The environment opt-in only applies to Git/GitHub scopes that support
+	// repository context; a global export must not break material reviews.
+	if !opts.RepoContextSet && (opts.Changes || opts.Staged || opts.BaseSet || opts.PRSet) {
 		if enabled, set, err := app.envBoolOptional("MINAO_REPO_CONTEXT"); err != nil {
 			app.fail(err)
 			return ExitInvalid

@@ -615,13 +615,19 @@ func parseSARIF(base string, data []byte, changed []string, limits Limits) (revi
 				truncated = true
 				continue
 			}
-			level := strings.TrimSpace(result.Level)
+			level, levelTruncated := sanitizeLineBounded(strings.TrimSpace(result.Level), limits.MaxLineBytes)
 			if level == "" {
 				level = "warning"
 			}
-			rule := strings.TrimSpace(result.RuleID)
+			if levelTruncated {
+				truncatedLines++
+			}
+			rule, ruleTruncated := sanitizeLineBounded(strings.TrimSpace(result.RuleID), limits.MaxLineBytes)
 			if rule == "" {
 				rule = "result"
+			}
+			if ruleTruncated {
+				truncatedLines++
 			}
 			message, messageTruncated := sanitizeLineBounded(result.Message.Text, limits.MaxLineBytes)
 			if messageTruncated {
@@ -631,8 +637,12 @@ func parseSARIF(base string, data []byte, changed []string, limits Limits) (revi
 			if line > 0 {
 				location = fmt.Sprintf("%s:%d", uri, line)
 			}
+			location, locationTruncated := sanitizeLineBounded(location, limits.MaxLineBytes)
 			if location == "" {
 				location = "(no location)"
+			}
+			if locationTruncated {
+				truncatedLines++
 			}
 			lines = append(lines, fmt.Sprintf("- [%s] %s at %s: %s", level, rule, location, message))
 			includedResults++

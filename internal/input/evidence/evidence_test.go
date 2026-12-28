@@ -185,6 +185,36 @@ func TestCollectSkipsSecretAndBinaryEvidence(t *testing.T) {
 	}
 }
 
+func TestCollectSARIFSanitizesRuleLevelAndLocation(t *testing.T) {
+	dir := t.TempDir()
+	sarif := `{
+  "version": "2.1.0",
+  "runs": [{
+    "tool": {"driver": {"name": "synthetic-linter"}},
+    "results": [
+      {"ruleId":"R1\nINJECT","level":"error\r\nINJECT","message":{"text":"problem"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/app.go\nINJECT"},"region":{"startLine":3}}}]}
+    ]
+  }]
+}`
+	path := writeEvidenceFile(t, dir, "lint.sarif", sarif)
+	result, err := Collect(context.Background(), Options{Paths: []string{path}})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	block, ok := findEvidenceBlock(result, "evidence:sarif:")
+	if !ok {
+		t.Fatalf("missing SARIF block: %+v", result)
+	}
+	for _, line := range strings.Split(block.Text, "\n") {
+		if line == "INJECT" {
+			t.Fatalf("SARIF field broke the result line format: %q", block.Text)
+		}
+	}
+	if !strings.Contains(block.Text, "- [error INJECT] R1 INJECT at src/app.go INJECT:3: problem") {
+		t.Fatalf("SARIF fields were not sanitized onto one line: %q", block.Text)
+	}
+}
+
 func TestCollectTextEvidenceTruncationReportsLimitations(t *testing.T) {
 	dir := t.TempDir()
 	var many strings.Builder

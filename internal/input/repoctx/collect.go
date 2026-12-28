@@ -63,14 +63,15 @@ func categoryLabel(name string) string {
 }
 
 type collector struct {
-	req                      Request
-	limits                   Limits
-	tree                     FileTree
-	limitations              []string
-	limSeen                  map[string]bool
-	defRegex                 map[string]*regexp.Regexp
-	snippetAnchorTruncations int
-	snippetLineTruncations   int
+	req                        Request
+	limits                     Limits
+	tree                       FileTree
+	limitations                []string
+	limSeen                    map[string]bool
+	defRegex                   map[string]*regexp.Regexp
+	snippetAnchorTruncations   int
+	snippetLineTruncations     int
+	snippetLineByteTruncations int
 }
 
 func (c *collector) addLimitation(message string) {
@@ -250,6 +251,9 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 		}
 		if c.snippetLineTruncations > 0 {
 			lines = append(lines, fmt.Sprintf("Snippet line limit truncated %d related file(s).", c.snippetLineTruncations))
+		}
+		if c.snippetLineByteTruncations > 0 {
+			lines = append(lines, fmt.Sprintf("Snippet line byte limit truncated %d excerpt line(s).", c.snippetLineByteTruncations))
 		}
 		for cat, count := range omitted {
 			if count > 0 {
@@ -641,11 +645,21 @@ func (c *collector) renderFileBlock(ctx context.Context, treeLabel, category str
 		c.addLimitation(fmt.Sprintf("repository context for %s file %q truncated excerpt output at the %d-line limit",
 			category, fm.path, c.limits.MaxSnippetLines*2))
 	}
+	const maxSnippetLineBytes = 300
+	truncatedSnippetLines := 0
 	for _, line := range snippets.lines {
 		line = strings.ReplaceAll(line, "\r", "")
-		line = truncateUTF8Bytes(line, 300)
+		if len(line) > maxSnippetLineBytes {
+			line = truncateUTF8Bytes(line, maxSnippetLineBytes)
+			truncatedSnippetLines++
+		}
 		b.WriteString(line)
 		b.WriteString("\n")
+	}
+	if truncatedSnippetLines > 0 {
+		c.snippetLineByteTruncations += truncatedSnippetLines
+		c.addLimitation(fmt.Sprintf("repository context for %s file %q truncated %d excerpt line(s) at the %d-byte line limit",
+			category, fm.path, truncatedSnippetLines, maxSnippetLineBytes))
 	}
 	labelPath := strings.ReplaceAll(strings.ReplaceAll(fm.path, ":", "_"), "\n", " ")
 	return review.LabeledText{

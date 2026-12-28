@@ -307,6 +307,28 @@ func D() { Target() }
 	}
 }
 
+func TestCollectSnippetLineByteTruncationIsReported(t *testing.T) {
+	tree := &fakeTree{
+		label: "index",
+		files: map[string]string{
+			"changed.go": "package x\nfunc Target() {}\n",
+			"caller.go":  "package x\nfunc Caller() { Target(); /* " + strings.Repeat("z", 400) + " */ }\n",
+		},
+	}
+	diff := "diff --git a/changed.go b/changed.go\n--- a/changed.go\n+++ b/changed.go\n@@ -1,1 +1,2 @@\n package x\n+func Target() {}\n"
+	result := collectResult(t, tree, []string{"changed.go"}, diff, Limits{})
+	joined := strings.Join(result.Limitations, "\n")
+	if !strings.Contains(joined, "excerpt line") || !strings.Contains(joined, "300-byte line limit") {
+		t.Fatalf("snippet line byte truncation limitation missing: %+v", result.Limitations)
+	}
+	if _, coverage, ok := blockByPrefix(result, "repo:coverage"); !ok || !strings.Contains(coverage, "Snippet line byte limit truncated 1") {
+		t.Fatalf("coverage missing snippet line byte truncation: %q", coverage)
+	}
+	if _, text, ok := blockByPrefix(result, "repo:caller:caller.go"); !ok || strings.Contains(text, strings.Repeat("z", 350)) {
+		t.Fatalf("caller excerpt was not truncated at the line byte limit: %q", text)
+	}
+}
+
 func TestCollectValidatesInputsAndHonorsCancellation(t *testing.T) {
 	if _, err := Collect(context.Background(), Request{}); err == nil {
 		t.Fatal("expected error for nil tree")
