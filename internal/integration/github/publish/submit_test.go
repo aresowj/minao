@@ -67,6 +67,7 @@ type fakeGitHub struct {
 	omitPostedReview     bool
 	rejectWithComments   bool
 	headAfterReviewPost  string
+	headAfterReviewsPage string
 	reviewsListStatus    int
 	reviewSubmitStatus   int
 
@@ -246,6 +247,7 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			pages[i] = append([]fakeReview(nil), g.reviewsPages[i]...)
 		}
 		single := append([]fakeReview(nil), g.reviews...)
+		headAfterPage := g.headAfterReviewsPage
 		g.mu.Unlock()
 		if listStatus != 0 {
 			w.WriteHeader(listStatus)
@@ -270,6 +272,11 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		if page < len(pages) {
 			next := fmt.Sprintf("<%s%s?per_page=100&page=%d>; rel=\"next\"", g.server.URL, path, page+1)
 			w.Header().Set("Link", next)
+		}
+		if page == 1 && headAfterPage != "" {
+			g.mu.Lock()
+			g.headSHA = headAfterPage
+			g.mu.Unlock()
 		}
 		var out []map[string]any
 		for _, rev := range pages[index] {
@@ -570,9 +577,14 @@ func TestSubmitReviewFallsBackToCommentOnRejectedEvent(t *testing.T) {
 	if err := json.Unmarshal(posts[1].Body, &second); err != nil {
 		t.Fatal(err)
 	}
-	if first.Event != EventRequestChanges || second.Event != EventComment || first.Body != second.Body ||
+	if first.Event != EventRequestChanges || second.Event != EventComment ||
 		first.CommitID != testHeadSHA || second.CommitID != testHeadSHA {
 		t.Fatalf("fallback payloads = %+v / %+v", first, second)
+	}
+	if first.Body == second.Body || strings.Contains(second.Body, "Review verdict: REQUEST_CHANGES") ||
+		!strings.HasSuffix(second.Body, "Review verdict: COMMENT") ||
+		!strings.Contains(second.Body, fallbackEventLimitation(EventRequestChanges, EventComment)) {
+		t.Fatalf("fallback body did not reflect COMMENT: first=%q second=%q", first.Body, second.Body)
 	}
 }
 

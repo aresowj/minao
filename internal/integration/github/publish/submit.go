@@ -194,16 +194,16 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		comments = append(comments, comment)
 	}
 	markedBody := withOwnershipMarker(redactText(req.Body, req.Redactor))
-	body, truncated := truncateBody(markedBody, maxBytes, TruncatedReviewNotice)
+	body, truncated := truncateReviewBody(markedBody, maxBytes, TruncatedReviewNotice)
 	outcome.Truncated = truncated
 	path := fmt.Sprintf("%s/pulls/%d/reviews", prefix, req.PRNumber)
 
-	submit := func(ev ReviewEvent, includeComments bool) (intake.Response, error) {
+	submit := func(bodyText string, ev ReviewEvent, includeComments bool) (intake.Response, error) {
 		var payloadComments []InlineComment
 		if includeComments {
 			payloadComments = comments
 		}
-		payload, err := marshalReviewPayload(body, ev, req.HeadSHA, payloadComments)
+		payload, err := marshalReviewPayload(stripReviewBodySentinel(bodyText), ev, req.HeadSHA, payloadComments)
 		if err != nil {
 			return intake.Response{}, err
 		}
@@ -220,7 +220,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		return outcome, nil
 	}
 
-	resp, err := submit(event, len(comments) > 0)
+	resp, err := submit(body, event, len(comments) > 0)
 	if err == nil {
 		return finish(resp, event)
 	}
@@ -237,7 +237,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	// structured summary fallback body can still be published.
 	rejectCause := err
 	if len(comments) > 0 {
-		summaryResp, summaryErr := submit(event, false)
+		summaryResp, summaryErr := submit(body, event, false)
 		if summaryErr == nil {
 			outcome.InlineFallback = true
 			return finish(summaryResp, event)
@@ -255,7 +255,13 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		outcome.InlineFallback = true
 	}
 	if event != EventComment {
-		fallbackResp, fallbackErr := submit(EventComment, false)
+		fallbackBody := renderFallbackReviewBody(body, event, EventComment)
+		var fallbackTruncated bool
+		fallbackBody, fallbackTruncated = truncateReviewBody(fallbackBody, maxBytes, TruncatedReviewNotice)
+		if fallbackTruncated {
+			outcome.Truncated = true
+		}
+		fallbackResp, fallbackErr := submit(fallbackBody, EventComment, false)
 		outcome.SubmittedEvent = EventComment
 		if fallbackErr != nil {
 			rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause)
@@ -372,6 +378,19 @@ func DismissSuperseded(ctx context.Context, client *intake.Client, repository st
 	if err != nil {
 		return outcome, publishError("list PR reviews", err)
 	}
+	verifyHead := func() error {
+		pr, err := intake.FetchPullRequest(ctx, client, repository, prNumber)
+		if err != nil {
+			return publishError("verify PR head", err)
+		}
+		if pr.HeadSHA != opts.HeadSHA {
+			return publishError("verify PR head", fmt.Errorf("%w: expected %s, PR now has %s", ErrHeadMoved, opts.HeadSHA, pr.HeadSHA))
+		}
+		return nil
+	}
+	if err := verifyHead(); err != nil {
+		return outcome, err
+	}
 	currentIndex := -1
 	for i, item := range reviews {
 		if item.ID != opts.ApprovingReviewID {
@@ -420,7 +439,12 @@ func DismissSuperseded(ctx context.Context, client *intake.Client, repository st
 	if err != nil {
 		return outcome, publishError("encode dismissal", err)
 	}
-	for _, id := range stale {
+	for i, id := range stale {
+		if i > 0 {
+			if err := verifyHead(); err != nil {
+				return outcome, err
+			}
+		}
 		path := fmt.Sprintf("%s/pulls/%d/reviews/%d/dismissals", prefix, prNumber, id)
 		if _, err := client.Do(ctx, intake.Request{
 			Method: http.MethodPut,
@@ -694,6 +718,9 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 	outcome.ReviewSubmitted = true
 	if submitted.InlineFallback {
 		limitations = appendUniqueLimitation(limitations, "Inline comments were rejected by GitHub; findings remain in the review summary.")
+	}
+	if submitted.Fallback {
+		limitations = appendUniqueLimitation(limitations, fallbackEventLimitation(event, submitted.SubmittedEvent))
 	}
 
 	var dismissalErr error

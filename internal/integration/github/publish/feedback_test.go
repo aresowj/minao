@@ -338,6 +338,114 @@ func TestPublisherInlineRejectionFallsBackToSummaryWithLimitation(t *testing.T) 
 	}
 }
 
+func TestPublisherTruncatedReviewPreservesCanonicalSections(t *testing.T) {
+	g := newFakeGitHub(t)
+	p := newTestPublisher(t, g, PublisherOptions{})
+	finding := review.Finding{
+		Severity:    review.SeverityHigh,
+		Location:    review.Location{Path: "a.go", StartLine: 1},
+		Description: "important truncated finding",
+	}
+	result := findingResult(review.VerdictChangesRequested, strings.Repeat("presentation ", MaxReviewBytes/8), finding)
+	result.Limitations = []string{"only part of the diff was inspected"}
+	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), result)
+	if err != nil {
+		t.Fatalf("PublishWithOutcome() error: %v", err)
+	}
+	if !outcome.ReviewSubmitted || !outcome.Truncated || outcome.SubmittedEvent != EventRequestChanges {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
+	if len(posts) != 1 {
+		t.Fatalf("review POSTs = %d, want 1", len(posts))
+	}
+	payload := decodeReviewPayload(t, posts[0].Body)
+	body := payload.Body
+	if strings.Contains(body, canonicalReviewSentinel) {
+		t.Fatal("posted review leaked internal canonical sentinel")
+	}
+	if !IsMinaoOwnedReviewBody(body) {
+		t.Fatal("truncated review lost the ownership marker")
+	}
+	if !strings.HasSuffix(body, "Review verdict: REQUEST_CHANGES") ||
+		!strings.Contains(body, "### Findings") ||
+		!strings.Contains(body, "important truncated finding") ||
+		!strings.Contains(body, "### Limitations") ||
+		!strings.Contains(body, "only part of the diff was inspected") ||
+		!strings.Contains(body, TruncatedReviewNotice) {
+		t.Fatalf("truncated review lost canonical sections:\n%s", body)
+	}
+	if len(body) > MaxReviewBytes+len(TruncatedReviewNotice) {
+		t.Fatalf("truncated review length = %d, max = %d", len(body), MaxReviewBytes+len(TruncatedReviewNotice))
+	}
+}
+
+func TestPublisherRejectedApprovalFallbackBodyShowsComment(t *testing.T) {
+	g := newFakeGitHub(t)
+	g.update(func(g *fakeGitHub) {
+		g.reviewEventStatus[EventApprove] = http.StatusUnprocessableEntity
+	})
+	p := newTestPublisher(t, g, PublisherOptions{ApprovalPolicy: ApprovalPolicyApprove})
+	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), completedResult(review.VerdictPass, "Looks good"))
+	if err != nil {
+		t.Fatalf("PublishWithOutcome() error: %v", err)
+	}
+	if !outcome.ReviewSubmitted || !outcome.Fallback ||
+		outcome.RequestedEvent != EventApprove || outcome.SubmittedEvent != EventComment {
+		t.Fatalf("outcome = %+v", outcome)
+	}
+	posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
+	if len(posts) != 2 {
+		t.Fatalf("review POSTs = %d, want 2", len(posts))
+	}
+	first := decodeReviewPayload(t, posts[0].Body)
+	second := decodeReviewPayload(t, posts[1].Body)
+	if first.Event != EventApprove || !strings.HasSuffix(first.Body, "Review verdict: APPROVE") {
+		t.Fatalf("first payload = %+v", first)
+	}
+	if second.Event != EventComment ||
+		strings.Contains(second.Body, "Review verdict: APPROVE") ||
+		!strings.HasSuffix(second.Body, "Review verdict: COMMENT") ||
+		!strings.Contains(second.Body, "### Limitations") ||
+		!strings.Contains(second.Body, fallbackEventLimitation(EventApprove, EventComment)) {
+		t.Fatalf("fallback payload = %+v", second)
+	}
+	status := decodeBodyField(t, filterRequests(g.requestSnapshot(), http.MethodPost, "/issues/42/comments")[0].Body)
+	if !strings.Contains(status, fallbackEventLimitation(EventApprove, EventComment)) {
+		t.Fatalf("status missing fallback limitation:\n%s", status)
+	}
+}
+
+func TestDismissSupersededFailsClosedWhenHeadMovesDuringPagination(t *testing.T) {
+	g := newFakeGitHub(t)
+	oldSHA := strings.Repeat("1", 40)
+	movedSHA := strings.Repeat("4", 40)
+	g.update(func(g *fakeGitHub) {
+		g.reviewsPages = [][]fakeReview{
+			{{
+				ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED",
+				Body: ReviewOwnershipMarker + "\nold blocker", CommitID: oldSHA,
+			}},
+			{{
+				ID: 777, Login: intake.ReviewBotLogin, State: "APPROVED",
+				Body: ReviewOwnershipMarker + "\napproving", CommitID: testHeadSHA,
+			}},
+		}
+		g.headAfterReviewsPage = movedSHA
+	})
+	out, err := DismissSuperseded(context.Background(), g.client(t, 0), testRepo, 42, intake.ReviewBotLogin,
+		DismissOptions{ApprovingReviewID: 777, HeadSHA: testHeadSHA})
+	if err == nil || !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("error = %v, outcome = %+v", err, out)
+	}
+	if out.Dismissed != 0 || len(out.ReviewIDs) != 0 {
+		t.Fatalf("outcome = %+v", out)
+	}
+	if len(filterRequests(g.requestSnapshot(), http.MethodPut, "/dismissals")) != 0 {
+		t.Fatal("moved head dismissed a review")
+	}
+}
+
 func TestRenderStatusSkippedIncludesLimitations(t *testing.T) {
 	body, err := RenderStatus(StatusReport{
 		Kind:        StatusSkipped,
