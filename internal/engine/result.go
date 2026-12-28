@@ -126,14 +126,35 @@ func (e *Engine) parseResponse(result review.ExecutionResult, material review.Re
 }
 
 func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, profile *effectiveProfile) (review.ReviewResult, error) {
-	limitations := mergeUniqueStrings(parsed.Limitations, material.Limitations)
+	return finalizeResultPolicy(parsed, attempts, material.Limitations, resultPolicyFor(profile))
+}
+
+// RefinalizeResult applies the same central verdict policy and canonical
+// Markdown generation to an already completed result, for example after a
+// post-run limitation is added.
+func RefinalizeResult(profile *provider.ResolvedProfile, result review.ReviewResult) (review.ReviewResult, error) {
+	if result.Status != review.StatusCompleted {
+		return result.Normalize(), nil
+	}
+	parsed := review.ExecutionResult{
+		Status:           review.StatusCompleted,
+		Verdict:          result.Verdict,
+		Summary:          result.Summary,
+		Findings:         append([]review.Finding(nil), result.Findings...),
+		PreviousFindings: append([]review.PreviousFinding(nil), result.PreviousFindings...),
+		Limitations:      append([]string(nil), result.Limitations...),
+	}
+	return finalizeResultPolicy(parsed, result.Attempts, nil, resultPolicyForResolved(profile))
+}
+
+func finalizeResultPolicy(parsed review.ExecutionResult, attempts []review.Attempt, extraLimitations []string, policy resultPolicy) (review.ReviewResult, error) {
+	limitations := mergeUniqueStrings(parsed.Limitations, extraLimitations)
 	findings := output.SortFindings(parsed.Findings)
 	previous := output.SortPreviousFindings(parsed.PreviousFindings)
 	verdict := parsed.Verdict
 	if !verdict.Valid() {
 		verdict = review.VerdictComment
 	}
-	policy := resultPolicyFor(profile)
 	if incomplete := incompleteLimitationCount(limitations); policy.incompleteReview == provider.IncompleteReviewFail && incomplete > 0 {
 		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate",
 			fmt.Errorf("incomplete review rejected by trusted policy: %d limitation(s) reported", incomplete))

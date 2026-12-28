@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -39,7 +40,19 @@ func NormalizeDescription(value string) string {
 	return strings.Join(tokens, " ")
 }
 
+var (
+	lineReferencePattern = regexp.MustCompile(`(?i)\b(?:lines?|ln|l)\.?\s*(?:numbers?|nos?\.?)?\s*[:#-]?\s*\d+(?:\s*(?:-|–|—|to)\s*\d+)?\b`)
+	lineSuffixPattern    = regexp.MustCompile(`:\d+(?:-\d+)?\b`)
+)
+
+func normalizeDescriptionInput(value string) string {
+	value = lineReferencePattern.ReplaceAllString(value, " ")
+	value = lineSuffixPattern.ReplaceAllString(value, " ")
+	return value
+}
+
 func textTokens(value string) []string {
+	value = normalizeDescriptionInput(value)
 	var tokens []string
 	var b strings.Builder
 	flush := func() {
@@ -141,21 +154,40 @@ func mergeDuplicate(base, incoming review.Finding) review.Finding {
 	if len(strings.TrimSpace(incoming.Recommendation)) > len(strings.TrimSpace(out.Recommendation)) {
 		out.Recommendation = incoming.Recommendation
 	}
-	if out.Location.StartLine <= 0 && incoming.Location.StartLine > 0 {
+	outStart, outEnd := effectiveLineRange(out.Location)
+	inStart, inEnd := effectiveLineRange(incoming.Location)
+	if outStart <= 0 && inStart > 0 {
 		out.Location = incoming.Location
-	} else if out.Location.StartLine > 0 && incoming.Location.StartLine > 0 {
-		if incoming.Location.StartLine < out.Location.StartLine {
-			out.Location.StartLine = incoming.Location.StartLine
+	} else if outStart > 0 && inStart > 0 {
+		start := outStart
+		if inStart < start {
+			start = inStart
 		}
-		incomingEnd := incoming.Location.EndLine
-		if incomingEnd < incoming.Location.StartLine {
-			incomingEnd = incoming.Location.StartLine
+		end := outEnd
+		if inEnd > end {
+			end = inEnd
 		}
-		if incomingEnd > out.Location.EndLine {
-			out.Location.EndLine = incomingEnd
+		out.Location.StartLine = start
+		if end > start {
+			out.Location.EndLine = end
+		} else if out.Location.EndLine > start {
+			// Keep an explicitly provided end line only when it is still valid.
+			out.Location.EndLine = start
 		}
 	}
 	return out
+}
+
+func effectiveLineRange(location review.Location) (start, end int) {
+	if location.StartLine <= 0 {
+		return 0, 0
+	}
+	start = location.StartLine
+	end = location.EndLine
+	if end < start {
+		end = start
+	}
+	return start, end
 }
 
 type matchCandidate struct {
@@ -349,7 +381,7 @@ func MergePrevious(prior []Record, provided []review.PreviousFinding) []review.P
 // UpdateState records the active findings from a completed incremental review.
 // Current findings and unresolved previous findings stay active; explicitly
 // addressed previous findings are dropped.
-func UpdateState(scope Scope, prior State, target string, findings []review.Finding, previous []review.PreviousFinding, now time.Time) State {
+func UpdateState(scope Scope, prior State, target string, hasAttachments bool, findings []review.Finding, previous []review.PreviousFinding, now time.Time) State {
 	active := append([]review.Finding(nil), findings...)
 	for _, previousFinding := range previous {
 		if previousFinding.Status == review.PreviousFindingAddressed {
@@ -363,6 +395,7 @@ func UpdateState(scope Scope, prior State, target string, findings []review.Find
 		ScopeDigest:      scope.ScopeDigest(),
 		Name:             scope.Name,
 		Target:           target,
+		HasAttachments:   hasAttachments,
 		UpdatedAt:        nowString(now),
 		Findings:         Deduplicate(prior.Findings, active, now),
 	}

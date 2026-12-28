@@ -109,7 +109,7 @@ func runReviewOnce(ctx context.Context, app *App, opts ReviewOptions) int {
 		return exitForError(err)
 	}
 	defer prepared.close()
-	if prepared.findings != nil && prepared.findings.shouldSkip(len(opts.Attachments)) {
+	if !opts.DryRun && prepared.findings != nil && prepared.findings.shouldSkip(len(opts.Attachments)) {
 		skip, blocking := prepared.findings.skipResult(profile)
 		if err := renderReviewResult(app.Stdout(), skip, opts.Format); err != nil {
 			app.fail(err)
@@ -188,7 +188,12 @@ func runReviewOnce(ctx context.Context, app *App, opts ReviewOptions) int {
 		return ExitSuccess
 	}
 	if prepared.findings != nil && !opts.DryRun && outcome.Result.Status == review.StatusCompleted {
-		outcome.Result = prepared.findings.record(outcome.Result)
+		recorded, recordErr := prepared.findings.record(profile, outcome.Result)
+		if recordErr != nil {
+			app.fail(recordErr)
+			return ExitExecution
+		}
+		outcome.Result = recorded
 	}
 	exit := exitForOutcome(outcome, runErr)
 	if outcome.Result.Status == review.StatusCompleted || outcome.Result.Status == review.StatusSkipped {

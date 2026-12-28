@@ -72,6 +72,7 @@ type State struct {
 	ScopeDigest      string   `json:"scope_digest"`
 	Name             string   `json:"name"`
 	Target           string   `json:"target,omitempty"`
+	HasAttachments   bool     `json:"has_attachments,omitempty"`
 	UpdatedAt        string   `json:"updated_at,omitempty"`
 	Findings         []Record `json:"findings,omitempty"`
 }

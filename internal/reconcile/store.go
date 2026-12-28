@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/review"
@@ -127,6 +128,10 @@ func (s *Store) Load() (State, bool, error) {
 	if s == nil {
 		return State{}, false, errors.New("finding store is nil")
 	}
+	return s.loadUnlocked()
+}
+
+func (s *Store) loadUnlocked() (State, bool, error) {
 	path := s.Path()
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -240,12 +245,81 @@ func sanitizeFinding(finding review.Finding) review.Finding {
 }
 
 // Save validates, bounds, and atomically writes state with owner-only
-// permissions. It never silently drops active findings: overflow is an
-// explicit error and leaves any previous state unchanged.
+// permissions under a per-scope lock. It never silently drops active
+// findings: overflow is an explicit error and leaves any previous state
+// unchanged.
 func (s *Store) Save(state State) error {
 	if s == nil {
 		return errors.New("finding store is nil")
 	}
+	return s.withLock(func() error {
+		return s.saveUnlocked(state)
+	})
+}
+
+// Update serializes a read-modify-write update for this scope under a lock,
+// re-reading the latest state before applying the caller's mutation.
+func (s *Store) Update(mutate func(State) (State, error)) (State, error) {
+	if s == nil {
+		return State{}, errors.New("finding store is nil")
+	}
+	var updated State
+	err := s.withLock(func() error {
+		current, _, err := s.loadUnlocked()
+		if err != nil {
+			return err
+		}
+		next, err := mutate(current)
+		if err != nil {
+			return err
+		}
+		if err := s.saveUnlocked(next); err != nil {
+			return err
+		}
+		updated = next
+		return nil
+	})
+	if err != nil {
+		return State{}, err
+	}
+	return updated, nil
+}
+
+func (s *Store) lockPath() string {
+	return s.Path() + ".lock"
+}
+
+func (s *Store) withLock(fn func() error) error {
+	if err := ensurePrivateDir(s.Root); err != nil {
+		return err
+	}
+	if err := ensurePrivateDir(s.repositoryDir()); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		lock, err := os.OpenFile(s.lockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = lock.Close()
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if info, statErr := os.Lstat(s.lockPath()); statErr == nil && time.Since(info.ModTime()) > 5*time.Minute {
+			_ = os.Remove(s.lockPath())
+			continue
+		}
+		if time.Now().After(deadline) {
+			return errors.New("timed out waiting for finding state lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	defer os.Remove(s.lockPath())
+	return fn()
+}
+
+func (s *Store) saveUnlocked(state State) error {
 	if err := s.Scope.Validate(); err != nil {
 		return err
 	}
@@ -255,6 +329,7 @@ func (s *Store) Save(state State) error {
 		ScopeDigest:      s.Scope.ScopeDigest(),
 		Name:             s.Scope.Name,
 		Target:           state.Target,
+		HasAttachments:   state.HasAttachments,
 		UpdatedAt:        state.UpdatedAt,
 		Findings:         make([]Record, 0, len(state.Findings)),
 	}

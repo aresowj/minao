@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aresowj/minao/internal/output"
@@ -50,5 +51,33 @@ func TestSkippedResultUsesCentralSeverityPolicyAndCanonicalMarkdown(t *testing.T
 				t.Fatalf("limitations = %v", result.Limitations)
 			}
 		})
+	}
+}
+
+func TestRefinalizeResultDowngradesPassAfterAddedLimitation(t *testing.T) {
+	original := review.ReviewResult{
+		Status:   review.StatusCompleted,
+		Verdict:  review.VerdictPass,
+		Summary:  "Clean review.",
+		Attempts: []review.Attempt{{Status: review.StatusCompleted, Verdict: review.VerdictPass}},
+	}.Normalize()
+	original.Markdown = output.CanonicalReviewMarkdown(original.Verdict, original.Summary, original.Findings, original.PreviousFindings, original.Limitations)
+	original.Limitations = append(original.Limitations, "Finding state could not be saved: disk full")
+	refined, err := RefinalizeResult(nil, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refined.Verdict != review.VerdictComment {
+		t.Fatalf("refined verdict = %q, want comment", refined.Verdict)
+	}
+	if !containsText(refined.Limitations, "approval withheld because findings or limitations were reported") {
+		t.Fatalf("limitations = %v", refined.Limitations)
+	}
+	want := output.CanonicalReviewMarkdown(refined.Verdict, refined.Summary, refined.Findings, refined.PreviousFindings, refined.Limitations)
+	if refined.Markdown != want || !strings.Contains(refined.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("refined Markdown is inconsistent: %q", refined.Markdown)
+	}
+	if err := refined.Validate(); err != nil {
+		t.Fatalf("refined result invalid: %v", err)
 	}
 }

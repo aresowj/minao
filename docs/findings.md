@@ -10,8 +10,8 @@ findings across runs. The feature is opt-in for local Git scopes via
 
 Each finding ID is `f-` plus 16 hex characters derived from the normalized
 repository-relative path and normalized description. Line numbers, line
-ranges, severity, recommendation text, punctuation, casing, and whitespace do
-not change the ID. Duplicate observations in the same review merge
+ranges, severity, recommendation text, explicit line references in the
+description, punctuation, casing, and whitespace do not change the ID. Duplicate observations in the same review merge
 deterministically (keeping the higher severity, the richer text, and the
 combined line range). When a finding is reworded in the same file, Minao can
 reuse the prior ID when the descriptions are sufficiently similar and unique.
@@ -51,10 +51,16 @@ When the local diff target is unchanged and there are no attachments,
 policy to decide the blocking exit code, and carries canonical Markdown
 generated with `output.CanonicalReviewMarkdown`.
 
+State updates are serialized per scope under a short file lock and re-read the
+latest state before merging, so concurrent local runs cannot silently lose each
+other's active findings. Reviews with attachments update state with an
+attachment marker and are never skipped as attachment-free.
+
 State failures are explicit: an unreadable or corrupt state file is reported
-as a limitation and is not overwritten; state that would exceed the bounds is
-rejected rather than dropping active findings, and any previous state file
-remains intact.
+as a limitation and is not overwritten; save failures are reported as a
+limitation and re-finalized through the central verdict policy and canonical
+Markdown; state that would exceed the bounds is rejected rather than dropping
+active findings, and any previous state file remains intact.
 
 ## Incremental PR reviews
 

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
@@ -61,14 +62,15 @@ func validLocalFindingsScope(name string) bool {
 }
 
 type localFindingsSession struct {
-	scope     reconcile.Scope
-	store     *reconcile.Store
-	state     reconcile.State
-	exists    bool
-	target    string
-	storageOK bool
-	loadErr   string
-	now       func() time.Time
+	scope          reconcile.Scope
+	store          *reconcile.Store
+	state          reconcile.State
+	exists         bool
+	target         string
+	hasAttachments bool
+	storageOK      bool
+	loadErr        string
+	now            func() time.Time
 }
 
 func (a *App) newLocalFindingsSession(ctx context.Context, opts ReviewOptions, target string) (*localFindingsSession, error) {
@@ -81,10 +83,11 @@ func (a *App) newLocalFindingsSession(ctx context.Context, opts ReviewOptions, t
 		return nil, err
 	}
 	session := &localFindingsSession{
-		scope:  scope,
-		state:  reconcile.NewState(scope),
-		target: target,
-		now:    a.findingsNow,
+		scope:          scope,
+		state:          reconcile.NewState(scope),
+		target:         target,
+		hasAttachments: len(opts.Attachments) > 0,
+		now:            a.findingsNow,
 	}
 	root, err := reconcile.RootFromEnv(a.environ(), a.home())
 	if err != nil {
@@ -109,7 +112,8 @@ func (a *App) newLocalFindingsSession(ctx context.Context, opts ReviewOptions, t
 }
 
 func (s *localFindingsSession) shouldSkip(attachments int) bool {
-	return s != nil && attachments == 0 && s.exists && s.state.Target != "" && s.state.Target == s.target
+	return s != nil && attachments == 0 && !s.hasAttachments && s.exists &&
+		!s.state.HasAttachments && s.state.Target != "" && s.state.Target == s.target
 }
 
 func (s *localFindingsSession) skipResult(profile *provider.ResolvedProfile) (review.ReviewResult, bool) {
@@ -150,30 +154,41 @@ func (s *localFindingsSession) adjustParsed(parsed *review.ExecutionResult) erro
 	return nil
 }
 
-func (s *localFindingsSession) record(result review.ReviewResult) review.ReviewResult {
+func (s *localFindingsSession) record(profile *provider.ResolvedProfile, result review.ReviewResult) (review.ReviewResult, error) {
 	if s == nil || !s.storageOK || s.store == nil {
-		return result
+		return result, nil
 	}
-	state := reconcile.UpdateState(s.scope, s.state, s.target, result.Findings, result.PreviousFindings, s.now())
-	if err := s.store.Save(state); err != nil {
+	finalized := result
+	updatedState, err := s.store.Update(func(current reconcile.State) (reconcile.State, error) {
+		mergedPrevious := reconcile.MergePrevious(current.Findings, result.PreviousFindings)
+		if len(mergedPrevious) != len(result.PreviousFindings) {
+			candidate := result
+			candidate.PreviousFindings = mergedPrevious
+			refinalized, refineErr := engine.RefinalizeResult(profile, candidate)
+			if refineErr != nil {
+				return reconcile.State{}, refineErr
+			}
+			finalized = refinalized
+		}
+		return reconcile.UpdateState(s.scope, current, s.target, s.hasAttachments, finalized.Findings, finalized.PreviousFindings, s.now()), nil
+	})
+	if err != nil {
 		message := "Finding state could not be saved: " + err.Error()
-		result.Limitations = appendUniqueLimitation(result.Limitations, message)
-		result.Markdown = output.CanonicalReviewMarkdown(result.Verdict, result.Summary, result.Findings, result.PreviousFindings, result.Limitations)
-		return result
+		finalized.Limitations = appendUniqueLimitation(finalized.Limitations, message)
+		refinalized, refineErr := engine.RefinalizeResult(profile, finalized)
+		if refineErr != nil {
+			return finalized, refineErr
+		}
+		return refinalized, nil
 	}
-	s.state = state
+	s.state = updatedState
 	s.exists = true
-	return result
+	return finalized, nil
 }
 
 func appendUniqueLimitation(values []string, value string) []string {
 	value = strings.TrimSpace(rt.NewRedactor().Redact(value))
-	if len(value) > 512 {
-		value = value[:512]
-		for len(value) > 0 && value[len(value)-1]&0xC0 == 0x80 {
-			value = value[:len(value)-1]
-		}
-	}
+	value = truncateUTF8Value(value, 512)
 	if value == "" {
 		return values
 	}
@@ -183,6 +198,17 @@ func appendUniqueLimitation(values []string, value string) []string {
 		}
 	}
 	return append(values, value)
+}
+
+func truncateUTF8Value(value string, maxBytes int) string {
+	if maxBytes <= 0 || len(value) <= maxBytes {
+		return value
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 type previousReviewSource struct {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/reconcile"
@@ -349,5 +350,126 @@ func TestCLIFindingsContractRejectsRemovedSurface(t *testing.T) {
 		if code != ExitSuccess || !strings.Contains(stdout, "Usage:") || stderr != "" {
 			t.Fatalf("%v = %d stdout=%q stderr=%q", args, code, stdout, stderr)
 		}
+	}
+}
+
+func TestCLIDryRunBypassesIncrementalSkip(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty one\n")
+	finding := findingsFinding("f.txt", 1, review.SeverityHigh, "Missing timeout validation in request.")
+	backend := findingsBackend(func() (string, []review.Finding, []review.PreviousFinding) {
+		return "changes_requested", []review.Finding{finding}, nil
+	})
+	opts := testLocalFindingsOptions(t, repo.dir, backend)
+	args := []string{
+		"review", "--changes", "--incremental",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash",
+		"--format", "json",
+	}
+	if code, stdout, stderr := runCLIWithOptions(t, opts, args...); code != ExitBlocking {
+		t.Fatalf("seed incremental = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	code, stdout, stderr := runCLIWithOptions(t, opts, append(args, "--dry-run")...)
+	if code != ExitSuccess {
+		t.Fatalf("dry-run incremental = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, `"status": "skipped"`) || !strings.Contains(stdout, `"prompt_sha256"`) {
+		t.Fatalf("dry-run did not return a preview: %s", stdout)
+	}
+}
+
+func TestCLIAttachmentReviewDoesNotPoisonSkip(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty one\n")
+	imagePath := filepath.Join(t.TempDir(), "pixel.png")
+	writeTestPNG(t, imagePath)
+	finding := findingsFinding("f.txt", 1, review.SeverityHigh, "Missing timeout validation in request.")
+	backend := findingsBackend(func() (string, []review.Finding, []review.PreviousFinding) {
+		return "changes_requested", []review.Finding{finding}, nil
+	})
+	opts := testLocalFindingsOptions(t, repo.dir, backend)
+	baseArgs := []string{
+		"review", "--changes", "--incremental",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash",
+		"--format", "json",
+	}
+	if code, stdout, stderr := runCLIWithOptions(t, opts, append(append([]string(nil), baseArgs...), "--attach", imagePath)...); code != ExitBlocking {
+		t.Fatalf("attachment review = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	code, stdout, stderr := runCLIWithOptions(t, opts, baseArgs...)
+	if code != ExitBlocking {
+		t.Fatalf("no-attachment follow-up = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if result := parseReviewJSON(t, stdout); result.Status == review.StatusSkipped {
+		t.Fatalf("follow-up skipped after attachment review: %+v", result)
+	}
+	if backend.callCount() != 2 {
+		t.Fatalf("backend calls = %d, want 2 (attachment state must not poison skip)", backend.callCount())
+	}
+}
+
+func TestCLIBaseIncrementalSkipAndWatchRerun(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	finding := findingsFinding("f.txt", 1, review.SeverityHigh, "Head change misses validation.")
+	backend := findingsBackend(func() (string, []review.Finding, []review.PreviousFinding) {
+		return "changes_requested", []review.Finding{finding}, nil
+	})
+	opts := testLocalFindingsOptions(t, repo.dir, backend)
+	baseArgs := []string{
+		"review", "--base", "main", "--incremental",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash",
+		"--format", "json",
+	}
+	code, stdout, stderr := runCLIWithOptions(t, opts, baseArgs...)
+	if code != ExitBlocking {
+		t.Fatalf("base incremental = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	code, stdout, stderr = runCLIWithOptions(t, opts, baseArgs...)
+	if code != ExitBlocking {
+		t.Fatalf("base incremental skip = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	skipped := parseReviewJSON(t, stdout)
+	if skipped.Status != review.StatusSkipped || len(skipped.Findings) != 1 || backend.callCount() != 1 {
+		t.Fatalf("base skip = %+v calls=%d", skipped, backend.callCount())
+	}
+	code, listOut, stderr := runCLIWithOptions(t, opts, "findings", "list", "--scope", "base:main", "--format", "json")
+	if code != ExitSuccess || !strings.Contains(listOut, finding.Description) {
+		t.Fatalf("base findings list = %d stderr=%q out=%s", code, stderr, listOut)
+	}
+
+	// Watch reruns when the local diff changes and stops at max runs.
+	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "watch initial\n")
+	watchCalls := 0
+	watchBackend := &testBackend{
+		id: "opencode",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			watchCalls++
+			if watchCalls == 1 {
+				writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "watch changed\n")
+			}
+			return review.ExecutionResult{
+				Status:   review.StatusCompleted,
+				Verdict:  review.VerdictComment,
+				Markdown: findingsEnvelopeMarkdown("pass", nil, nil),
+			}, nil
+		},
+	}
+	watchOpts := testLocalFindingsOptions(t, repo.dir, watchBackend)
+	code, stdout, stderr = runCLIWithOptions(t, watchOpts,
+		"watch", "--changes", "--format", "json", "--watch-interval", "10ms", "--watch-max-runs", "2",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash")
+	if code != ExitSuccess {
+		t.Fatalf("watch = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if watchCalls != 2 || strings.Count(stdout, `"status": "completed"`) < 2 {
+		t.Fatalf("watch calls=%d output=%s", watchCalls, stdout)
+	}
+}
+
+func TestAppendUniqueLimitationKeepsValidUTF8(t *testing.T) {
+	value := "a" + strings.Repeat("é", 300)
+	got := appendUniqueLimitation(nil, value)
+	if len(got) != 1 || len(got[0]) > 512 || !utf8.ValidString(got[0]) {
+		t.Fatalf("truncated limitation invalid: len=%d valid=%v value=%q", len(got[0]), utf8.ValidString(got[0]), got)
 	}
 }

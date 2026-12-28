@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,6 +46,35 @@ func TestStableIdentityDeduplicatesAndReusesPriorID(t *testing.T) {
 	if len(reused) != 1 || reused[0].ID != records[0].ID {
 		t.Fatalf("reworded finding did not reuse stable ID: %+v", reused)
 	}
+
+	// Explicit line references inside descriptions do not change identity.
+	lineA := testFinding("src/a.go", 10, review.SeverityHigh, "Error at line 100 in parser.")
+	lineB := testFinding("src/a.go", 80, review.SeverityHigh, "Error at lines 100-120 in parser.")
+	if Fingerprint(lineA) != Fingerprint(lineB) {
+		t.Fatalf("line references in description changed fingerprint: %s != %s", Fingerprint(lineA), Fingerprint(lineB))
+	}
+	pathLineA := testFinding("src/a.go", 10, review.SeverityHigh, "Error at src/a.go:100 in parser.")
+	pathLineB := testFinding("src/a.go", 10, review.SeverityHigh, "Error at src/a.go:200 in parser.")
+	if Fingerprint(pathLineA) != Fingerprint(pathLineB) {
+		t.Fatalf("path line suffix changed fingerprint: %s != %s", Fingerprint(pathLineA), Fingerprint(pathLineB))
+	}
+	http500 := testFinding("src/a.go", 10, review.SeverityHigh, "Request failed with HTTP 500.")
+	http400 := testFinding("src/a.go", 10, review.SeverityHigh, "Request failed with HTTP 400.")
+	if Fingerprint(http500) == Fingerprint(http400) {
+		t.Fatal("meaningful non-line digits were stripped from fingerprint")
+	}
+}
+
+func TestMergeDuplicateCombinesEffectiveLineRanges(t *testing.T) {
+	single := testFinding("src/a.go", 10, review.SeverityHigh, "Missing check.")
+	single.Location.EndLine = 0
+	earlier := testFinding("src/a.go", 5, review.SeverityMedium, "Missing check.")
+	earlier.Location.EndLine = 7
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	records := Deduplicate(nil, []review.Finding{single, earlier}, now)
+	if len(records) != 1 || records[0].Finding.Location.StartLine != 5 || records[0].Finding.Location.EndLine != 10 {
+		t.Fatalf("merged location = %+v, want 5-10", records[0].Finding.Location)
+	}
 }
 
 func TestMergePreviousAndUpdateStatePreserveUnresolvedFindings(t *testing.T) {
@@ -78,7 +108,7 @@ func TestMergePreviousAndUpdateStatePreserveUnresolvedFindings(t *testing.T) {
 		t.Fatalf("unreported prior finding was not preserved as unclear: %+v", merged)
 	}
 
-	updated := UpdateState(scope, prior, "target-2", nil, merged, now.Add(time.Minute))
+	updated := UpdateState(scope, prior, "target-2", false, nil, merged, now.Add(time.Minute))
 	if updated.Target != "target-2" {
 		t.Fatalf("target = %q", updated.Target)
 	}
@@ -86,7 +116,7 @@ func TestMergePreviousAndUpdateStatePreserveUnresolvedFindings(t *testing.T) {
 		t.Fatalf("updated active findings = %+v", updated.Findings)
 	}
 	// Explicitly addressing the remaining finding clears active state.
-	cleared := UpdateState(scope, updated, "target-3", nil, []review.PreviousFinding{{
+	cleared := UpdateState(scope, updated, "target-3", false, nil, []review.PreviousFinding{{
 		Severity:       review.SeverityMedium,
 		Location:       second.Location,
 		Description:    second.Description,
@@ -210,5 +240,44 @@ func TestReportForStateSortsBySeverity(t *testing.T) {
 	}
 	if !strings.Contains(RenderReportMarkdown(report), "src/high.go") {
 		t.Fatalf("markdown missing finding: %+v", report)
+	}
+}
+
+func TestStoreUpdateSerializesConcurrentWriters(t *testing.T) {
+	root := t.TempDir()
+	scope := Scope{Repository: "/repo", Name: "changes"}
+	store, err := NewStore(root, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	findingA := testFinding("src/a.go", 1, review.SeverityHigh, "First concurrent finding.")
+	findingB := testFinding("src/b.go", 1, review.SeverityHigh, "Second concurrent finding.")
+	update := func(finding review.Finding) error {
+		_, err := store.Update(func(current State) (State, error) {
+			preserved := MergePrevious(current.Findings, nil)
+			return UpdateState(scope, current, "target", false, []review.Finding{finding}, preserved, now), nil
+		})
+		return err
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, finding := range []review.Finding{findingA, findingB} {
+		wg.Add(1)
+		go func(f review.Finding) {
+			defer wg.Done()
+			errs <- update(f)
+		}(finding)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent Update: %v", err)
+		}
+	}
+	loaded, exists, err := store.Load()
+	if err != nil || !exists || len(loaded.Findings) != 2 {
+		t.Fatalf("state after concurrent updates = %+v exists=%v err=%v", loaded.Findings, exists, err)
 	}
 }
