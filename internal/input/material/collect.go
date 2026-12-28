@@ -52,6 +52,18 @@ func New(opts Options) *Collector {
 // explicit inputs, malformed or oversized attachments, and reports skipped
 // directory entries as limitations. On error it returns a zero ReviewContext.
 func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
+	return c.collect(ctx, request, false)
+}
+
+// CollectAllowEmpty collects material like Collect but returns collected skip
+// limitations and any accepted attachments even when every input was filtered.
+// Wrapper sources merge the result into a base context and validate the
+// combined material.
+func (c *Collector) CollectAllowEmpty(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
+	return c.collect(ctx, request, true)
+}
+
+func (c *Collector) collect(ctx context.Context, request review.ReviewRequest, allowEmpty bool) (review.ReviewContext, error) {
 	const op = "material.Collect"
 	if ctx == nil {
 		ctx = context.Background()
@@ -127,6 +139,9 @@ func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (
 	}
 
 	if len(state.text) == 0 && len(state.attachments) == 0 {
+		if allowEmpty {
+			return review.ReviewContext{Limitations: append([]string(nil), state.limitations...)}, nil
+		}
 		return review.ReviewContext{}, invalidError(op, "no review material collected: provide at least one UTF-8 file, directory file, stdin, or valid image attachment")
 	}
 	result := review.ReviewContext{

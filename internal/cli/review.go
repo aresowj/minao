@@ -503,7 +503,7 @@ func (s attachmentSource) Collect(ctx context.Context, request review.ReviewRequ
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
-	extra, err := s.collector.Collect(ctx, request)
+	extra, err := s.collector.CollectAllowEmpty(ctx, request)
 	if err != nil {
 		return review.ReviewContext{}, err
 	}

@@ -38,7 +38,9 @@ files, folder walks, stdin, and image attachments) share one privacy policy in
   match sensitive content are skipped with a secret-free limitation.
 - Image attachments are checked with the same path, trusted-exclusion, and
   content-redaction rules; sensitive or excluded attachment paths are skipped
-  with secret-free limitations and never placed in provider context.
+  with secret-free limitations and never placed in provider context. A fully
+  filtered attachment list is skipped without discarding already-collected Git
+  or material text, and empty collection still fails closed.
 - Skipped paths, redacted content, excluded paths, sensitive-content
   attachment paths, and ignored files encountered by material folder walks are
   reported in `ReviewContext.Limitations` with secret-free messages. A material

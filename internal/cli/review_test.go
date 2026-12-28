@@ -473,6 +473,32 @@ func TestReviewAttachmentPrivacyAndTrustedExclusions(t *testing.T) {
 			t.Fatalf("limitations missing %q: %q", want, limitations)
 		}
 	}
+
+	// An all-filtered attachment list must not abort a valid base review.
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath,
+		"--attach", secretDirImage,
+		"--attach", excludedImage,
+		"--attach", sensitiveNameImage,
+		"--exclude", "private/**",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review all-filtered attachments = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	captured = backend.captured()
+	if len(captured) != 2 {
+		t.Fatalf("backend calls = %d, want 2", len(captured))
+	}
+	if len(captured[1].Context.Attachments) != 0 {
+		t.Fatalf("filtered attachments reached context: %+v", captured[1].Context.Attachments)
+	}
+	limitations = strings.Join(captured[1].Context.Limitations, "\n")
+	if strings.Contains(limitations, secret) ||
+		!strings.Contains(limitations, "skipped secret directory attachment") ||
+		!strings.Contains(limitations, "skipped excluded path attachment") ||
+		!strings.Contains(limitations, "skipped sensitive-content attachment path") {
+		t.Fatalf("all-filtered attachment limitations = %q", limitations)
+	}
 }
 
 func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {

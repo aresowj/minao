@@ -25,11 +25,11 @@ var (
 
 	urlUserInfoPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@`)
 
-	authSchemePattern = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]+)`)
+	authSchemePattern = regexp.MustCompile(`(?i)\b(Bearer\s+)(\S+)`)
 	basicAuthPattern  = regexp.MustCompile(`(?i)\b(Basic\s+)([A-Za-z0-9+/=]+)`)
 
 	sensitiveQuotedKeyPattern   = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(["']?[A-Za-z0-9_.-]*(?:api[-_]?key|secret[-_]?(?:access[-_]?)?key|access[-_]?key|private[-_]?key|auth[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|api[-_]?secret|token|secret|password|passwd|passphrase|credentials?|auth|authorization|cookie|set[-_]?cookie)["']?\s*(?::=|=>|[:=])\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[REDACTED[^\]]*\])`)
-	sensitiveUnquotedKeyPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(["']?[A-Za-z0-9_.-]*(?:api[-_]?key|secret[-_]?(?:access[-_]?)?key|access[-_]?key|private[-_]?key|auth[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|api[-_]?secret|token|secret|password|passwd|passphrase|credentials?|auth|authorization|cookie|set[-_]?cookie)["']?\s*(?:=|:)\s*)((?:\[REDACTED[^\]]*\](?:[ \t]+(?:\[REDACTED[^\]]*\]|[^\s,;(){}\[\]]+))*|[^\s,;(){}\[\]=][^\r\n,;(){}\"]*))`)
+	sensitiveUnquotedKeyPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.-])(["']?[A-Za-z0-9_.-]*(?:api[-_]?key|secret[-_]?(?:access[-_]?)?key|access[-_]?key|private[-_]?key|auth[-_]?token|access[-_]?token|refresh[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|api[-_]?secret|token|secret|password|passwd|passphrase|credentials?|auth|authorization|cookie|set[-_]?cookie)["']?\s*(?:=|:)\s*)((?:\[REDACTED[^\]]*\](?:"[^\s]+|[ \t]+(?:\[REDACTED[^\]]*\]|[^\s"]+))*|\S[^\r\n]*))`)
 )
 
 type lineReplacement struct {

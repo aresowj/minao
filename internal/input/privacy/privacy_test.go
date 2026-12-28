@@ -289,3 +289,42 @@ func TestSanitizePreviewBoundsAndEscapes(t *testing.T) {
 		t.Fatalf("preview not bounded: %d bytes", len(preview))
 	}
 }
+
+func TestRedactContentUnquotedValuesWithQuotesAndPunctuation(t *testing.T) {
+	const secret = "synthetic-delimiter-secret-555"
+	input := strings.Join([]string{
+		`password: foo"bar`,
+		"password: foo,bar",
+		"password: foo;bar(baz)",
+		`authorization: Bearer ab"cd`,
+		"authorization: Basic xy,zw",
+		`password: [REDACTED]"` + secret,
+		`skipped sensitive-content Git path "API_KEY=[REDACTED]"`,
+	}, "\n")
+	redacted, changed := RedactContent(input)
+	if !changed {
+		t.Fatal("expected quote/punctuation values to be redacted")
+	}
+	for _, leaked := range []string{`foo"bar`, "foo,bar", "foo;bar(baz)", `ab"cd`, "xy,zw", secret} {
+		if strings.Contains(redacted, leaked) {
+			t.Fatalf("redaction leaked %q: %q", leaked, redacted)
+		}
+	}
+	lines := strings.Split(redacted, "\n")
+	for i, want := range []string{
+		"password: [REDACTED]",
+		"password: [REDACTED]",
+		"password: [REDACTED]",
+		"authorization: [REDACTED]",
+		"authorization: [REDACTED]",
+		"password: [REDACTED]",
+		`skipped sensitive-content Git path "API_KEY=[REDACTED]"`,
+	} {
+		if i >= len(lines) || lines[i] != want {
+			t.Fatalf("line %d = %q, want %q\nfull:\n%s", i, lines[i], want, redacted)
+		}
+	}
+	if again, changedAgain := RedactContent(redacted); changedAgain || again != redacted {
+		t.Fatalf("quote/punctuation redaction is not idempotent: changed=%v\n%s", changedAgain, again)
+	}
+}
