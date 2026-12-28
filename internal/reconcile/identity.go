@@ -41,14 +41,63 @@ func NormalizeDescription(value string) string {
 }
 
 var (
-	lineReferencePattern = regexp.MustCompile(`(?i)\b(?:lines?|ln|l)\.?\s*(?:numbers?|nos?\.?)?\s*[:#-]?\s*\d+(?:\s*(?:-|–|—|to)\s*\d+)?\b`)
-	lineSuffixPattern    = regexp.MustCompile(`:\d+(?:-\d+)?\b`)
+	lineReferencePattern  = regexp.MustCompile(`(?i)\b(?:lines?|ln)\.?\s*(?:numbers?|nos?\.?)?\s*[:#-]?\s*\d+(?:\s*(?:-|–|—|to)\s*\d+)?\b`)
+	pathLineSuffixPattern = regexp.MustCompile(`([A-Za-z0-9_./\\-]+):(\d+(?:-\d+)?)\b`)
 )
 
 func normalizeDescriptionInput(value string) string {
 	value = lineReferencePattern.ReplaceAllString(value, " ")
-	value = lineSuffixPattern.ReplaceAllString(value, " ")
-	return value
+	return stripPathLineSuffixes(value)
+}
+
+func stripPathLineSuffixes(value string) string {
+	matches := pathLineSuffixPattern.FindAllStringSubmatchIndex(value, -1)
+	if len(matches) == 0 {
+		return value
+	}
+	var b strings.Builder
+	last := 0
+	for _, match := range matches {
+		end := match[1]
+		tokenStart, tokenEnd := match[2], match[3]
+		token := value[tokenStart:tokenEnd]
+		if !pathLikeLineSuffixContext(value, tokenStart, token) {
+			continue
+		}
+		b.WriteString(value[last:tokenEnd])
+		last = end
+	}
+	if last == 0 {
+		return value
+	}
+	b.WriteString(value[last:])
+	return b.String()
+}
+
+func pathLikeLineSuffixContext(text string, tokenStart int, token string) bool {
+	if !strings.ContainsAny(token, `/\`) && !strings.Contains(token, ".") {
+		return false
+	}
+	hasLetter := false
+	for _, r := range token {
+		if unicode.IsLetter(r) {
+			hasLetter = true
+			break
+		}
+	}
+	if !hasLetter {
+		return false
+	}
+	if tokenStart > 0 {
+		switch text[tokenStart-1] {
+		case '@', ':', '=':
+			return false
+		}
+	}
+	if tokenStart >= 2 && text[tokenStart-2:tokenStart] == "//" {
+		return false
+	}
+	return true
 }
 
 func textTokens(value string) []string {

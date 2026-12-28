@@ -2,6 +2,8 @@ package reconcile
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -289,6 +291,100 @@ func (s *Store) lockPath() string {
 	return s.Path() + ".lock"
 }
 
+func (s *Store) stealLockPath() string {
+	return s.lockPath() + ".steal"
+}
+
+var errFindingLockHeld = errors.New("finding state lock is held")
+
+func newLockToken() (string, error) {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+func (s *Store) tryAcquireLock(token string) error {
+	lock, err := os.OpenFile(s.lockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return errFindingLockHeld
+	}
+	if err != nil {
+		return err
+	}
+	_, writeErr := lock.WriteString(token)
+	closeErr := lock.Close()
+	if writeErr != nil || closeErr != nil {
+		_ = os.Remove(s.lockPath())
+		if writeErr != nil {
+			return writeErr
+		}
+		return closeErr
+	}
+	return nil
+}
+
+func (s *Store) acquireStealLock() (func(), error) {
+	deadline := time.Now().Add(time.Second)
+	for {
+		steal, err := os.OpenFile(s.stealLockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = steal.Close()
+			return func() { _ = os.Remove(s.stealLockPath()) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if info, statErr := os.Lstat(s.stealLockPath()); statErr == nil && time.Since(info.ModTime()) > 5*time.Minute {
+			_ = os.Remove(s.stealLockPath())
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("timed out waiting for finding state lock ownership")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (s *Store) tryBreakStaleLock() {
+	release, err := s.acquireStealLock()
+	if err != nil {
+		return
+	}
+	defer release()
+	info, err := os.Lstat(s.lockPath())
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return
+	}
+	if time.Since(info.ModTime()) < 5*time.Minute {
+		return
+	}
+	_ = os.Remove(s.lockPath())
+}
+
+func (s *Store) releaseLock(token string) error {
+	release, err := s.acquireStealLock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	data, err := os.ReadFile(s.lockPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(data)) != token {
+		return nil
+	}
+	if err := os.Remove(s.lockPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) withLock(fn func() error) error {
 	if err := ensurePrivateDir(s.Root); err != nil {
 		return err
@@ -296,26 +392,26 @@ func (s *Store) withLock(fn func() error) error {
 	if err := ensurePrivateDir(s.repositoryDir()); err != nil {
 		return err
 	}
+	token, err := newLockToken()
+	if err != nil {
+		return err
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		lock, err := os.OpenFile(s.lockPath(), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		err := s.tryAcquireLock(token)
 		if err == nil {
-			_ = lock.Close()
 			break
 		}
-		if !errors.Is(err, os.ErrExist) {
+		if !errors.Is(err, errFindingLockHeld) {
 			return err
 		}
-		if info, statErr := os.Lstat(s.lockPath()); statErr == nil && time.Since(info.ModTime()) > 5*time.Minute {
-			_ = os.Remove(s.lockPath())
-			continue
-		}
+		s.tryBreakStaleLock()
 		if time.Now().After(deadline) {
 			return errors.New("timed out waiting for finding state lock")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	defer os.Remove(s.lockPath())
+	defer func() { _ = s.releaseLock(token) }()
 	return fn()
 }
 

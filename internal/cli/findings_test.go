@@ -378,6 +378,33 @@ func TestCLIDryRunBypassesIncrementalSkip(t *testing.T) {
 	}
 }
 
+func TestCLIBaseDryRunIncludesPreviousReviewContext(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	finding := findingsFinding("f.txt", 1, review.SeverityHigh, "Head change misses validation.")
+	backend := findingsBackend(func() (string, []review.Finding, []review.PreviousFinding) {
+		return "changes_requested", []review.Finding{finding}, nil
+	})
+	opts := testLocalFindingsOptions(t, repo.dir, backend)
+	baseArgs := []string{
+		"review", "--base", "main", "--incremental",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash",
+		"--format", "json",
+	}
+	if code, stdout, stderr := runCLIWithOptions(t, opts, baseArgs...); code != ExitBlocking {
+		t.Fatalf("seed base incremental = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	code, stdout, stderr := runCLIWithOptions(t, opts, append(append([]string(nil), baseArgs...), "--dry-run")...)
+	if code != ExitSuccess {
+		t.Fatalf("base dry-run = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, `"status": "skipped"`) || !strings.Contains(stdout, `"prompt_sha256"`) {
+		t.Fatalf("base dry-run did not return a preview: %s", stdout)
+	}
+	if !strings.Contains(stdout, "local:previous-review") {
+		t.Fatalf("base dry-run preview omitted previous-review context: %s", stdout)
+	}
+}
+
 func TestCLIAttachmentReviewDoesNotPoisonSkip(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty one\n")

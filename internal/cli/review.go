@@ -322,7 +322,7 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	if err != nil {
 		return nil, err
 	}
-	if session != nil && session.shouldSkip(len(opts.Attachments)) {
+	if !opts.DryRun && session != nil && session.shouldSkip(len(opts.Attachments)) {
 		return &preparedReview{source: source, request: request, findings: session, closeFn: func() {}}, nil
 	}
 	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{

@@ -63,6 +63,21 @@ func TestStableIdentityDeduplicatesAndReusesPriorID(t *testing.T) {
 	if Fingerprint(http500) == Fingerprint(http400) {
 		t.Fatal("meaningful non-line digits were stripped from fingerprint")
 	}
+	portA := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to localhost:8080 lacks timeout.")
+	portB := testFinding("src/a.go", 10, review.SeverityHigh, "Connection to localhost:9090 lacks timeout.")
+	if Fingerprint(portA) == Fingerprint(portB) {
+		t.Fatal("host port numbers were stripped from fingerprint")
+	}
+	timeA := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:30.")
+	timeB := testFinding("src/a.go", 10, review.SeverityHigh, "Timeout observed at 10:45.")
+	if Fingerprint(timeA) == Fingerprint(timeB) {
+		t.Fatal("timestamp digits were stripped from fingerprint")
+	}
+	levelA := testFinding("src/a.go", 10, review.SeverityHigh, "Log level L2 is emitted twice.")
+	levelB := testFinding("src/a.go", 10, review.SeverityHigh, "Log level L3 is emitted twice.")
+	if Fingerprint(levelA) == Fingerprint(levelB) {
+		t.Fatal("bare L<digits> reference was normalized as a line reference")
+	}
 }
 
 func TestMergeDuplicateCombinesEffectiveLineRanges(t *testing.T) {
@@ -279,5 +294,61 @@ func TestStoreUpdateSerializesConcurrentWriters(t *testing.T) {
 	loaded, exists, err := store.Load()
 	if err != nil || !exists || len(loaded.Findings) != 2 {
 		t.Fatalf("state after concurrent updates = %+v exists=%v err=%v", loaded.Findings, exists, err)
+	}
+}
+
+func TestStoreLockOwnershipTokenAndStaleRecovery(t *testing.T) {
+	root := t.TempDir()
+	scope := Scope{Repository: "/repo", Name: "changes"}
+	store, err := NewStore(root, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(store.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateDir(store.repositoryDir()); err != nil {
+		t.Fatal(err)
+	}
+	tokenA, err := newLockToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenB, err := newLockToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.tryAcquireLock(tokenA); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.releaseLock(tokenB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(store.lockPath()); err != nil {
+		t.Fatalf("wrong token removed another owner's lock: %v", err)
+	}
+	if err := store.releaseLock(tokenA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(store.lockPath()); !os.IsNotExist(err) {
+		t.Fatalf("release did not remove owned lock: %v", err)
+	}
+	if err := store.tryAcquireLock(tokenA); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-10 * time.Minute)
+	if err := os.Chtimes(store.lockPath(), old, old); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	finding := testFinding("src/a.go", 1, review.SeverityHigh, "Recovered after stale lock.")
+	if _, err := store.Update(func(current State) (State, error) {
+		return UpdateState(scope, current, "target", false, []review.Finding{finding}, nil, now), nil
+	}); err != nil {
+		t.Fatalf("Update with stale lock: %v", err)
+	}
+	loaded, exists, err := store.Load()
+	if err != nil || !exists || len(loaded.Findings) != 1 {
+		t.Fatalf("state after stale recovery = %+v exists=%v err=%v", loaded.Findings, exists, err)
 	}
 }
