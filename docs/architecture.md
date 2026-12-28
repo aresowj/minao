@@ -17,7 +17,7 @@ API. Production dependencies point inward toward shared contracts:
 | Shared contracts | `internal/review`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants. `review` depends only on the standard library and image decoder. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
 | Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
-| Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, response parsing, central result normalization, Markdown/JSON rendering. |
+| Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, canonical structured response parsing, location validation, central result normalization, generated Markdown/JSON rendering. |
 | Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, normalizes results once at the boundary, and invokes an optional publisher only when explicitly authorized. |
 | Trusted policy and data | `internal/provider` | Embedded provider/harness/skill defaults, JSON configuration merging, versioned review profiles, routing validation. Target content cannot select binaries, endpoints, credentials, or code. |
 | Adaptable contracts and catalogs | `internal/app`, `internal/backend` | Explicit instance-owned `BackendCatalog` and `TargetCatalog` contracts, `TargetPreparer`/`PreparedTarget` contracts, and factories translating trusted resolved providers into concrete adapters. |
@@ -44,14 +44,24 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   attachments, temporary roots, and retries are bounded; cancellation and
   timeouts propagate and clean up temporary resources. Git and material
   collectors stream into bounded units rather than buffering whole patches;
-  large changes are split deterministically into dependency-aware batches with
-  file/hunk continuity, per-request and total budgets, and explicit coverage
-  accounting. Deliberate exclusions are reported separately from failed or
-  truncated in-scope evidence, and missing coverage prevents approval.
-- **Central normalization.** Backends return `review.ExecutionResult`; the
-  engine normalizes results once. Incomplete, empty, malformed, skipped, or
-  failed executions are never reported as a successful review, and `pass`
-  requires a complete, unqualified result.
+  large changes are split deterministically into predictable file/hunk batches
+  with file/hunk continuity, per-request and total budgets, and explicit
+  coverage accounting. Each batch validates its structured response through the
+  same location, severity, and policy path as a single review; final output is
+  rendered from the combined validated fields. Deliberate exclusions are
+  reported separately from failed or truncated in-scope evidence, and missing
+  coverage prevents approval.
+- **Central normalization and structured results.** Backends return
+  `review.ExecutionResult`; the engine normalizes results once. Default prompts
+  require one versioned, fenced `minao-review` JSON result with validated
+  verdict, summary, findings, and limitations. The parser rejects malformed or
+  unknown structured fields, downgrades or rejects legacy Markdown prose so it
+  can never approve, generates canonical Markdown from validated fields, and
+  checks every finding location against collected material or the pinned Git
+  diff scope. Incomplete, empty, malformed, skipped, or failed executions are
+  never reported as a successful review; `pass` requires a complete,
+  unqualified structured result. Trusted profile gates deterministically
+  escalate blocking findings by severity and can fail incomplete reviews.
 - **Explicit side effects.** Collection and model execution never publish.
   Publication and fixes require explicit caller gates and adapter-owned
   credential checks. Diagnostics and phase state are credential-free and
@@ -68,6 +78,61 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   publication opt-in, and a no-repository material review. There is no global
   `init` registration, workflow DSL, database, daemon, or background service.
   Multiple instances stay independent.
+
+## Structured result contract
+
+Local, Claude-agent and PR workflows use the same trusted prompt output contract.
+The model returns one fenced `minao-review` JSON block (or a whole-response JSON
+object) with `version: 1` and these fields:
+
+```json
+{
+  "version": 1,
+  "verdict": "pass | comment | changes_requested",
+  "summary": "Required review summary.",
+  "findings": [
+    {
+      "severity": "critical | high | medium | low",
+      "location": {"path": "relative/or/material/path", "start_line": 1, "end_line": 2},
+      "description": "Concrete evidence-backed defect.",
+      "recommendation": "Suggested fix."
+    }
+  ],
+  "previous_findings": [
+    {
+      "severity": "high",
+      "location": {"path": "previous/context/path", "start_line": 10, "end_line": 12},
+      "description": "Prior finding description.",
+      "status": "addressed | not_addressed | unclear",
+      "evidence": "Current-head evidence for the status."
+    }
+  ],
+  "limitations": ["Skipped input or unverified item."]
+}
+```
+
+`internal/output.ParseResponse` strictly validates the version, fields,
+severities, and locations, and rejects malformed or unknown structured content
+as an `incomplete` error. Omitted `version` is accepted as legacy version 0;
+future versions are rejected until explicitly supported. The legacy
+`markdown` envelope field is accepted for compatibility but is ignored for
+machine output. `version` and additive Go/JSON fields keep older machine
+consumers compatible; canonical Markdown generation, legacy prose downgrade,
+and structured location/policy enforcement are documented behavioral changes.
+
+The engine validates current finding locations against collected material (for
+non-Git inputs: matching path and line count; for Git targets: exact
+membership in the pinned `git:changed-files` scope and line ranges inside
+collected old/new diff hunks, handling Git C-quoted paths and deleted files).
+Structured `previous_findings` locations are validated separately against the
+previous review context (`pr:previous-review`) rather than the current diff,
+and unresolved previous findings withhold approval or escalate through the
+same trusted severity gate. The engine regenerates a single canonical Markdown
+body (including Previous Findings when present) whose final
+`Review verdict: ...` line always matches the JSON verdict. Every legacy raw
+Markdown response preserves its prose summary, adds an explicit non-structured
+warning limitation, and can map only to `comment` or `changes_requested`; a
+legacy `APPROVE` line becomes `comment` with a warning.
 
 ## Supported extension surface
 

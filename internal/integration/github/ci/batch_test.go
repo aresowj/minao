@@ -23,7 +23,7 @@ func TestCILargePRBatchesReviewsAndPublishesOnce(t *testing.T) {
 
 	h := newCIHarnessWithRepo(t, repo)
 	h.backend.caps = review.Capabilities{
-		ReadOnly: true, NetworkAccess: true, MaxInputBytes: 10000, MaxTimeoutSeconds: 1200,
+		ReadOnly: true, NetworkAccess: true, MaxInputBytes: 13000, MaxTimeoutSeconds: 1200,
 		SupportedMediaTypes: []string{"image/png", "image/jpeg", "image/webp"},
 	}
 	h.backend.execute = func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {

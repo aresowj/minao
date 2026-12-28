@@ -174,7 +174,7 @@ func TestReviewPRLargeChangeBatchesAndPublishesOnce(t *testing.T) {
 	opts.Discovery = allAuthDiscovery(t)
 	backend := &testBackend{
 		id:   "opencode",
-		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 10000, MaxTimeoutSeconds: 1200, SupportedMediaTypes: []string{"image/png"}},
+		caps: review.Capabilities{ReadOnly: true, NetworkAccess: true, MaxInputBytes: 13000, MaxTimeoutSeconds: 1200, SupportedMediaTypes: []string{"image/png"}},
 		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
 			return review.ExecutionResult{Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured, Verdict: review.VerdictPass, Summary: "ok"}, nil
 		},

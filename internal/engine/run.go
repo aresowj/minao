@@ -438,7 +438,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 
 		var parsed review.ExecutionResult
 		if execErr == nil && result.Status == review.StatusCompleted {
-			parsed, execErr = e.parseResponse(result)
+			parsed, execErr = e.parseResponse(result, material)
 			if execErr != nil {
 				result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
 			}
@@ -453,7 +453,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 				completedAttempt.Usage = &usage
 			}
 			attempts = append(attempts, completedAttempt)
-			final, finishErr := e.completeResultWithMeta(parsed, attempts, material, completedMeta(attempts))
+			final, finishErr := e.completeResultWithMeta(parsed, attempts, material, profile, completedMeta(attempts))
 			if finishErr != nil {
 				final = failedResult(attempts)
 				notify("complete", "review result was incomplete", attempt, &current)

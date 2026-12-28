@@ -27,14 +27,13 @@ provider.
 
 ## Deterministic batching
 
-The engine (`internal/engine/batch.go`) plans batches from structured units:
+The engine (`internal/engine/batch.go`) plans predictable file/hunk batches
+from structured units in deterministic collection order:
 
-1. Units are ordered deterministically and grouped by file path. Hunk order is
-   preserved.
-2. A deterministic dependency graph links files that reference each other
-   through quoted imports/includes/relative paths, package directories, and
-   same-directory cohesion. Connected components are packed together when they
-   fit a request.
+1. Units keep their deterministic collection order and are grouped by file
+   path. Hunk order within a file is preserved.
+2. Files are packed sequentially in first-seen file order. A file stays intact
+   in one batch when it fits so related hunks remain contiguous.
 3. A file larger than one request is split only at hunk/unit boundaries into
    consecutive chunks; every chunk retains its diff header. A single unit that
    cannot fit is truncated with an explicit marker, or omitted if no room
@@ -50,6 +49,15 @@ The engine (`internal/engine/batch.go`) plans batches from structured units:
 
 Attachments are distributed in deterministic order within the same budgets;
 an attachment that cannot fit is reported as an omitted coverage gap.
+
+Each batch response is parsed and validated through the same centralized
+contract as a single review: `output.NormalizeExecutionResult`,
+`output.ValidateLocations` against that batch's material, and the engine's
+shared response/completion path. The combined findings, previous findings,
+limitations, summary, usage, and coverage then pass through the centralized
+severity gate, previous-finding policy, verdict normalization, and
+`output.CanonicalReviewMarkdown` rendering from #60. Batching adds no separate
+verdict policy or duplicate severity logic.
 
 ## Coverage accounting
 
@@ -93,7 +101,8 @@ and fail closed before model calls if auto-fix would span multiple requests.
 
 `internal/engine/batch_test.go`, `internal/input/git/diffstream_test.go`,
 `internal/input/material/coverage_test.go`, and `internal/cli/batch_test.go`
-cover deterministic dependency-aware splitting, hunk continuity, per-request
-and total budgets, truncation/exclusion accounting, aggregation/deduplication,
-batch failure, cancellation, preview safety, and publish-once behavior using
-temporary repositories and stub backends only.
+cover deterministic file-order and hunk-boundary splitting, per-request and
+total budgets, per-batch structured validation and location checks, centralized
+severity/policy completion, truncation/exclusion accounting, batch failure,
+cancellation, preview safety, and publish-once behavior using temporary
+repositories and stub backends only.

@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"path"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -262,26 +261,12 @@ type fileGroup struct {
 	truncated bool
 }
 
-func normalizeUnitPath(value string) string {
-	value = strings.ReplaceAll(strings.TrimSpace(value), "\\", "/")
-	value = strings.TrimPrefix(value, "./")
-	value = path.Clean(value)
-	if value == "." {
-		return ""
-	}
-	return value
-}
-
 func buildFileGroups(material review.ReviewContext) ([]*fileGroup, []*plannedUnit) {
 	units := make([]*plannedUnit, 0, len(material.Units))
 	byKey := map[string]*fileGroup{}
 	order := 0
 	for i, unit := range material.Units {
 		key := unitFileKey(unit)
-		normKey := normalizeUnitPath(key)
-		if normKey == "" {
-			normKey = key
-		}
 		group := byKey[key]
 		if group == nil {
 			group = &fileGroup{key: key, order: order}
@@ -308,236 +293,9 @@ func buildFileGroups(material review.ReviewContext) ([]*fileGroup, []*plannedUni
 		groups = append(groups, group)
 	}
 	sort.Slice(groups, func(i, j int) bool {
-		if groups[i].order != groups[j].order {
-			return groups[i].order < groups[j].order
-		}
-		return groups[i].key < groups[j].key
+		return groups[i].order < groups[j].order
 	})
 	return groups, units
-}
-
-// dependencyEdges detects deterministic cross-file references using quoted
-// paths/imports, relative includes, package-directory imports, and same-dir
-// cohesion. It never consults target-controlled build files.
-func dependencyEdges(groups []*fileGroup) map[string]map[string]bool {
-	keys := make([]string, 0, len(groups))
-	exact := map[string][]string{}
-	stem := map[string][]string{}
-	dirs := map[string][]string{}
-	base := map[string][]string{}
-	for _, g := range groups {
-		key := normalizeUnitPath(g.key)
-		if key == "" {
-			key = g.key
-		}
-		keys = append(keys, g.key)
-		exact[key] = append(exact[key], g.key)
-		stem[strings.TrimSuffix(key, path.Ext(key))] = append(stem[strings.TrimSuffix(key, path.Ext(key))], g.key)
-		dir := path.Dir(key)
-		if dir == "." {
-			dir = ""
-		}
-		dirs[dir] = append(dirs[dir], g.key)
-		base[path.Base(key)] = append(base[path.Base(key)], g.key)
-	}
-	adj := map[string]map[string]bool{}
-	add := func(a, b string) {
-		if a == "" || b == "" || a == b {
-			return
-		}
-		if adj[a] == nil {
-			adj[a] = map[string]bool{}
-		}
-		adj[a][b] = true
-		if adj[b] == nil {
-			adj[b] = map[string]bool{}
-		}
-		adj[b][a] = true
-	}
-	// Same-directory cohesion keeps related files adjacent when they fit.
-	byDir := map[string][]string{}
-	for _, g := range groups {
-		key := normalizeUnitPath(g.key)
-		if key == "" {
-			key = g.key
-		}
-		dir := path.Dir(key)
-		if dir == "." {
-			dir = ""
-		}
-		byDir[dir] = append(byDir[dir], g.key)
-	}
-	for _, members := range byDir {
-		for i := 1; i < len(members); i++ {
-			add(members[0], members[i])
-		}
-	}
-	dirSet := func(token string) []string {
-		token = strings.Trim(token, "/")
-		if token == "" {
-			return nil
-		}
-		parts := strings.Split(token, "/")
-		var out []string
-		for i := range parts {
-			suffix := strings.Join(parts[i:], "/")
-			if matches := exact[suffix]; len(matches) > 0 {
-				out = append(out, matches...)
-			}
-			if matches := stem[strings.TrimSuffix(suffix, path.Ext(suffix))]; len(matches) > 0 {
-				out = append(out, matches...)
-			}
-			if matches := dirs[suffix]; len(matches) > 0 {
-				out = append(out, matches...)
-			}
-			if i == len(parts)-1 {
-				if matches := base[suffix]; len(matches) > 0 {
-					out = append(out, matches...)
-				}
-			}
-		}
-		return out
-	}
-	for _, g := range groups {
-		key := normalizeUnitPath(g.key)
-		if key == "" {
-			key = g.key
-		}
-		dir := path.Dir(key)
-		if dir == "." {
-			dir = ""
-		}
-		seenTokens := map[string]bool{}
-		for _, unit := range g.units {
-			for _, token := range extractReferenceTokens(unit.unit.Text) {
-				token = normalizeUnitPath(token)
-				if token == "" || len(token) > 300 || seenTokens[token] {
-					continue
-				}
-				seenTokens[token] = true
-				// Resolve relative references against the containing file.
-				if strings.HasPrefix(token, ".") || strings.HasPrefix(token, "/") {
-					joined := strings.TrimPrefix(path.Clean(path.Join(dir, token)), "/")
-					for _, match := range dirSet(joined) {
-						add(g.key, match)
-					}
-				}
-				for _, match := range dirSet(token) {
-					add(g.key, match)
-				}
-			}
-		}
-	}
-	return adj
-}
-
-func extractReferenceTokens(text string) []string {
-	var tokens []string
-	seen := map[string]bool{}
-	addToken := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" || len(value) > 300 || strings.ContainsAny(value, "\r\n\t ") || strings.Contains(value, "://") {
-			return
-		}
-		if !seen[value] {
-			seen[value] = true
-			tokens = append(tokens, value)
-		}
-	}
-	const maxTokens = 128
-	for i := 0; i < len(text) && len(tokens) < maxTokens; i++ {
-		quote := text[i]
-		if quote != '"' && quote != '\'' && quote != '`' {
-			continue
-		}
-		j := i + 1
-		for ; j < len(text) && j-i <= 300; j++ {
-			if text[j] == quote {
-				break
-			}
-			if text[j] == '\n' || text[j] == '\r' {
-				break
-			}
-		}
-		if j < len(text) && text[j] == quote && j > i+1 {
-			addToken(text[i+1 : j])
-			i = j
-		}
-	}
-	// Angle-bracket includes and plain Python import lines.
-	for _, line := range strings.Split(text, "\n") {
-		if len(tokens) >= maxTokens {
-			break
-		}
-		trimmed := strings.TrimSpace(line)
-		if left := strings.IndexByte(trimmed, '<'); left >= 0 {
-			if right := strings.IndexByte(trimmed[left+1:], '>'); right > 0 {
-				addToken(trimmed[left+1 : left+1+right])
-			}
-		}
-		for _, prefix := range []string{"import ", "from "} {
-			if strings.HasPrefix(trimmed, prefix) {
-				fields := strings.Fields(strings.TrimPrefix(trimmed, prefix))
-				if len(fields) > 0 {
-					addToken(strings.ReplaceAll(fields[0], ".", "/"))
-				}
-				break
-			}
-		}
-	}
-	return tokens
-}
-
-func unionKeys(groups []*fileGroup, adj map[string]map[string]bool) [][]*fileGroup {
-	parent := map[string]string{}
-	var find func(string) string
-	find = func(x string) string {
-		p, ok := parent[x]
-		if !ok || p == x {
-			parent[x] = x
-			return x
-		}
-		root := find(p)
-		parent[x] = root
-		return root
-	}
-	union := func(a, b string) {
-		ra, rb := find(a), find(b)
-		if ra == rb {
-			return
-		}
-		// Deterministic root by lower sort key.
-		if ra < rb {
-			parent[rb] = ra
-		} else {
-			parent[ra] = rb
-		}
-	}
-	for _, g := range groups {
-		find(g.key)
-		for other := range adj[g.key] {
-			union(g.key, other)
-		}
-	}
-	byRoot := map[string][]*fileGroup{}
-	for _, g := range groups {
-		root := find(g.key)
-		byRoot[root] = append(byRoot[root], g)
-	}
-	roots := make([]string, 0, len(byRoot))
-	for root := range byRoot {
-		roots = append(roots, root)
-	}
-	sort.Slice(roots, func(i, j int) bool {
-		return byRoot[roots[i]][0].order < byRoot[roots[j]][0].order
-	})
-	out := make([][]*fileGroup, 0, len(roots))
-	for _, root := range roots {
-		members := byRoot[root]
-		sort.Slice(members, func(i, j int) bool { return members[i].order < members[j].order })
-		out = append(out, members)
-	}
-	return out
 }
 
 func truncateUnitToFit(u review.ReviewUnit, maxWeight int64) (review.ReviewUnit, bool) {
@@ -601,59 +359,43 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 	}
 
 	groups, units := buildFileGroups(material)
-	adj := dependencyEdges(groups)
-	components := unionKeys(groups, adj)
 
 	var items []planItem
-	for _, component := range components {
-		componentWeight := int64(0)
-		for _, g := range component {
-			componentWeight += g.weight
-		}
-		if componentWeight <= capacity {
-			var unitList []*plannedUnit
-			for _, g := range component {
-				unitList = append(unitList, g.units...)
-			}
-			items = append(items, planItem{units: unitList, weight: componentWeight})
+	for _, g := range groups {
+		if g.weight <= capacity {
+			items = append(items, planItem{units: g.units, weight: g.weight})
 			continue
 		}
-		for _, g := range component {
-			if g.weight <= capacity {
-				items = append(items, planItem{units: g.units, weight: g.weight})
-				continue
+		// Split oversized file at hunk/unit boundaries, preserving order.
+		var chunk []*plannedUnit
+		var chunkWeight int64
+		flush := func() {
+			if len(chunk) > 0 {
+				items = append(items, planItem{units: chunk, weight: chunkWeight})
+				chunk = nil
+				chunkWeight = 0
 			}
-			// Split oversized file at hunk/unit boundaries, preserving order.
-			var chunk []*plannedUnit
-			var chunkWeight int64
-			flush := func() {
-				if len(chunk) > 0 {
-					items = append(items, planItem{units: chunk, weight: chunkWeight})
-					chunk = nil
-					chunkWeight = 0
-				}
-			}
-			for _, unit := range g.units {
-				if unit.weight > capacity {
-					trimmed, ok := truncateUnitToFit(unit.unit, capacity)
-					if !ok {
-						unit.omitted = true
-						unit.truncated = true
-						unit.unit.Truncated = true
-						continue
-					}
-					unit.unit = trimmed
-					unit.truncated = true
-					unit.weight = unitBlockWeight(trimmed)
-				}
-				if chunkWeight > 0 && chunkWeight+unit.weight > capacity {
-					flush()
-				}
-				chunk = append(chunk, unit)
-				chunkWeight += unit.weight
-			}
-			flush()
 		}
+		for _, unit := range g.units {
+			if unit.weight > capacity {
+				trimmed, ok := truncateUnitToFit(unit.unit, capacity)
+				if !ok {
+					unit.omitted = true
+					unit.truncated = true
+					unit.unit.Truncated = true
+					continue
+				}
+				unit.unit = trimmed
+				unit.truncated = true
+				unit.weight = unitBlockWeight(trimmed)
+			}
+			if chunkWeight > 0 && chunkWeight+unit.weight > capacity {
+				flush()
+			}
+			chunk = append(chunk, unit)
+			chunkWeight += unit.weight
+		}
+		flush()
 	}
 
 	type pendingBatch struct {
@@ -791,6 +533,7 @@ func planBatches(material review.ReviewContext, instructions string, opts RunOpt
 		ctx := review.ReviewContext{
 			Text:        append([]review.LabeledText(nil), baseCtx.Text...),
 			Attachments: append([]review.Attachment(nil), pb.attachments...),
+			Units:       append([]review.ReviewUnit(nil), batchUnits...),
 			Workspace:   material.Workspace,
 			Git:         cloneGitScope(material.Git),
 			Limitations: append([]string(nil), material.Limitations...),

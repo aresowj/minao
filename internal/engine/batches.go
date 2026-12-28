@@ -119,7 +119,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 			failedBatches[i+1] = true
 		}
 		meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-		final := aggregateReviewResult(parsedResults, attempts, material, meta, map[int]bool{}, false)
+		final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 		final.Status = review.StatusFailed
 		final.Verdict = ""
 		if err != nil {
@@ -151,7 +151,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 				failedBatches[i+1] = true
 			}
 			meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-			final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+			final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 			final.Status = review.StatusFailed
 			final.Verdict = ""
 			message := "review canceled"
@@ -167,7 +167,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 				failedBatches[i+1] = true
 			}
 			meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-			final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+			final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 			final.Status = review.StatusFailed
 			final.Verdict = ""
 			notify("complete", "review deadline exceeded", len(attempts)+1, nil)
@@ -207,7 +207,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 					failedBatches[i+1] = true
 				}
 				meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-				final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+				final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 				final.Status = review.StatusFailed
 				final.Verdict = ""
 				return RunOutcome{Result: final.Normalize(), ExitCode: ExitCodeFor(wrapped)}, wrapped
@@ -218,7 +218,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 					failedBatches[i+1] = true
 				}
 				meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-				final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+				final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 				final.Status = review.StatusFailed
 				final.Verdict = ""
 				return RunOutcome{Result: final.Normalize(), ExitCode: ExitCodeFor(err)}, err
@@ -336,7 +336,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 					failedBatches[i+1] = true
 				}
 				meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-				final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+				final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 				final.Status = review.StatusFailed
 				final.Verdict = ""
 				notify("complete", reason, len(attempts), &current)
@@ -358,7 +358,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 			}
 			var parsed review.ExecutionResult
 			if execErr == nil && result.Status == review.StatusCompleted {
-				parsed, execErr = e.parseResponse(result)
+				parsed, execErr = e.parseResponse(result, batch.Context)
 				if execErr != nil {
 					result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
 				}
@@ -404,7 +404,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 						failedBatches[i+1] = true
 					}
 					meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-					final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+					final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 					final.Status = review.StatusFailed
 					final.Verdict = ""
 					return RunOutcome{Result: final.Normalize(), ExitCode: ExitCodeFor(wrapped)}, wrapped
@@ -415,7 +415,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 						failedBatches[i+1] = true
 					}
 					meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-					final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+					final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 					final.Status = review.StatusFailed
 					final.Verdict = ""
 					return RunOutcome{Result: final.Normalize(), ExitCode: ExitCodeFor(err)}, err
@@ -434,7 +434,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 						failedBatches[i+1] = true
 					}
 					meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-					final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+					final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 					final.Status = review.StatusFailed
 					final.Verdict = ""
 					return RunOutcome{Result: final.Normalize(), ExitCode: ExitCodeFor(wrapped)}, wrapped
@@ -456,7 +456,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 						failedBatches[i+1] = true
 					}
 					meta := metaForPlan(plan, opts, profile, attempts, failedBatches, batchesRun, totalInput, e.clock.Now().Sub(started))
-					final := aggregateReviewResult(parsedResults, attempts, material, meta, failedBatches, false)
+					final := e.aggregateReviewResult(parsedResults, attempts, material, profile, meta, false)
 					final.Status = review.StatusFailed
 					final.Verdict = ""
 					handoffErr := review.WrapError(review.ClassUnavailable, "engine.failover",
@@ -496,7 +496,7 @@ func (e *Engine) runBatches(ctx context.Context, request review.ReviewRequest, i
 		return failNow(len(plan.Batches), firstFailure, failureResult, true)
 	}
 	meta := metaForPlan(plan, opts, profile, attempts, nil, batchesRun, totalInput, e.clock.Now().Sub(started))
-	final, err := buildCompletedReview(parsedResults, attempts, material, meta)
+	final, err := e.buildCompletedReview(parsedResults, attempts, material, profile, meta)
 	if err != nil {
 		finalWithMeta := failedReviewResultWithMeta(attempts, &material, meta)
 		return RunOutcome{Result: finalWithMeta, ExitCode: ExitCodeFor(err)}, err

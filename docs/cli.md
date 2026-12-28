@@ -76,6 +76,15 @@ Review flags:
   Requires `--publish` with `--pr`.
 - `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
 
+Reviews use a canonical structured result contract: prompts require one
+versioned fenced `minao-review` JSON envelope with validated summary, findings,
+and limitations; the parser validates locations against the collected material
+or pinned Git scope, generates deterministic Markdown with a single matching
+verdict line, and rejects or downgrades malformed, incomplete, or legacy prose
+so it cannot approve. Selected trusted profiles may set `blockingSeverity`
+(default `high`) to escalate blocking findings to `changes_requested` and
+`incompleteReview` (`comment` default or `fail`) to gate incomplete results.
+
 `--publish`, `--reviewer`, `--fix`, and all input-mode combinations are
 validated before collection or transport I/O. Fork or untrusted PR heads and
 fork/cross-repository fix targets are rejected. `--fix` resolves a
@@ -92,10 +101,13 @@ private snapshots with hook isolation, scrubbed OpenCode project config, and
 cleanup on success, failure, timeout, or cancellation.
 
 Local material, directory, Git, and PR reviews are batched when structured
-evidence exceeds the per-request budget. Batches are deterministic,
-dependency-aware, keep file hunks contiguous (splitting oversized files only at
+evidence exceeds the per-request budget. Batches follow deterministic file input
+order, keep files and hunk order contiguous (splitting oversized files only at
 hunk boundaries with their diff header), and are bounded by per-request and
-total request/input-byte budgets. Dry-run previews and results report
+total request/input-byte budgets. Each batch response is validated through the
+shared structured result parser, location checks, and trusted result policy;
+batched findings, previous findings, verdict, and canonical Markdown are
+produced by that same centralized pipeline. Dry-run previews and results report
 `coverage` (`selected`, `reviewed`, `excluded`, `failed`, `truncated`) and
 `budget`/`usage` data. Deliberate policy exclusions are reported separately
 from failed or truncated in-scope evidence, and missing coverage always

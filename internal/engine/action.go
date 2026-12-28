@@ -368,7 +368,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 	}
 	var parsed review.ExecutionResult
 	if execErr == nil && result.Status == review.StatusCompleted {
-		parsed, execErr = e.parseResponse(result)
+		parsed, execErr = e.parseResponse(result, inv.material)
 		if execErr != nil {
 			result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
 		}
@@ -385,7 +385,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 		attempts := []review.Attempt{attempt}
 		coverage := deriveSingleCoverage(inv.material, true)
 		meta := metaForSingleMaterial(inv.material, inv.opts, inv.profile, coverage, attempts, inv.preparedAt)
-		final, finishErr := e.completeResultWithMeta(parsed, attempts, inv.material, meta)
+		final, finishErr := e.completeResultWithMeta(parsed, attempts, inv.material, inv.profile, meta)
 		if finishErr != nil {
 			return RunOutcome{Result: actionFailedResult(inv, attempts), ExitCode: ExitCodeFor(finishErr)}, finishErr
 		}

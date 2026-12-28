@@ -1,26 +1,12 @@
 package engine
 
 import (
-	"sort"
+	"strconv"
 	"strings"
 
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/review"
 )
-
-func severityRank(s review.Severity) int {
-	switch s {
-	case review.SeverityCritical:
-		return 4
-	case review.SeverityHigh:
-		return 3
-	case review.SeverityMedium:
-		return 2
-	case review.SeverityLow:
-		return 1
-	default:
-		return 0
-	}
-}
 
 func normalizeFindingText(value string) string {
 	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(value)), " "))
@@ -35,45 +21,23 @@ func normalizedFindingPath(value string) string {
 func findingDedupeKey(f review.Finding) string {
 	return strings.Join([]string{
 		normalizedFindingPath(f.Location.Path),
-		strings.TrimSpace(stringOfInt(f.Location.StartLine)),
-		strings.TrimSpace(stringOfInt(f.Location.EndLine)),
+		strconv.Itoa(f.Location.StartLine),
+		strconv.Itoa(f.Location.EndLine),
 		normalizeFindingText(f.Description),
 	}, "|")
 }
 
-func stringOfInt(value int) string {
-	if value == 0 {
-		return "0"
-	}
-	neg := value < 0
-	if neg {
-		value = -value
-	}
-	var buf [20]byte
-	i := len(buf)
-	for value > 0 {
-		i--
-		buf[i] = byte('0' + value%10)
-		value /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
-}
-
-// dedupeFindings merges findings from overlapping batches deterministically,
-// keeping the highest severity and preserving first-seen order.
-func dedupeFindings(groups ...[]review.Finding) []review.Finding {
+// dedupeFindings merges findings from batches deterministically, keeping the
+// highest severity and richest recommendation for duplicate observations.
+func dedupeFindings(results []review.ExecutionResult) []review.Finding {
 	out := make([]review.Finding, 0)
 	index := map[string]int{}
-	for _, findings := range groups {
-		for _, finding := range findings {
+	for _, result := range results {
+		for _, finding := range result.Findings {
 			key := findingDedupeKey(finding)
 			if existing, ok := index[key]; ok {
 				current := out[existing]
-				if severityRank(finding.Severity) > severityRank(current.Severity) {
+				if output.SeverityRank(finding.Severity) > output.SeverityRank(current.Severity) {
 					current.Severity = finding.Severity
 				}
 				if strings.TrimSpace(current.Recommendation) == "" && strings.TrimSpace(finding.Recommendation) != "" {
@@ -86,9 +50,60 @@ func dedupeFindings(groups ...[]review.Finding) []review.Finding {
 			out = append(out, finding)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return severityRank(out[i].Severity) > severityRank(out[j].Severity)
-	})
+	return out
+}
+
+func previousFindingDedupeKey(f review.PreviousFinding) string {
+	return strings.Join([]string{
+		normalizedFindingPath(f.Location.Path),
+		strconv.Itoa(f.Location.StartLine),
+		strconv.Itoa(f.Location.EndLine),
+		normalizeFindingText(f.Description),
+	}, "|")
+}
+
+func previousStatusRank(status review.PreviousFindingStatus) int {
+	switch status {
+	case review.PreviousFindingNotAddressed:
+		return 3
+	case review.PreviousFindingUnclear:
+		return 2
+	case review.PreviousFindingAddressed:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// dedupePreviousFindings keeps the strictest verification status when the same
+// previous finding is reported by multiple batches.
+func dedupePreviousFindings(results []review.ExecutionResult) []review.PreviousFinding {
+	out := make([]review.PreviousFinding, 0)
+	index := map[string]int{}
+	for _, result := range results {
+		for _, finding := range result.PreviousFindings {
+			key := previousFindingDedupeKey(finding)
+			if existing, ok := index[key]; ok {
+				current := out[existing]
+				if output.SeverityRank(finding.Severity) > output.SeverityRank(current.Severity) {
+					current.Severity = finding.Severity
+				}
+				if previousStatusRank(finding.Status) > previousStatusRank(current.Status) {
+					current.Status = finding.Status
+					current.Evidence = finding.Evidence
+				} else if strings.TrimSpace(current.Evidence) == "" && strings.TrimSpace(finding.Evidence) != "" {
+					current.Evidence = finding.Evidence
+				}
+				if strings.TrimSpace(current.Recommendation) == "" && strings.TrimSpace(finding.Recommendation) != "" {
+					current.Recommendation = finding.Recommendation
+				}
+				out[existing] = current
+				continue
+			}
+			index[key] = len(out)
+			out = append(out, finding)
+		}
+	}
 	return out
 }
 
@@ -102,55 +117,6 @@ func aggregateSummary(results []review.ExecutionResult) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func stripStandaloneVerdictLines(markdown string) string {
-	lines := strings.Split(markdown, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		cleaned := strings.Trim(trimmed, "`*>- ")
-		if strings.HasPrefix(cleaned, "Review verdict:") {
-			continue
-		}
-		out = append(out, line)
-	}
-	return strings.TrimRight(strings.Join(out, "\n"), "\n")
-}
-
-func aggregateMarkdown(results []review.ExecutionResult) string {
-	nonEmpty := make([]string, 0, len(results))
-	for _, result := range results {
-		if markdown := strings.TrimSpace(result.Markdown); markdown != "" {
-			nonEmpty = append(nonEmpty, markdown)
-		}
-	}
-	if len(nonEmpty) == 0 {
-		return ""
-	}
-	if len(nonEmpty) == 1 && len(results) == 1 {
-		return results[0].Markdown
-	}
-	var b strings.Builder
-	for i, result := range results {
-		markdown := strings.TrimSpace(result.Markdown)
-		if markdown == "" {
-			continue
-		}
-		if len(nonEmpty) > 1 || len(results) > 1 {
-			markdown = stripStandaloneVerdictLines(markdown)
-		}
-		if b.Len() > 0 {
-			b.WriteString("\n\n")
-		}
-		if len(results) > 1 {
-			b.WriteString("### Batch ")
-			b.WriteString(stringOfInt(i + 1))
-			b.WriteString("\n\n")
-		}
-		b.WriteString(markdown)
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
 func aggregateUsage(results []review.ExecutionResult) review.Usage {
 	var usage review.Usage
 	for _, result := range results {
@@ -161,7 +127,7 @@ func aggregateUsage(results []review.ExecutionResult) review.Usage {
 	return usage
 }
 
-func verdictForResults(results []review.ExecutionResult, findings []review.Finding, limitations []string, coverage *review.Coverage) review.Verdict {
+func aggregateVerdict(results []review.ExecutionResult) review.Verdict {
 	verdict := review.VerdictPass
 	for _, result := range results {
 		switch result.Verdict {
@@ -174,70 +140,57 @@ func verdictForResults(results []review.ExecutionResult, findings []review.Findi
 			verdict = review.VerdictComment
 		}
 	}
-	if len(findings) > 0 || len(limitations) > 0 || (coverage != nil && !coverage.Complete()) {
-		if verdict == review.VerdictPass {
-			verdict = review.VerdictComment
-		}
-	}
-	if verdict == "" {
-		verdict = review.VerdictComment
-	}
 	return verdict
 }
 
-func aggregateReviewResult(results []review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, meta *resultMeta, failedBatches map[int]bool, completed bool) review.ReviewResult {
-	var findingGroups [][]review.Finding
-	for _, result := range results {
-		findingGroups = append(findingGroups, result.Findings)
-	}
-	findings := dedupeFindings(findingGroups...)
-	limitations := append([]string(nil), material.Limitations...)
+// aggregateExecutionResults combines parsed batch results before the central
+// #60 completion policy applies severity gates, previous-finding policy,
+// verdict downgrade/escalation, and canonical Markdown rendering.
+func aggregateExecutionResults(results []review.ExecutionResult) review.ExecutionResult {
+	limitations := []string{}
 	for _, result := range results {
 		limitations = mergeUniqueStrings(limitations, result.Limitations)
 	}
-	if meta != nil {
-		limitations = mergeUniqueStrings(limitations, meta.limitations)
+	aggregated := review.ExecutionResult{
+		Status:           review.StatusCompleted,
+		ResponseFormat:   review.ResponseFormatStructured,
+		Verdict:          aggregateVerdict(results),
+		Summary:          aggregateSummary(results),
+		Findings:         dedupeFindings(results),
+		PreviousFindings: dedupePreviousFindings(results),
+		Limitations:      limitations,
 	}
-	var coverage *review.Coverage
-	if meta != nil && meta.coverage != nil {
-		copied := *meta.coverage
-		coverage = &copied
-	}
-	if coverage != nil && coverage.HasGaps() {
-		limitations = appendUniqueString(limitations, "approval withheld because review coverage is incomplete")
-	}
-	var usagePtr *review.Usage
 	if usage := aggregateUsage(results); !usage.Empty() {
-		usagePtr = &usage
+		aggregated.Usage = &usage
 	}
-	verdict := verdictForResults(results, findings, limitations, coverage)
-	if len(limitations) > 0 && verdict == review.VerdictPass {
-		verdict = review.VerdictComment
-	}
-	result := review.ReviewResult{
-		Status:      review.StatusCompleted,
-		Verdict:     verdict,
-		Summary:     aggregateSummary(results),
-		Findings:    findings,
-		Limitations: limitations,
-		Attempts:    append([]review.Attempt(nil), attempts...),
-		Markdown:    aggregateMarkdown(results),
-		Coverage:    coverage,
-		Usage:       usagePtr,
-	}
-	if meta != nil && meta.budget != nil {
-		budget := *meta.budget
-		result.Budget = &budget
-	}
-	if !completed {
-		result.Status = review.StatusFailed
-		result.Verdict = ""
-	}
-	return result.Normalize()
+	return aggregated
 }
 
-func buildCompletedReview(results []review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, meta *resultMeta) (review.ReviewResult, error) {
-	final := aggregateReviewResult(results, attempts, material, meta, nil, true)
+func (e *Engine) aggregateReviewResult(results []review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, profile *effectiveProfile, meta *resultMeta, completed bool) review.ReviewResult {
+	parsed := aggregateExecutionResults(results)
+	final, err := e.completeResultWithMeta(parsed, attempts, material, profile, meta)
+	if err != nil {
+		failed := failedReviewResultWithMeta(attempts, &material, meta)
+		if completed {
+			failed.Limitations = mergeUniqueStrings(failed.Limitations, []string{"review result was incomplete: " + safeText(err.Error())})
+			return failed.Normalize()
+		}
+		final = failed
+	}
+	if !completed {
+		final.Status = review.StatusFailed
+		final.Verdict = ""
+		final.Markdown = ""
+	}
+	return final.Normalize()
+}
+
+func (e *Engine) buildCompletedReview(results []review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, profile *effectiveProfile, meta *resultMeta) (review.ReviewResult, error) {
+	parsed := aggregateExecutionResults(results)
+	final, err := e.completeResultWithMeta(parsed, attempts, material, profile, meta)
+	if err != nil {
+		return review.ReviewResult{}, err
+	}
 	if err := final.Validate(); err != nil {
 		return review.ReviewResult{}, review.WrapError(review.ClassIncomplete, "engine.aggregate", err)
 	}
