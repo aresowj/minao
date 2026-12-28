@@ -260,6 +260,9 @@ func TestCICLIPrepareExecuteFinalizeLocalAndBlockingExitZero(t *testing.T) {
 	if outputs["auth_mode"] != "local" || outputs["provider"] != "deepseek" || outputs["skip"] != "false" {
 		t.Fatalf("prepare outputs = %v", outputs)
 	}
+	if _, ok := outputs["limitations"]; !ok {
+		t.Fatalf("prepare outputs missing limitations key: %v", outputs)
+	}
 	if inputs := outputs["claude_prompt"]; inputs != "" {
 		t.Fatalf("local prepare emitted claude prompt: %q", inputs)
 	}
@@ -660,6 +663,39 @@ func TestPlanClaudeActionThreadsShellPermissionsLocal(t *testing.T) {
 	}
 	if !strings.Contains(full.Args, "'Bash'") || strings.Contains(full.Args, "Bash(git diff:*)") {
 		t.Fatalf("full plan args = %q", full.Args)
+	}
+}
+
+func TestCIPrepareOutputsIncludeMultilineLimitations(t *testing.T) {
+	result := ci.PrepareResult{
+		StateVersion: ci.StateVersion,
+		AuthMode:     ci.AuthModeLocal,
+		Limitations: []string{
+			"Structured changed-path metadata omitted 1 invalid or oversized entries.",
+			"Structured changed-path metadata was truncated at 10000 entries; 2 entries were not checked against path-specific review rules.",
+		},
+	}
+	outputs := prepareOutputs(result)
+	want := strings.Join(result.Limitations, "\n")
+	found := false
+	for _, pair := range outputs {
+		if pair[0] == "limitations" {
+			found = true
+			if pair[1] != want {
+				t.Fatalf("limitations output = %q, want %q", pair[1], want)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("prepare outputs missing limitations: %v", outputs)
+	}
+	path := filepath.Join(t.TempDir(), "github-output")
+	if err := appendGitHubOutputs(path, outputs); err != nil {
+		t.Fatal(err)
+	}
+	parsed := readGitHubOutputs(t, path)
+	if parsed["limitations"] != want || parsed["state_version"] != ci.StateVersion || parsed["auth_mode"] != ci.AuthModeLocal {
+		t.Fatalf("parsed prepare outputs = %#v", parsed)
 	}
 }
 

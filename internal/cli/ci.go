@@ -494,10 +494,18 @@ func runCIPrepare(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return exitForError(err)
 	}
-	fmt.Fprintf(app.Stderr(), "minao ci: review manifest: provider=%s harness=%s model=%s effort=%s auth_mode=%s auto_fix=%t skip=%t prompt_bytes=%d prompt_sha256=%s\n",
+	fmt.Fprintf(app.Stderr(), "minao ci: review manifest: provider=%s harness=%s model=%s effort=%s auth_mode=%s auto_fix=%t skip=%t prompt_bytes=%d prompt_sha256=%s limitations=%d\n",
 		result.Provider, result.Harness, result.Model, result.Effort, result.AuthMode,
-		result.AutoFix, result.Skip, result.PromptBytes, result.PromptSHA256)
-	outputs := [][2]string{
+		result.AutoFix, result.Skip, result.PromptBytes, result.PromptSHA256, len(result.Limitations))
+	if err := app.emitCIResult(parsed, result, prepareOutputs(result)); err != nil {
+		app.fail(err)
+		return ExitExecution
+	}
+	return ExitSuccess
+}
+
+func prepareOutputs(result ci.PrepareResult) [][2]string {
+	return [][2]string{
 		{"state_version", result.StateVersion},
 		{"auth_mode", result.AuthMode},
 		{"provider", result.Provider},
@@ -508,15 +516,11 @@ func runCIPrepare(ctx context.Context, app *App, args []string) int {
 		{"auto_fix_denied_reason", result.AutoFixDeniedReason},
 		{"skip", boolString(result.Skip)},
 		{"skip_reason", result.SkipReason},
+		{"limitations", strings.Join(result.Limitations, "\n")},
 		{"claude_prompt", result.ClaudePrompt},
 		{"claude_args", result.ClaudeArgs},
 		{"comment_id", intString(result.CommentID)},
 	}
-	if err := app.emitCIResult(parsed, result, outputs); err != nil {
-		app.fail(err)
-		return ExitExecution
-	}
-	return ExitSuccess
 }
 
 func runCIExecute(ctx context.Context, app *App, args []string) int {
