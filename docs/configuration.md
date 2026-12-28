@@ -325,6 +325,16 @@ Profile fields:
 - `attemptTimeoutSeconds`: bounded 0–86400; `0` or omitted means the legacy
   harness/provider timeout. `totalBudgetSeconds`: bounded 0–86400; `0` or
   omitted means the legacy CLI/engine step budget.
+- `blockingSeverity`: trusted minimum finding severity that deterministically
+  escalates the final verdict to `changes_requested`. Accepts `none`, `low`,
+  `medium`, `high` (default), or `critical`. Model verdicts cannot downgrade a
+  finding at or above this threshold; the engine records a limitation when it
+  escalates the verdict. `none` disables severity escalation.
+- `incompleteReview`: trusted gate for results with limitations, warnings, or
+  legacy non-structured responses. `comment` (default) downgrades a would-be
+  approval to `comment`; `fail` rejects the review as an `incomplete` error so
+  incomplete, legacy, or partly-inspected work cannot be reported as a
+  successful review. Neither mode can approve incomplete evidence.
 - Profiles cannot declare executable hooks, command paths, endpoints,
   credentials, or permission/capability changes.
 
@@ -491,9 +501,15 @@ the CLI and GitHub Actions; non-Git material reviews have no structured
 changed paths, so no path rules match.
 
 Applicable rules are added to the trusted prompt as
-`## Scope-Specific Review Rules`, containing only validated rule ids and
-operator instructions. Untrusted target paths are used only for matching and
-are never interpolated into trusted instructions. CLI `--dry-run` identifies
+`## Scope-Specific Review Rules` before the fixed canonical structured output
+contract, containing only validated rule ids and operator instructions.
+Untrusted target paths are used only for matching and are never interpolated
+into trusted instructions. Rule text is review guidance only: it cannot change
+the `minao-review` structured output schema, finding-location validation
+against the collected changed files and diff scope, or trusted profile result
+gates such as `blockingSeverity` and `incompleteReview`. The final verdict,
+canonical Markdown, and machine result are always produced from the validated
+structured result and trusted policy. CLI `--dry-run` identifies
 applicable rule ids and matched changed paths in its safe preview
 (`path_rules` in JSON; an Applicable Path Rules section in Markdown) without
 exposing rule instructions. `config show` similarly reports rule metadata and
@@ -523,7 +539,8 @@ unsafe or untrusted configuration cannot define profiles because untrusted
 project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
-semantics; version 2 adds profiles, review shell permissions, and
+semantics; version 2 adds profiles (including the trusted `blockingSeverity`
+and `incompleteReview` result gates), review shell permissions, and
 path-specific review rules. Both versions are parsed strictly, reject unknown
 fields and unsupported versions, and are documented by
 `schemas/config.schema.json`. Additive configuration fields may appear in a

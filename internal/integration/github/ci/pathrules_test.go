@@ -109,16 +109,22 @@ func TestCIPRPathRulesLocalExecuteRenameDeletionAndTrustedPolicy(t *testing.T) {
 	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
 		captured = request
 		return review.ExecutionResult{
-			Status:   review.StatusCompleted,
-			Verdict:  review.VerdictComment,
-			Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+			Status:         review.StatusCompleted,
+			ResponseFormat: review.ResponseFormatStructured,
+			Verdict:        review.VerdictComment,
+			Summary:        "CI path-matched review.",
+			Findings: []review.Finding{{
+				Severity:    review.SeverityLow,
+				Location:    review.Location{Path: "services/payments/charge.go", StartLine: 3, EndLine: 3},
+				Description: "Matched-path review note.",
+			}},
 		}, nil
 	}
 	result, err := h.runner.Execute(context.Background(), h.runRequest())
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
 	}
-	if result.Status != string(review.StatusCompleted) {
+	if result.Status != string(review.StatusCompleted) || result.Verdict != string(review.VerdictComment) {
 		t.Fatalf("execute result = %+v", result)
 	}
 	instructions := captured.Instructions
@@ -127,6 +133,7 @@ func TestCIPRPathRulesLocalExecuteRenameDeletionAndTrustedPolicy(t *testing.T) {
 		"### Rule `module`", "CI PROFILE MODULE RULE",
 		"### Rule `sensitive`", "CI SENSITIVE RULE",
 		"### Rule `migrations`", "CI MIGRATION RULE",
+		"## Output Contract", "minao-review",
 	} {
 		if !strings.Contains(instructions, want) {
 			t.Fatalf("CI instructions missing %q: %s", want, instructions)
@@ -139,6 +146,9 @@ func TestCIPRPathRulesLocalExecuteRenameDeletionAndTrustedPolicy(t *testing.T) {
 		if strings.Contains(instructions, unwanted) {
 			t.Fatalf("CI instructions unexpectedly included %q", unwanted)
 		}
+	}
+	if strings.Index(instructions, "## Scope-Specific Review Rules") > strings.Index(instructions, "## Output Contract") {
+		t.Fatal("CI canonical output contract must follow scope-specific review rules")
 	}
 	foundRename, foundDelete := false, false
 	for _, change := range captured.Context.Changes {
@@ -190,9 +200,10 @@ func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
 				resumeReq = request
 				return review.ExecutionResult{
-					Status:   review.StatusCompleted,
-					Verdict:  review.VerdictComment,
-					Markdown: "## Review\n\nLooks fine.\n\nReview verdict: COMMENT\n",
+					Status:         review.StatusCompleted,
+					ResponseFormat: review.ResponseFormatStructured,
+					Verdict:        review.VerdictComment,
+					Summary:        "CI action path-matched review.",
 				}, nil
 			},
 		}, nil
@@ -219,6 +230,7 @@ func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 		"### Rule `module`", "CI PROFILE MODULE RULE",
 		"### Rule `migrations`", "CI MIGRATION RULE",
 		"### Rule `sensitive`", "CI SENSITIVE RULE",
+		"## Output Contract", "minao-review",
 	} {
 		if !strings.Contains(prepared.ClaudePrompt, want) {
 			t.Fatalf("Claude action prompt missing %q: %s", want, prepared.ClaudePrompt)
@@ -231,6 +243,9 @@ func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 	}
 	if strings.Index(prepared.ClaudePrompt, "## Scope-Specific Review Rules") > strings.Index(prepared.ClaudePrompt, "## Output Contract") {
 		t.Fatal("Claude action output contract must follow path rules")
+	}
+	if strings.Contains(prepared.ClaudePrompt, "End with exactly one standalone line") {
+		t.Fatal("Claude action prompt retained legacy verdict-line contract")
 	}
 	if prepared.PromptSHA256 != sha256Hex(prepared.ClaudePrompt) || prepared.PromptBytes != len(prepared.ClaudePrompt) {
 		t.Fatal("action prompt metadata does not include path rules")

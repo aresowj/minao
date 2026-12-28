@@ -681,7 +681,10 @@ func appendGitHubOutputs(path string, outputs [][2]string) error {
 		if strings.ContainsAny(key, "=\r\n\x00") || key == "" {
 			return fmt.Errorf("invalid output key %q", key)
 		}
-		if !strings.ContainsAny(value, "\r\n") {
+		// Heredoc-encode multiline values and any value containing "<<":
+		// GITHUB_OUTPUT reserves key<<delimiter for multiline syntax, so
+		// encoding both avoids ambiguity for single-line values.
+		if !strings.ContainsAny(value, "\r\n") && !strings.Contains(value, "<<") {
 			if _, err := fmt.Fprintf(f, "%s=%s\n", key, value); err != nil {
 				return err
 			}

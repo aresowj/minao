@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -147,13 +149,37 @@ func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
 		}
 	}
 
-	// A real local run sends only the matching trusted rule instructions.
-	code, _, stderr = runCLIWithOptions(t, opts, append(append([]string{}, common...), "--profile", "security", "--format", "json")...)
+	// A real local run sends only the matching trusted rule instructions and
+	// returns a canonical structured review through location validation.
+	backend.execute = func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+		return review.ExecutionResult{
+			Status:         review.StatusCompleted,
+			ResponseFormat: review.ResponseFormatStructured,
+			Verdict:        review.VerdictComment,
+			Summary:        "Path-matched canonical review.",
+			Findings: []review.Finding{{
+				Severity:       review.SeverityLow,
+				Location:       review.Location{Path: "services/payments/charge.go", StartLine: 3, EndLine: 3},
+				Description:    "Matched path review note.",
+				Recommendation: "Keep the invariant covered by tests.",
+			}},
+		}, nil
+	}
+	code, stdout, stderr = runCLIWithOptions(t, opts, append(append([]string{}, common...), "--profile", "security", "--format", "json")...)
 	if code != ExitSuccess || backend.callCount() != 1 {
-		t.Fatalf("profile review = %d calls=%d stderr=%q", code, backend.callCount(), stderr)
+		t.Fatalf("profile review = %d calls=%d stderr=%q stdout=%q", code, backend.callCount(), stderr, stdout)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictComment || result.Approved() ||
+		len(result.Findings) != 1 || result.Findings[0].Location.Path != "services/payments/charge.go" {
+		t.Fatalf("canonical review result = %+v", result)
+	}
+	wantMarkdown := output.CanonicalReviewMarkdown(result.Verdict, result.Summary, result.Findings, result.PreviousFindings, result.Limitations)
+	if result.Markdown != wantMarkdown || !strings.HasSuffix(result.Markdown, "Review verdict: COMMENT\n") {
+		t.Fatalf("review Markdown is not canonical:\n got: %q\nwant: %q", result.Markdown, wantMarkdown)
 	}
 	instructions := backend.captured()[0].Instructions
-	for _, want := range []string{"## Scope-Specific Review Rules", "### Rule `module`", "PROFILE MODULE INSTRUCTIONS", "MIGRATION INSTRUCTIONS", "SENSITIVE INSTRUCTIONS"} {
+	for _, want := range []string{"## Scope-Specific Review Rules", "### Rule `module`", "PROFILE MODULE INSTRUCTIONS", "MIGRATION INSTRUCTIONS", "SENSITIVE INSTRUCTIONS", "## Output Contract", "minao-review"} {
 		if !strings.Contains(instructions, want) {
 			t.Fatalf("instructions missing %q: %s", want, instructions)
 		}
@@ -162,6 +188,9 @@ func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
 		if strings.Contains(instructions, unwanted) {
 			t.Fatalf("trusted instructions unexpectedly included %q", unwanted)
 		}
+	}
+	if strings.Index(instructions, "## Scope-Specific Review Rules") > strings.Index(instructions, "## Output Contract") {
+		t.Fatal("canonical output contract must follow scope-specific review rules")
 	}
 	if req := backend.captured()[0]; len(req.Context.Changes) < 4 {
 		t.Fatalf("collected changed paths not attached to review context: %+v", req.Context.Changes)

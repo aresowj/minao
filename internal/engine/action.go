@@ -356,7 +356,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 	}
 	var parsed review.ExecutionResult
 	if execErr == nil && result.Status == review.StatusCompleted {
-		parsed, execErr = e.parseResponse(result)
+		parsed, execErr = e.parseResponse(result, inv.material)
 		if execErr != nil {
 			result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
 		}
@@ -366,7 +366,7 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 			Backend: inv.Route.BackendID, Model: inv.Route.Model,
 			Status: review.StatusCompleted, Verdict: parsed.Verdict, DurationMilliseconds: durationMS,
 		}}
-		final, finishErr := e.completeResult(parsed, attempts, inv.material)
+		final, finishErr := e.completeResult(parsed, attempts, inv.material, inv.profile)
 		if finishErr != nil {
 			return RunOutcome{Result: failedReviewResult(attempts, &inv.material), ExitCode: ExitCodeFor(finishErr)}, finishErr
 		}

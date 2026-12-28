@@ -73,6 +73,18 @@ Review flags:
   Requires `--publish` with `--pr`.
 - `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
 
+Reviews use a canonical structured result contract: prompts require one
+versioned fenced `minao-review` JSON envelope with validated summary, findings,
+and limitations; the parser validates locations against the collected material
+or pinned Git scope, generates deterministic Markdown with a single matching
+verdict line, and rejects or downgrades malformed, incomplete, or legacy prose
+so it cannot approve. Applicable trusted path-specific review rules are added
+to the prompt before that fixed output contract and cannot override location
+validation or result policy gates. Selected trusted profiles may set
+`blockingSeverity` (default `high`) to escalate blocking findings to
+`changes_requested` and `incompleteReview` (`comment` default or `fail`) to
+gate incomplete results.
+
 `--publish`, `--reviewer`, `--fix`, and all input-mode combinations are
 validated before collection or transport I/O. Fork or untrusted PR heads and
 fork/cross-repository fix targets are rejected. `--fix` resolves a

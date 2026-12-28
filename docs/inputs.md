@@ -32,7 +32,8 @@ ctx, err := collector.Collect(reqCtx, reviewRequest)
   path, and optional old path for renames/copies) as untrusted changed-path
   data. Trusted path-specific review rules use it for matching only; non-Git
   material reviews have no changed-path metadata and therefore match no path
-  rules.
+  rules. Findings remain validated against the collected `git:changed-files`
+  and diff scope by the canonical structured result contract.
 - `Collect` returns a zero context on any error. Request validation follows
   `review.ReviewRequest.Validate`.
 
@@ -73,7 +74,14 @@ unreadable `.gitignore` files are treated the same way.
 Ignored paths, excluded directories, secrets, skipped links, and non-regular
 entries are recorded in `ReviewContext.Limitations` (bounded to 64 entries).
 Because limitations prevent `ReviewResult.Approved()`, incomplete collection
-never becomes an unconditional approval.
+never becomes an unconditional approval. Structured model findings are also
+validated against the collected material: paths must match a collected file
+and line ranges must fit its collected lines (and, for Git targets, exact
+membership in the pinned changed-file scope and collected old/new diff hunks,
+including Git C-quoted paths and deleted files), otherwise the result fails as
+incomplete. Structured previous findings from an incremental review are
+validated separately against the previous review context block rather than the
+current diff scope.
 
 ## Media validation
 
