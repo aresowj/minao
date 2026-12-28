@@ -126,6 +126,22 @@ func RenderMarkdown(result review.ReviewResult, opts RenderOptions) (string, err
 		b.WriteString("\n")
 	}
 
+	if len(prepared.PreviousFindings) > 0 {
+		b.WriteString("## Previous Findings\n\n")
+		for _, finding := range prepared.PreviousFindings {
+			fmt.Fprintf(&b, "- **[%s]** `%s` — %s\n",
+				strings.ToUpper(string(finding.Severity)), finding.Location.String(), finding.Description)
+			fmt.Fprintf(&b, "  - **Status:** %s\n", previousStatusLabel(finding.Status))
+			if finding.Recommendation != "" {
+				fmt.Fprintf(&b, "  - **Recommendation:** %s\n", finding.Recommendation)
+			}
+			if finding.Evidence != "" {
+				fmt.Fprintf(&b, "  - **Evidence:** %s\n", finding.Evidence)
+			}
+		}
+		b.WriteString("\n")
+	}
+
 	b.WriteString("## Limitations\n\n")
 	if len(prepared.Limitations) == 0 {
 		b.WriteString("No limitations reported.\n\n")
@@ -210,6 +226,13 @@ func redactResult(result *review.ReviewResult, custom Redactor) {
 		finding.ID = redactText(finding.ID, custom)
 		finding.State = redactText(finding.State, custom)
 		finding.Feedback = redactText(finding.Feedback, custom)
+	}
+	for i := range result.PreviousFindings {
+		finding := &result.PreviousFindings[i]
+		finding.Location.Path = redactText(finding.Location.Path, custom)
+		finding.Description = redactText(finding.Description, custom)
+		finding.Recommendation = redactText(finding.Recommendation, custom)
+		finding.Evidence = redactText(finding.Evidence, custom)
 	}
 	for i := range result.Attempts {
 		attempt := &result.Attempts[i]

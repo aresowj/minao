@@ -3,6 +3,7 @@ package output
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aresowj/minao/internal/review"
@@ -26,8 +27,11 @@ func TestNormalizeExecutionResultStructuredOnlyDoesNotReparseMarkdown(t *testing
 	if result.Summary != "The change is safe." {
 		t.Fatalf("summary = %q", result.Summary)
 	}
-	if result.Markdown != "Review verdict: REQUEST_CHANGES\n" {
-		t.Fatalf("markdown was not preserved: %q", result.Markdown)
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
+		t.Fatalf("markdown was not regenerated canonically: %q", result.Markdown)
+	}
+	if !strings.Contains(result.Markdown, "Review verdict: APPROVE") || strings.Contains(result.Markdown, "Review verdict: REQUEST_CHANGES") {
+		t.Fatalf("markdown has inconsistent verdict: %q", result.Markdown)
 	}
 	if len(result.Limitations) != 0 {
 		t.Fatalf("unexpected limitations: %v", result.Limitations)
@@ -44,8 +48,9 @@ func TestNormalizeExecutionResultStructuredOnlyDoesNotReparseMarkdown(t *testing
 	if err != nil {
 		t.Fatalf("structured-only NormalizeExecutionResult: %v", err)
 	}
-	if structuredOnly.Markdown != "" {
-		t.Fatalf("markdown = %q, want empty", structuredOnly.Markdown)
+	if !strings.Contains(structuredOnly.Markdown, "internal/widget/widget.go:10-12") ||
+		!strings.Contains(structuredOnly.Markdown, "Review verdict: REQUEST_CHANGES") {
+		t.Fatalf("markdown = %q, want canonical structured markdown", structuredOnly.Markdown)
 	}
 	if len(structuredOnly.Findings) != 1 || structuredOnly.Findings[0].Severity != review.SeverityHigh {
 		t.Fatalf("findings = %+v", structuredOnly.Findings)
@@ -229,8 +234,11 @@ func TestNormalizeExecutionResultRawConflictingVerdictsNeverApprove(t *testing.T
 	if result.Verdict != review.VerdictComment {
 		t.Fatalf("verdict = %q, want comment", result.Verdict)
 	}
-	if result.Markdown != conflicting {
-		t.Fatal("raw Markdown was not preserved")
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
+		t.Fatal("raw Markdown was not regenerated canonically")
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") {
+		t.Fatalf("canonical Markdown retained conflicting approval: %q", result.Markdown)
 	}
 	if !containsString(result.Limitations, conflictWarning) {
 		t.Fatalf("limitations = %v, want %q", result.Limitations, conflictWarning)
@@ -274,7 +282,7 @@ func TestNormalizeExecutionResultRawMergesBackendMetadata(t *testing.T) {
 	if !containsString(result.Limitations, "extra limitation") {
 		t.Fatalf("limitations = %v", result.Limitations)
 	}
-	if result.Markdown != "Review verdict: COMMENT\n" {
+	if result.Markdown != CanonicalMarkdown(result.Verdict, result.Summary, result.Findings, result.Limitations) {
 		t.Fatalf("markdown = %q", result.Markdown)
 	}
 }
@@ -291,5 +299,32 @@ func TestNormalizeExecutionResultNonCompletedPassesThrough(t *testing.T) {
 	}
 	if result.Status != review.StatusFailed || result.Reason != "quota exceeded" {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestNormalizeExecutionResultPassWithUnresolvedPreviousFindingsDowngrades(t *testing.T) {
+	result, err := NormalizeExecutionResult(review.ExecutionResult{
+		Status:         review.StatusCompleted,
+		ResponseFormat: review.ResponseFormatStructured,
+		Verdict:        review.VerdictPass,
+		Summary:        "Looks fine.",
+		PreviousFindings: []review.PreviousFinding{{
+			Severity:    review.SeverityHigh,
+			Location:    review.Location{Path: "old/widget.go", StartLine: 10},
+			Description: "Old issue.",
+			Status:      review.PreviousFindingNotAddressed,
+		}},
+	}, ParseOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Verdict != review.VerdictComment {
+		t.Fatalf("verdict = %q, want comment", result.Verdict)
+	}
+	if !containsString(result.Limitations, previousUnresolvedWarning) {
+		t.Fatalf("limitations = %v", result.Limitations)
+	}
+	if strings.Contains(result.Markdown, "Review verdict: APPROVE") || !strings.Contains(result.Markdown, "## Previous Findings") {
+		t.Fatalf("unsafe canonical Markdown: %q", result.Markdown)
 	}
 }

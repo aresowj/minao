@@ -289,79 +289,17 @@ func (f ResponseFormat) Valid() bool {
 	return f == ResponseFormatMarkdown || f == ResponseFormatStructured
 }
 
-// Stable finding lifecycle states used by durable reconciliation. These are
-// tool-owned metadata; values supplied by a backend inside its response are
-// never trusted or retained by the parser.
-const (
-	FindingStateNew       = "new"
-	FindingStateConfirmed = "confirmed"
-	FindingStateAddressed = "addressed"
-	FindingStateVerified  = "verified"
-	FindingStateReopened  = "reopened"
-)
-
-// ValidFindingState reports whether value is a known finding lifecycle state.
-func ValidFindingState(value string) bool {
-	switch value {
-	case FindingStateNew, FindingStateConfirmed, FindingStateAddressed, FindingStateVerified, FindingStateReopened:
-		return true
-	default:
-		return false
-	}
-}
-
-// FindingFeedback identifies explicit human disposition of a finding.
-const (
-	FindingFeedbackAcceptedRisk  = "accepted_risk"
-	FindingFeedbackFalsePositive = "false_positive"
-)
-
-// ValidFindingFeedback reports whether value is a known feedback kind.
-func ValidFindingFeedback(value string) bool {
-	return value == FindingFeedbackAcceptedRisk || value == FindingFeedbackFalsePositive
-}
-
-// FindingUpdate is an optional structured verification claim for a previously
-// tracked finding, returned inside the existing structured review envelope.
-// It is data from the reviewer model, not an automatic human or tool verdict.
-type FindingUpdate struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	Evidence string `json:"evidence,omitempty"`
-}
-
-// Validate checks that a finding update names an id and known lifecycle state.
-func (u FindingUpdate) Validate() error {
-	const op = "FindingUpdate.Validate"
-	if strings.TrimSpace(u.ID) == "" || len(u.ID) > 128 || strings.ContainsAny(u.ID, "\x00\r\n") {
-		return invalid(op, "id is required and must be a bounded single-line value")
-	}
-	if !ValidFindingState(u.Status) {
-		return invalid(op, "status must be new, confirmed, addressed, verified, or reopened")
-	}
-	if strings.ContainsRune(u.Evidence, '\x00') || len(u.Evidence) > 2048 {
-		return invalid(op, "evidence must be bounded and contain no NUL")
-	}
-	return nil
-}
-
 // ExecutionResult is one backend's raw outcome before aggregation.
 type ExecutionResult struct {
-	Status         Status          `json:"status"`
-	ResponseFormat ResponseFormat  `json:"response_format,omitempty"`
-	Verdict        Verdict         `json:"verdict,omitempty"`
-	Summary        string          `json:"summary,omitempty"`
-	Findings       []Finding       `json:"findings,omitempty"`
-	Limitations    []string        `json:"limitations,omitempty"`
-	FindingUpdates []FindingUpdate `json:"finding_updates,omitempty"`
-	Markdown       string          `json:"markdown,omitempty"`
-	Reason         string          `json:"reason,omitempty"`
-	// StructuredFindings is true when findings came from a structured
-	// envelope/structured backend rather than being absent from plain prose.
-	StructuredFindings bool `json:"-"`
-	// ParsedResponse marks an ExecutionResult already normalized by the
-	// engine's parser, preserving StructuredFindings across the second pass.
-	ParsedResponse bool `json:"-"`
+	Status           Status            `json:"status"`
+	ResponseFormat   ResponseFormat    `json:"response_format,omitempty"`
+	Verdict          Verdict           `json:"verdict,omitempty"`
+	Summary          string            `json:"summary,omitempty"`
+	Findings         []Finding         `json:"findings,omitempty"`
+	PreviousFindings []PreviousFinding `json:"previous_findings,omitempty"`
+	Limitations      []string          `json:"limitations,omitempty"`
+	Markdown         string            `json:"markdown,omitempty"`
+	Reason           string            `json:"reason,omitempty"`
 }
 
 // Location points at a file and optional line range in the reviewed material.
@@ -386,13 +324,68 @@ func (l Location) String() string {
 	return fmt.Sprintf("%s:%d", path, l.StartLine)
 }
 
-// Finding is one actionable review observation. ID, State, and Feedback are
-// optional tool-owned reconciliation metadata added to rendered results; they
-// are never accepted from a backend response.
+// PreviousFindingStatus classifies an incremental review's verification of a
+// finding reported by the previous review.
+type PreviousFindingStatus string
+
+const (
+	PreviousFindingAddressed    PreviousFindingStatus = "addressed"
+	PreviousFindingNotAddressed PreviousFindingStatus = "not_addressed"
+	PreviousFindingUnclear      PreviousFindingStatus = "unclear"
+)
+
+// Valid reports whether s is a known previous-finding status.
+func (s PreviousFindingStatus) Valid() bool {
+	switch s {
+	case PreviousFindingAddressed, PreviousFindingNotAddressed, PreviousFindingUnclear:
+		return true
+	default:
+		return false
+	}
+}
+
+// PreviousFinding records one finding from the previous review and its
+// verification status against the current head. Its location is anchored to
+// the previous review context rather than the current diff scope.
+type PreviousFinding struct {
+	Severity       Severity              `json:"severity"`
+	Location       Location              `json:"location"`
+	Description    string                `json:"description"`
+	Recommendation string                `json:"recommendation,omitempty"`
+	Status         PreviousFindingStatus `json:"status"`
+	Evidence       string                `json:"evidence,omitempty"`
+}
+
+// Validate checks that a previous finding has a severity, location,
+// description, and valid verification status.
+func (p PreviousFinding) Validate() error {
+	const op = "PreviousFinding.Validate"
+	if !p.Severity.Valid() {
+		return invalid(op, "severity is missing or invalid")
+	}
+	if strings.TrimSpace(p.Location.Path) == "" {
+		return invalid(op, "location.path is required")
+	}
+	if p.Location.StartLine < 0 || p.Location.EndLine < 0 {
+		return invalid(op, "location lines must not be negative")
+	}
+	if p.Location.EndLine > 0 && p.Location.StartLine == 0 {
+		return invalid(op, "location.end_line requires start_line")
+	}
+	if p.Location.EndLine > 0 && p.Location.EndLine < p.Location.StartLine {
+		return invalid(op, "location.end_line must not precede start_line")
+	}
+	if strings.TrimSpace(p.Description) == "" {
+		return invalid(op, "description is required")
+	}
+	if !p.Status.Valid() {
+		return invalid(op, "status must be addressed, not_addressed, or unclear")
+	}
+	return nil
+}
+
+// Finding is one actionable review observation.
 type Finding struct {
-	ID             string   `json:"id,omitempty"`
-	State          string   `json:"state,omitempty"`
-	Feedback       string   `json:"feedback,omitempty"`
 	Severity       Severity `json:"severity"`
 	Location       Location `json:"location"`
 	Description    string   `json:"description"`
@@ -411,20 +404,14 @@ func (f Finding) Validate() error {
 	if f.Location.StartLine < 0 || f.Location.EndLine < 0 {
 		return invalid(op, "location lines must not be negative")
 	}
+	if f.Location.EndLine > 0 && f.Location.StartLine == 0 {
+		return invalid(op, "location.end_line requires start_line")
+	}
 	if f.Location.EndLine > 0 && f.Location.EndLine < f.Location.StartLine {
 		return invalid(op, "location.end_line must not precede start_line")
 	}
 	if strings.TrimSpace(f.Description) == "" {
 		return invalid(op, "description is required")
-	}
-	if f.ID != "" && (len(f.ID) > 128 || strings.ContainsAny(f.ID, "\x00\r\n")) {
-		return invalid(op, "id must be a bounded single-line value")
-	}
-	if f.State != "" && !ValidFindingState(f.State) {
-		return invalid(op, "state is invalid")
-	}
-	if f.Feedback != "" && !ValidFindingFeedback(f.Feedback) {
-		return invalid(op, "feedback is invalid")
 	}
 	return nil
 }
@@ -441,15 +428,14 @@ type Attempt struct {
 
 // ReviewResult is the aggregate outcome of a review pipeline.
 type ReviewResult struct {
-	Status             Status          `json:"status"`
-	Verdict            Verdict         `json:"verdict,omitempty"`
-	Summary            string          `json:"summary,omitempty"`
-	Findings           []Finding       `json:"findings,omitempty"`
-	Limitations        []string        `json:"limitations,omitempty"`
-	FindingUpdates     []FindingUpdate `json:"finding_updates,omitempty"`
-	Attempts           []Attempt       `json:"attempts,omitempty"`
-	Markdown           string          `json:"markdown,omitempty"`
-	StructuredFindings bool            `json:"findings_structured,omitempty"`
+	Status           Status            `json:"status"`
+	Verdict          Verdict           `json:"verdict,omitempty"`
+	Summary          string            `json:"summary,omitempty"`
+	Findings         []Finding         `json:"findings,omitempty"`
+	PreviousFindings []PreviousFinding `json:"previous_findings,omitempty"`
+	Limitations      []string          `json:"limitations,omitempty"`
+	Attempts         []Attempt         `json:"attempts,omitempty"`
+	Markdown         string            `json:"markdown,omitempty"`
 }
 
 // Approved reports whether the result is a complete, unqualified pass. A
@@ -461,6 +447,11 @@ func (r ReviewResult) Approved() bool {
 	}
 	if len(r.Findings) > 0 || len(r.Limitations) > 0 || len(r.Attempts) == 0 {
 		return false
+	}
+	for _, previous := range r.PreviousFindings {
+		if previous.Status != PreviousFindingAddressed {
+			return false
+		}
 	}
 	completed := false
 	for _, attempt := range r.Attempts {
@@ -481,8 +472,8 @@ func (r ReviewResult) Approved() bool {
 func (r ReviewResult) Normalize() ReviewResult {
 	n := r
 	n.Findings = append([]Finding(nil), r.Findings...)
+	n.PreviousFindings = append([]PreviousFinding(nil), r.PreviousFindings...)
 	n.Limitations = append([]string(nil), r.Limitations...)
-	n.FindingUpdates = append([]FindingUpdate(nil), r.FindingUpdates...)
 	n.Attempts = make([]Attempt, len(r.Attempts))
 	copy(n.Attempts, r.Attempts)
 
@@ -535,9 +526,9 @@ func (r ReviewResult) Validate() error {
 			return fmt.Errorf("findings[%d]: %w", i, err)
 		}
 	}
-	for i, update := range r.FindingUpdates {
-		if err := update.Validate(); err != nil {
-			return fmt.Errorf("finding_updates[%d]: %w", i, err)
+	for i, previous := range r.PreviousFindings {
+		if err := previous.Validate(); err != nil {
+			return fmt.Errorf("previous_findings[%d]: %w", i, err)
 		}
 	}
 	if r.Status != StatusCompleted {
