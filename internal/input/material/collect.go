@@ -150,10 +150,15 @@ type collectState struct {
 
 func canonicalSourceIdentity(path string) string {
 	abs, err := filepath.Abs(path)
-	if err == nil {
-		return filepath.Clean(abs)
+	if err != nil {
+		abs = filepath.Clean(path)
+	} else {
+		abs = filepath.Clean(abs)
 	}
-	return filepath.Clean(path)
+	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+		return filepath.Clean(resolved)
+	}
+	return abs
 }
 
 func (s *collectState) hasSource(identity string) bool {

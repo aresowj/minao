@@ -161,7 +161,7 @@ func TestCollectDirectorySkipsBuiltinsSecretsBinariesAndLinks(t *testing.T) {
 		t.Fatalf("Collect: %v", err)
 	}
 	gotLabels := labelsOf(ctx)
-	wantLabels := []string{".env.example", "inside-link.txt", "keep/ok.txt"}
+	wantLabels := []string{".env.example", "inside-link.txt"}
 	if strings.Join(gotLabels, "|") != strings.Join(wantLabels, "|") {
 		t.Fatalf("labels = %v, want %v", gotLabels, wantLabels)
 	}

@@ -281,18 +281,18 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 			}
 			continue
 		}
-		if err := s.collectWalkFile(ctx, effectivePath, absEntry, label, effectiveInfo, op); err != nil {
+		if err := s.collectWalkFile(ctx, effectivePath, label, effectiveInfo, op); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (s *collectState) collectWalkFile(ctx context.Context, absPath, sourcePath, label string, info os.FileInfo, op string) error {
+func (s *collectState) collectWalkFile(ctx context.Context, absPath, label string, info os.FileInfo, op string) error {
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
 	}
-	sourceID := canonicalSourceIdentity(sourcePath)
+	sourceID := canonicalSourceIdentity(absPath)
 	if s.hasSource(sourceID) {
 		return nil
 	}

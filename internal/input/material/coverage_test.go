@@ -235,3 +235,40 @@ func TestCollectDisambiguatesLabelCollisionsWithoutDroppingContent(t *testing.T)
 		}
 	})
 }
+
+func TestCollectDeduplicatesSymlinkedDirectoryAndFilePaths(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	writeMaterialFile(t, root, "real/a.txt", []byte("body\n"))
+	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "linkdir")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	writeMaterialFile(t, root, "keep/ok.txt", []byte("keep\n"))
+	if err := os.Symlink(filepath.Join(root, "keep", "ok.txt"), filepath.Join(root, "inside-link.txt")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	cases := []struct {
+		name   string
+		inputs []string
+	}{
+		{name: "symlinked directory then explicit file", inputs: []string{"linkdir", "linkdir/a.txt"}},
+		{name: "explicit file then symlinked directory", inputs: []string{"linkdir/a.txt", "linkdir"}},
+		{name: "symlink entry then target directory", inputs: []string{"inside-link.txt", "keep"}},
+		{name: "target directory then symlink entry", inputs: []string{"keep", "inside-link.txt"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, err := collectMaterial(t, Options{Inputs: tc.inputs})
+			if err != nil {
+				t.Fatalf("Collect: %v", err)
+			}
+			if len(ctx.Text) != 1 || len(ctx.Units) != 1 {
+				t.Fatalf("text/units = %d/%d, want 1/1: %+v", len(ctx.Text), len(ctx.Units), ctx.Text)
+			}
+			if ctx.Coverage == nil || ctx.Coverage.Selected != 1 || ctx.Coverage.Truncated != 0 || ctx.Coverage.Excluded != 0 || ctx.Coverage.Failed != 0 {
+				t.Fatalf("coverage = %+v", ctx.Coverage)
+			}
+		})
+	}
+}
