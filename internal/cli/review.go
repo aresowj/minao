@@ -192,6 +192,19 @@ func runReview(ctx context.Context, app *App, args []string) int {
 			}
 		}
 	}
+	var fixStatusErr error
+	if fixErr == nil && opts.Publish && prepared.publisher != nil && outcome.Result.Status == review.StatusCompleted && outcome.Result.AutoFix != nil {
+		type autoFixStatusUpdater interface {
+			UpdateAutoFixStatus(context.Context, review.ReviewResult) error
+		}
+		if updater, ok := prepared.publisher.(autoFixStatusUpdater); ok {
+			updateCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if updateErr := updater.UpdateAutoFixStatus(updateCtx, outcome.Result); updateErr != nil {
+				fixStatusErr = review.WrapError(review.ClassPublish, "cli.fix.status", updateErr)
+			}
+			cancel()
+		}
+	}
 	exit := exitForOutcome(outcome, runErr)
 	if fixErr != nil {
 		exit = exitForError(fixErr)
@@ -223,6 +236,10 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	if fixErr != nil {
 		app.fail(fixErr)
 		return exit
+	}
+	if fixStatusErr != nil {
+		app.fail(fixStatusErr)
+		return exitForError(fixStatusErr)
 	}
 	return exit
 }

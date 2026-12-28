@@ -2,7 +2,6 @@ package ci
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -337,6 +336,34 @@ func normalizeTrackedHooksPath(priorPath string) (string, error) {
 	return clean, nil
 }
 
+// rejectSymlinkAncestors rejects existing symlink or non-directory ancestors
+// beneath root for a relative path so restoration can never traverse a model
+// planted symlink outside the workspace.
+func rejectSymlinkAncestors(root, rel string) error {
+	parts := strings.Split(strings.Trim(rel, "/"), "/")
+	if len(parts) == 0 {
+		return errors.New("hook path is empty")
+	}
+	current := root
+	for _, part := range parts[:len(parts)-1] {
+		if part == "" || part == "." || part == ".." {
+			return fmt.Errorf("unsafe hook path component %q", part)
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return fmt.Errorf("inspect hook path ancestor %q: %w", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("hook path ancestor %q is not a trusted directory", current)
+		}
+	}
+	return nil
+}
+
 func (r *Runner) restoreTrackedHookPath(ctx context.Context, workspaceDir, headSHA, priorPath string) (string, error) {
 	if validateCommitSHA(headSHA) != nil {
 		return "", errors.New("prepared head is unavailable for hook restoration")
@@ -349,12 +376,26 @@ func (r *Runner) restoreTrackedHookPath(ctx context.Context, workspaceDir, headS
 	if err != nil || strings.TrimSpace(string(kind)) != "tree" {
 		return "", fmt.Errorf("refusing to restore untrusted hook path %q", priorPath)
 	}
+	if err := rejectSymlinkAncestors(workspaceDir, clean); err != nil {
+		return "", err
+	}
 	target := filepath.Join(workspaceDir, filepath.FromSlash(clean))
 	if err := os.RemoveAll(target); err != nil {
 		return "", fmt.Errorf("clear hook directory %q: %w", clean, err)
 	}
 	if err := os.MkdirAll(target, 0o700); err != nil {
 		return "", fmt.Errorf("recreate hook directory %q: %w", clean, err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(workspaceDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve workspace for hook restore: %w", err)
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", fmt.Errorf("resolve hook target: %w", err)
+	}
+	if rel, err := filepath.Rel(resolvedRoot, resolvedTarget); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("hook target %q escapes the workspace", clean)
 	}
 	listed, err := r.gitRawOutput(ctx, workspaceDir, nil, "ls-tree", "-r", "-z", headSHA, "--", clean)
 	if err != nil {
@@ -375,6 +416,9 @@ func (r *Runner) restoreTrackedHookPath(ctx context.Context, workspaceDir, headS
 		relClean := path.Clean(strings.ReplaceAll(relPath, `\`, "/"))
 		if !strings.HasPrefix(relClean, clean+"/") {
 			return "", fmt.Errorf("tracked hook path %q escapes hook directory", relPath)
+		}
+		if err := rejectSymlinkAncestors(workspaceDir, relClean); err != nil {
+			return "", err
 		}
 		dst := filepath.Join(workspaceDir, filepath.FromSlash(relClean))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
@@ -478,59 +522,6 @@ func neutralizeWorkspaceConfig(ctx context.Context, r *Runner, workspaceDir stri
 				}
 			}
 		}
-	}
-	return nil
-}
-
-func (r *Runner) remoteGitEnv() []string {
-	env := isolatedGitEnv(r.opts.Environ)
-	token := strings.TrimSpace(firstNonEmpty(r.env("MINAO_GITHUB_TOKEN"), r.env("GH_TOKEN"), r.env("GITHUB_TOKEN")))
-	if token == "" {
-		return env
-	}
-	auth := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
-	filtered := make([]string, 0, len(env)+3)
-	for _, entry := range env {
-		key, _, ok := strings.Cut(entry, "=")
-		if ok && (key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_KEY_0" || key == "GIT_CONFIG_VALUE_0") {
-			continue
-		}
-		filtered = append(filtered, entry)
-	}
-	return append(filtered,
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
-		"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic "+auth,
-	)
-}
-
-func (r *Runner) gitRemoteRef(ctx context.Context, dir, remote, ref string) (string, error) {
-	out, err := r.gitOutput(ctx, dir, r.remoteGitEnv(), "ls-remote", remote, ref)
-	if err != nil {
-		return "", err
-	}
-	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[1] == ref {
-			return strings.ToLower(fields[0]), nil
-		}
-	}
-	return "", fmt.Errorf("remote ref %s was not found", ref)
-}
-
-func (r *Runner) verifyPushedFixHead(ctx context.Context, workspaceDir, baseSHA, newSHA string) error {
-	if err := validateCommitSHA(newSHA); err != nil {
-		return fmt.Errorf("invalid pushed PR head: %v", err)
-	}
-	head, err := r.gitOutput(ctx, workspaceDir, nil, "rev-parse", "HEAD")
-	if err != nil {
-		return fmt.Errorf("read workspace HEAD: %v", err)
-	}
-	if !strings.EqualFold(head, newSHA) {
-		return fmt.Errorf("workspace HEAD %s does not match PR head %s", head, newSHA)
-	}
-	if _, err := r.gitOutput(ctx, workspaceDir, nil, "merge-base", "--is-ancestor", baseSHA, newSHA); err != nil {
-		return fmt.Errorf("PR head %s is not descended from prepared head %s", newSHA, baseSHA)
 	}
 	return nil
 }

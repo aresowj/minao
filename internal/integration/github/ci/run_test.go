@@ -1056,7 +1056,7 @@ func TestActionAutoFixNeutralizesConfigAndRestoresHooks(t *testing.T) {
 	}
 }
 
-func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
+func TestActionAutoFixRejectsPushedFixCommitBeforeValidation(t *testing.T) {
 	repo := newCIRepo(t, false)
 	h := newCIHarnessWithRepo(t, repo)
 	eventPath := h.dispatchEvent(map[string]any{
@@ -1070,7 +1070,8 @@ func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
 	if prepared.AuthMode != AuthModeOAuth || !prepared.AutoFix {
 		t.Fatalf("prepared = %+v", prepared)
 	}
-	// Simulate the Claude action committing and pushing its guarded fix.
+	// Simulate the Claude action committing and pushing directly. This must be
+	// rejected as a security failure before any validation or re-review.
 	writeCIFile(t, filepath.Join(repo.dir, "f.txt"), "auto fix\n")
 	ciGit(t, repo.dir, "add", "f.txt")
 	ciGit(t, repo.dir, "commit", "-qm", "auto fix")
@@ -1078,47 +1079,32 @@ func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
 	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
 	h.hub.setHead(fixedHead)
 
-	h.runner.opts.ActionFor = func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider) (*engine.ActionBridge, error) {
-		return &engine.ActionBridge{
-			Prepare: func(ctx context.Context, request review.ExecutionRequest) (engine.PreparedAction, error) {
-				return fakeActionPrepared{}, nil
-			},
-			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictChangesRequested, "Blocking issue.", review.Finding{
-					Severity:    review.SeverityHigh,
-					Location:    review.Location{Path: "f.txt", StartLine: 1},
-					Description: "Pushed fix addresses the blocking issue.",
-				}), nil
-			},
-		}, nil
-	}
-	h.backend.execute = func(_ context.Context, _ review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-		return structuredCIResult(review.VerdictPass, "Patch verified."), nil
-	}
 	execFile := filepath.Join(t.TempDir(), "execution.json")
 	writeCIFile(t, execFile, "success")
 	req := h.runRequest()
 	req.ExecutionFile = execFile
 	req.ActionOutcome = "success"
 	result, err := h.runner.Resume(context.Background(), req)
-	if err != nil {
-		t.Fatalf("Resume after pushed auto-fix: %v", err)
+	if !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("Resume pushed auto-fix error = %v, want ErrHeadMoved", err)
 	}
-	if result.Status != string(review.StatusCompleted) || !result.Published {
-		t.Fatalf("resume result = %+v", result)
+	if result.AutoFix != nil {
+		t.Fatalf("pushed auto-fix reported outcome: %+v", result.AutoFix)
 	}
-	posts := h.hub.reviewPosts()
-	if len(posts) != 1 || !strings.Contains(posts[0].Body, "REQUEST_CHANGES") {
-		t.Fatalf("review posts = %+v", posts)
+	if h.backend.callCount() != 0 {
+		t.Fatalf("model validation ran on action-pushed commit: calls=%d", h.backend.callCount())
 	}
-	patches := h.hub.commentPatches()
-	if len(patches) == 0 || !strings.Contains(patches[len(patches)-1].Body, "ai-review-sha: "+fixedHead) {
-		t.Fatalf("status patches = %+v, want stamp for pushed fix %s", patches, fixedHead)
+	if len(h.hub.reviewPosts()) != 0 {
+		t.Fatalf("review submitted for action-pushed commit: %+v", h.hub.reviewPosts())
 	}
+	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != fixedHead {
+		t.Fatalf("runner mutated rejected remote: %s != %s", remote, fixedHead)
+	}
+	// Finalize must not turn the rejected run into a delivered comment.
 	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
 		StateDir:  h.stateDir,
 		Workspace: repo.dir,
-		JobStatus: "success",
+		JobStatus: "failure",
 	}); err != nil {
 		t.Fatalf("Finalize: %v", err)
 	}

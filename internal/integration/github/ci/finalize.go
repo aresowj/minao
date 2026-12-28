@@ -276,6 +276,43 @@ func (r *Runner) updateStatusTerminal(ctx context.Context, stateDir string, stat
 	}, "")
 }
 
+func (r *Runner) updateCompletedStatus(ctx context.Context, stateDir string, state *PhaseState, runResult RunResult) error {
+	handle, err := publish.LoadStatusHandle(StatusHandlePath(stateDir))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	client, err := r.githubClient()
+	if err != nil {
+		return wrapClass(err, review.ClassInvalidRequest, "ci.status")
+	}
+	writer, err := publish.NewStatusWriter(publish.StatusWriterOptions{
+		Client:     client,
+		Repository: state.Repository,
+		PRNumber:   state.PRNumber,
+		Handle:     handle,
+		Metadata: publish.RunMetadata{
+			Provider:       state.Provider,
+			Harness:        state.Harness,
+			Model:          state.Model,
+			Effort:         state.Effort,
+			WorkflowRunURL: r.workflowRunURL(state.Repository, state.RunID),
+		},
+	})
+	if err != nil {
+		return err
+	}
+	return writer.Finalize(ctx, publish.StatusReport{
+		Kind:           publish.StatusCompleted,
+		Verdict:        runResult.RequestedEvent,
+		SubmittedEvent: runResult.SubmittedEvent,
+		Dismissed:      runResult.Dismissed,
+		Notes:          r.statusNotes(state),
+	}, "")
+}
+
 func (r *Runner) statusNotes(state *PhaseState) []string {
 	if state == nil {
 		return nil

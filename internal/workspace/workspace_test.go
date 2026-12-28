@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1538,5 +1539,46 @@ func TestFixLifecycleCommitPatchAndValidation(t *testing.T) {
 	}
 	if _, err := snapshot.CommitFix(context.Background(), "minao: test fix"); err == nil {
 		t.Fatal("CommitFix accepted a switched branch")
+	}
+}
+
+func TestDetectChangesUsesIsolatedGitEnvironment(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell git wrapper fixture")
+	}
+	f := newRepoFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	logPath := filepath.Join(t.TempDir(), "git-env.log")
+	bin := t.TempDir()
+	wrapper := filepath.Join(bin, "git")
+	script := fmt.Sprintf("#!/bin/sh\n{\n  printf 'HOME=%%s\\n' \"$HOME\"\n  printf 'GIT_CONFIG_GLOBAL=%%s\\n' \"$GIT_CONFIG_GLOBAL\"\n  printf 'GIT_CONFIG_SYSTEM=%%s\\n' \"$GIT_CONFIG_SYSTEM\"\n  printf 'GIT_CONFIG_NOSYSTEM=%%s\\n' \"$GIT_CONFIG_NOSYSTEM\"\n  printf 'GIT_NO_REPLACE_OBJECTS=%%s\\n' \"$GIT_NO_REPLACE_OBJECTS\"\n} >> %q\nexec %q \"$@\"\n", logPath, realGit)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := DetectChanges(context.Background(), f.dir, f.headOID); err != nil {
+		t.Fatalf("DetectChanges: %v", err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := string(data)
+	for _, want := range []string{
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_CONFIG_SYSTEM=" + os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
+	} {
+		if !strings.Contains(env, want) {
+			t.Fatalf("DetectChanges git env missing %q:\n%s", want, env)
+		}
+	}
+	line := strings.SplitN(env, "\n", 2)[0]
+	if !strings.HasPrefix(line, "HOME=") || strings.TrimPrefix(line, "HOME=") == "" || strings.TrimPrefix(line, "HOME=") == os.Getenv("HOME") {
+		t.Fatalf("DetectChanges did not use a private HOME: %q", line)
 	}
 }

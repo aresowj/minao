@@ -97,7 +97,8 @@ func (r *Runner) actionFixOutcome(ctx context.Context, stateDir string, state *P
 	}
 	original := autofix.OriginalReviewFromResult(reviewResult)
 	if !strings.EqualFold(liveHead, state.HeadSHA) {
-		return r.verifyPushedActionFix(ctx, stateDir, state, liveHead, cfg, reg, profile, profileName, promptOptions, original, observer)
+		return actionFixFailure(review.FixOutcome{CommitSHA: strings.ToLower(liveHead)}, autofix.ReasonStaleBranch,
+			"remote PR head advanced outside runner-owned delivery; refusing to validate or accept the pushed commit", nil)
 	}
 	changes, err := workspace.DetectChanges(ctx, state.Workspace, state.HeadSHA)
 	if err != nil {
@@ -298,79 +299,6 @@ func copyActionUntrackedFile(workspaceDir, snapshotDir, rel string, remaining in
 	}
 }
 
-func (r *Runner) verifyPushedActionFix(ctx context.Context, stateDir string, state *PhaseState, liveHead string, cfg provider.Config, reg *provider.Registry, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, original *autofix.OriginalReview, observer review.Observer) (*review.FixOutcome, error) {
-	base := review.FixOutcome{CommitSHA: strings.ToLower(liveHead)}
-	paths, err := r.actionChangedPaths(ctx, state.Workspace, state.HeadSHA, liveHead)
-	if err != nil {
-		return actionFixFailure(base, autofix.ReasonChangesFailed, "auto-fix pushed patch inspection failed: "+err.Error(), err)
-	}
-	base.ChangedFiles = paths
-	if len(paths) == 0 {
-		return actionFixFailure(base, autofix.ReasonPatchInvalid, "action auto-fix advanced the PR head with no changed files", nil)
-	}
-	if code, message := autofix.ValidatePatchScope(paths, policy.DefaultProtectedPaths(), original); code != "" {
-		return actionFixFailure(base, code, message, nil)
-	}
-	checks, err := autofix.ChecksForPatch(state.Workspace, state.HeadSHA, liveHead, paths)
-	if err != nil {
-		return actionFixFailure(base, autofix.ReasonCheckFailed, "trusted check selection failed: "+err.Error(), err)
-	}
-	checkResults, checkFailure, checkErr := r.runActionChecks(ctx, state.Workspace, checks)
-	base.Checks = checkResults
-	if checkErr != nil {
-		return actionFixFailure(base, autofix.ReasonCheckFailed, "trusted check execution was interrupted", checkErr)
-	}
-	if checkFailure != nil {
-		return actionFixFailure(base, autofix.ReasonCheckFailed,
-			fmt.Sprintf("trusted check %q failed: %s", checkFailure.Failed.Name, checkFailure.Failed.Reason), nil)
-	}
-	changes, err := workspace.DetectChanges(ctx, state.Workspace, liveHead)
-	if err != nil {
-		return actionFixFailure(base, autofix.ReasonChangesFailed, "auto-fix workspace verification failed: "+err.Error(), err)
-	}
-	if !changes.Empty() {
-		return actionFixFailure(base, autofix.ReasonReReviewModified, "action auto-fix workspace is not clean after delivery validation", nil)
-	}
-	patch, err := r.actionPatch(ctx, state.Workspace, state.HeadSHA, liveHead, paths)
-	if err != nil {
-		return actionFixFailure(base, autofix.ReasonPatchInvalid, "auto-fix patch could not be prepared for re-review: "+err.Error(), err)
-	}
-	reReview, reReviewErr := r.reReviewFixPatch(ctx, state, cfg, reg, profile, profileName, promptOptions, state.Workspace, patch, original, observer)
-	if reReviewErr != nil {
-		return actionFixFailure(base, autofix.ReasonReReviewFailed, "auto-fix re-review failed: "+reReviewErr.Error(), reReviewErr)
-	}
-	base.ReReviewVerdict = reReview.Verdict
-	if rejection := autofix.EvaluateReReview(reReview); rejection != "" {
-		return actionFixFailure(base, autofix.ReasonReReviewFailed, rejection, nil)
-	}
-	if err := r.validateActionWorkspace(ctx, stateDir, state); err != nil {
-		return actionFixFailure(base, autofix.ReasonReReviewModified, "re-review modified the action auto-fix workspace: "+err.Error(), err)
-	}
-	changes, err = workspace.DetectChanges(ctx, state.Workspace, liveHead)
-	if err != nil {
-		return actionFixFailure(base, autofix.ReasonChangesFailed, "auto-fix workspace verification failed after re-review: "+err.Error(), err)
-	}
-	if !changes.Empty() {
-		return actionFixFailure(base, autofix.ReasonReReviewModified, "re-review modified the action auto-fix workspace", nil)
-	}
-	head, err := r.gitOutput(ctx, state.Workspace, nil, "rev-parse", "HEAD")
-	if err != nil || !strings.EqualFold(strings.TrimSpace(head), liveHead) {
-		return actionFixFailure(base, autofix.ReasonRemoteSHAMismatch, "action workspace HEAD changed after re-review", err)
-	}
-	target := "refs/heads/" + state.HeadRef
-	remoteHead, err := r.gitRemoteRef(ctx, state.Workspace, "origin", target)
-	if err != nil {
-		return actionFixFailure(base, autofix.ReasonRemoteSHAMismatch, "verify remote fix head after re-review: "+err.Error(), err)
-	}
-	if !strings.EqualFold(remoteHead, liveHead) {
-		return actionFixFailure(base, autofix.ReasonStaleBranch,
-			fmt.Sprintf("remote branch %s moved after re-review: got %s, expected %s", state.HeadRef, remoteHead, liveHead), nil)
-	}
-	base.Status = review.FixStatusDelivered
-	base.RemoteSHA = base.CommitSHA
-	return &base, nil
-}
-
 func (r *Runner) synchronizeActionWorkspace(ctx context.Context, workspaceDir, snapshotDir, headRef, commitSHA string) error {
 	if validateCommitSHA(commitSHA) != nil {
 		return fmt.Errorf("invalid delivered commit %q", commitSHA)
@@ -403,45 +331,6 @@ func (r *Runner) synchronizeActionWorkspace(ctx context.Context, workspaceDir, s
 	return nil
 }
 
-func (r *Runner) actionChangedPaths(ctx context.Context, dir, baseSHA, headSHA string) ([]string, error) {
-	result, err := r.runIsolatedGit(ctx, dir, "diff", "--name-only", "--no-renames", "-z", baseSHA+".."+headSHA)
-	if err != nil {
-		return nil, err
-	}
-	if result.StdoutTruncated {
-		return nil, errors.New("changed-file list exceeded the output limit")
-	}
-	seen := make(map[string]bool)
-	paths := make([]string, 0)
-	for _, path := range splitNULStrings(result.Stdout) {
-		if path == "" || seen[path] {
-			continue
-		}
-		seen[path] = true
-		paths = append(paths, path)
-	}
-	return paths, nil
-}
-
-func (r *Runner) actionPatch(ctx context.Context, dir, baseSHA, headSHA string, files []string) (workspace.FixPatch, error) {
-	stat, err := r.runIsolatedGit(ctx, dir, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-renames", baseSHA+".."+headSHA)
-	if err != nil {
-		return workspace.FixPatch{}, err
-	}
-	diff, err := r.runIsolatedGit(ctx, dir, "diff", "--no-color", "--no-ext-diff", "--no-renames", baseSHA+".."+headSHA)
-	if err != nil {
-		return workspace.FixPatch{}, err
-	}
-	return workspace.FixPatch{
-		BaseSHA:       strings.ToLower(baseSHA),
-		HeadSHA:       strings.ToLower(headSHA),
-		Files:         files,
-		Stat:          strings.TrimRight(string(stat.Stdout), "\r\n"),
-		Diff:          string(diff.Stdout),
-		DiffTruncated: diff.StdoutTruncated,
-	}, nil
-}
-
 func (r *Runner) runIsolatedGit(ctx context.Context, dir string, args ...string) (rt.Result, error) {
 	gitPath := strings.TrimSpace(r.opts.GitPath)
 	if gitPath == "" {
@@ -455,54 +344,4 @@ func (r *Runner) runIsolatedGit(ctx context.Context, dir string, args ...string)
 		Env:     isolatedGitEnv(r.opts.Environ),
 		Timeout: 2 * time.Minute,
 	})
-}
-
-func (r *Runner) runActionChecks(ctx context.Context, dir string, checks []autofix.Check) ([]review.FixCheck, *autofix.CheckFailure, error) {
-	env, err := rt.BuildEnvironment(rt.EnvironmentOptions{
-		TempParent: r.opts.TempParent,
-		Home:       r.opts.Home,
-		Source:     r.opts.Environ,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	defer func() { _ = env.Close() }()
-	runner := rt.Runner{DefaultTimeout: 10 * time.Minute, MaxStdoutBytes: 1 << 20, MaxStderrBytes: 1 << 20}
-	return autofix.EvaluateChecks(ctx, checks, 10*time.Minute, func(checkCtx context.Context, check autofix.Check, timeout time.Duration) (rt.Result, error) {
-		if len(check.Argv) == 0 {
-			return rt.Result{}, errors.New("check command is empty")
-		}
-		return runner.Run(checkCtx, rt.Command{
-			Path:    check.Argv[0],
-			Args:    append([]string(nil), check.Argv[1:]...),
-			Dir:     dir,
-			Env:     env.Env(),
-			Timeout: timeout,
-		})
-	})
-}
-
-func (r *Runner) verifyActionFixDelivery(ctx context.Context, state *PhaseState, liveHead string) error {
-	if state == nil || !state.AutoFix || !state.FixGrant.AllowFix {
-		return errors.New("auto-fix was not authorized")
-	}
-	if err := r.verifyPushedFixHead(ctx, state.Workspace, state.HeadSHA, liveHead); err != nil {
-		return err
-	}
-	target := "refs/heads/" + state.HeadRef
-	remoteHead, err := r.gitRemoteRef(ctx, state.Workspace, "origin", target)
-	if err != nil {
-		return fmt.Errorf("verify remote fix head: %w", err)
-	}
-	if !strings.EqualFold(remoteHead, liveHead) {
-		return fmt.Errorf("remote branch %s is %s, expected pushed fix %s", state.HeadRef, remoteHead, liveHead)
-	}
-	changes, err := workspace.DetectChanges(ctx, state.Workspace, liveHead)
-	if err != nil {
-		return fmt.Errorf("inspect action fix workspace: %w", err)
-	}
-	if !changes.Empty() {
-		return errors.New("action fix workspace has uncommitted or unpushed changes")
-	}
-	return nil
 }

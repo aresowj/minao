@@ -35,6 +35,25 @@ func (p *publisher) Publish(ctx context.Context, request review.ReviewRequest, r
 	return err
 }
 
+// UpdateAutoFixStatus refreshes the completed status comment with the final
+// guarded auto-fix outcome after delivery finishes.
+func (p *publisher) UpdateAutoFixStatus(ctx context.Context, result review.ReviewResult) error {
+	if p == nil || p.pub == nil {
+		return review.WrapError(review.ClassPublish, "github.publish", fmt.Errorf("publisher is not initialized"))
+	}
+	if result.AutoFix == nil {
+		return nil
+	}
+	return p.pub.Finalize(ctx, publish.StatusReport{
+		Kind:            publish.StatusCompleted,
+		Verdict:         string(p.outcome.RequestedEvent),
+		SubmittedEvent:  string(p.outcome.SubmittedEvent),
+		Dismissed:       p.outcome.Dismissed,
+		DismissalFailed: p.outcome.DismissalFailed,
+		Notes:           publish.AutoFixNotes(result.AutoFix),
+	}, "")
+}
+
 // FinalizeAutoFixFailure terminalizes the durable status comment as failed
 // after a review was already published but guarded auto-fix delivery failed.
 func (p *publisher) FinalizeAutoFixFailure(ctx context.Context, result review.ReviewResult, exitCode int, reason string) error {

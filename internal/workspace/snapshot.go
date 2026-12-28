@@ -421,9 +421,33 @@ func (c ChangeSet) Empty() bool {
 }
 
 // DetectChanges inspects dir with git and reports changes to HEAD, index,
-// tracked files, and untracked files relative to expectedHeadOID.
+// tracked files, and untracked files relative to expectedHeadOID. Git runs
+// with a minimal isolated environment and a private HOME so model-writable
+// global/system Git config, replace refs, or profile files are never honored.
 func DetectChanges(ctx context.Context, dir, expectedHeadOID string) (ChangeSet, error) {
-	cmd := commandSpec{env: runtime.BaseEnvironment(os.Environ())}
+	root, err := runtime.NewTempRoot("")
+	if err != nil {
+		return ChangeSet{}, review.WrapError(review.ClassInternal, "DetectChanges", err)
+	}
+	defer func() { _ = root.Cleanup() }()
+	home, err := root.Dir("home")
+	if err != nil {
+		return ChangeSet{}, review.WrapError(review.ClassInternal, "DetectChanges", err)
+	}
+	env := runtime.BaseEnvironment(os.Environ())
+	env = append(env,
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_PAGER=cat",
+		"LC_ALL=C",
+	)
+	cmd := commandSpec{env: env}
 	return detectChanges(ctx, cmd, dir, expectedHeadOID)
 }
 

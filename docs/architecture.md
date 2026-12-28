@@ -142,7 +142,14 @@ The model action executes untrusted PR-controlled code on the same runner host.
 Guarded action auto-fix therefore requires a disposable, isolated self-hosted
 runner or container boundary that prevents same-user background processes from
 surviving between steps or reading later steps' environments and state. Do not
-enable Claude action auto-fix on a shared or long-lived runner.
+enable Claude action auto-fix on a shared or long-lived runner. The action's
+auto-fix allowlist lacks push, commit, add, and repository test/package script
+permissions; deterministic protected paths include `.github/workflows/**`,
+agent config (`opencode.json`, `opencode.jsonc`, `.opencode`), `.claude`,
+`.husky`, reviewer prompts/scripts, and patches. Any remote head advance
+outside the runner-owned push is rejected as a security failure, and all Git
+commands on the action workspace use an isolated environment even when
+credentials or state are absent.
 
 ## Supported extension surface
 

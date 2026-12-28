@@ -100,42 +100,20 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if err != nil {
 		return RunResult{Phase: phase}, wrapClass(err, review.ClassInvalidRequest, "ci."+phase)
 	}
-	// Delayed SHA changes must fail closed before any model work or publication.
-	// A successful Claude auto-fix action is the one expected writer; allow the
-	// PR head to advance only to a pushed commit descended from the prepared
-	// head and checked out as the workspace HEAD.
+	// Delayed SHA changes must fail closed before any model work or
+	// publication. Any remote head advance outside the trusted runner-owned
+	// push is a security failure, including a push made by the Claude action.
 	live, err := intake.FetchPullRequest(ctx, client, state.Repository, state.PRNumber)
 	if err != nil {
 		return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci."+phase+".head", err)
 	}
-	actionSucceeded := false
-	if actionMode {
-		outcome := strings.ToLower(strings.TrimSpace(req.ActionOutcome))
-		actionSucceeded = outcome == "" || outcome == "success"
-	}
 	expectedHeadSHA := state.HeadSHA
 	if live.HeadSHA != state.HeadSHA {
-		var verifyErr error
-		if actionMode && state.AutoFix && state.FixGrant.AllowFix && actionSucceeded {
-			if workspaceErr := r.validateActionWorkspace(ctx, stateDir, &state); workspaceErr != nil {
-				verifyErr = fmt.Errorf("auto-fix workspace validation failed: %w", workspaceErr)
-			} else {
-				verifyErr = r.verifyActionFixDelivery(ctx, &state, live.HeadSHA)
-			}
-		} else {
-			verifyErr = errors.New("head advanced without an eligible successful auto-fix action")
-		}
-		if verifyErr != nil {
-			reason := fmt.Sprintf("PR head moved from %s to %s; review was not run", state.HeadSHA, live.HeadSHA)
-			r.markFailure(ctx, stateDir, &state, publish.StatusFailed, reason, 3)
-			headErr := fmt.Errorf("%w: %s", ErrHeadMoved, reason)
-			if actionMode && state.AutoFix && actionSucceeded {
-				headErr = fmt.Errorf("%w (auto-fix head check: %v)", headErr, verifyErr)
-			}
-			return RunResult{Phase: phase, Status: "failed", Reason: reason},
-				review.WrapError(review.ClassUnavailable, "ci."+phase+".head", headErr)
-		}
-		expectedHeadSHA = live.HeadSHA
+		reason := fmt.Sprintf("PR head moved from %s to %s; review was not run", state.HeadSHA, live.HeadSHA)
+		r.markFailure(ctx, stateDir, &state, publish.StatusFailed, reason, 3)
+		headErr := fmt.Errorf("%w: %s", ErrHeadMoved, reason)
+		return RunResult{Phase: phase, Status: "failed", Reason: reason},
+			review.WrapError(review.ClassUnavailable, "ci."+phase+".head", headErr)
 	}
 
 	reg := cfg.Registry.Clone()
@@ -350,9 +328,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		AutoFix:        fixOutcome,
 	}
 	if runErr == nil && outcome.Result.Status == review.StatusCompleted {
-		state.Phase = PhaseCompleted
-		state.Finalized = true
-		state.Result = &ResultState{
+		successResult := &ResultState{
 			Status:         string(outcome.Result.Status),
 			Verdict:        string(outcome.Result.Verdict),
 			Published:      outcome.Published,
@@ -362,11 +338,33 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			Dismissed:      runResult.Dismissed,
 			AutoFix:        fixOutcome,
 		}
-		state.FixGrant = fixAuth.Grant
-		if err := r.saveCheckedState(stateDir, &state, client); err != nil {
-			return runResult, err
+		if fixOutcome != nil && state.StatusHandleWritten {
+			state.Result = successResult
+			updateCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			updateErr := r.updateCompletedStatus(updateCtx, stateDir, &state, runResult)
+			cancel()
+			if updateErr != nil {
+				runErr = review.WrapError(review.ClassPublish, "ci."+phase+".status", updateErr)
+			} else {
+				state.Phase = PhaseCompleted
+				state.Finalized = true
+				state.Result = successResult
+				state.FixGrant = fixAuth.Grant
+				if err := r.saveCheckedState(stateDir, &state, client); err != nil {
+					return runResult, err
+				}
+				return runResult, nil
+			}
+		} else {
+			state.Phase = PhaseCompleted
+			state.Finalized = true
+			state.Result = successResult
+			state.FixGrant = fixAuth.Grant
+			if err := r.saveCheckedState(stateDir, &state, client); err != nil {
+				return runResult, err
+			}
+			return runResult, nil
 		}
-		return runResult, nil
 	}
 
 	reason := safeMessage(firstError(runErr, context.Canceled), r.secretValues())
@@ -374,7 +372,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		reason = "review did not complete"
 	}
 	runResult.Reason = reason
-	deliveryFailed := fixOutcome != nil && fixOutcome.Status == review.FixStatusFailedVerification
+	deliveryFailed := fixOutcome != nil && runErr != nil
 	if deliveryFailed {
 		// The review may already have been published as completed; terminalize
 		// the durable status as failed and include the auto-fix failure outcome.

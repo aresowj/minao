@@ -129,13 +129,18 @@ failure stops delivery, leaves the remote unchanged, reports the failure, and
 exits with an execution failure. The source checkout is never modified
 directly and the isolated snapshot is always cleaned up.
 
-CI Action-mode auto-fix no longer grants `git push` to the external action or
-instructs it to commit; user edits are staged into an isolated snapshot and
-delivered through the same runner-owned lifecycle. If a legacy externally
-pushed action commit advances the head, the runner validates the full
-`state.HeadSHA..liveHead` diff for protected paths and related verified issues,
-runs the same static checks, and requires read-only re-review before reporting
-`delivered`; failures are reported as `failed_verification`.
+CI Action-mode auto-fix never grants push, commit, add, or repository-code
+execution permissions to the external action; user edits are staged into an
+isolated snapshot and delivered through the same runner-owned lifecycle. Any
+PR head advance made outside the runner-owned push — including an action-pushed
+commit — is rejected as a security failure before review, validation,
+re-review, or publication and is never reported as delivered. Request and
+re-review responses use the canonical structured contract with location
+validation, normalization, and verdict generation; deterministic protected
+paths include `.github/workflows/**`, `.husky`, `.claude`, `.opencode`, and
+OpenCode config files. Every Git call against the action workspace uses an
+isolated environment with private HOME and disabled global/system config and
+replace objects, even when credentials or state are absent.
 
 Machine output distinguishes guarded fix outcomes through an additive
 `auto_fix` object in JSON review results (and an Auto-Fix section in Markdown):

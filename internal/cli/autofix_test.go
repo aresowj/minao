@@ -713,3 +713,91 @@ func TestReviewPRGuardedFixRejectsModifiedSnapshotGlobalConfig(t *testing.T) {
 		t.Fatalf("modified global config changed remote: %s != %s", remote, repo.headOID)
 	}
 }
+
+func TestReviewPRGuardedFixPublishUpdatesCompletedStatusWithOutcome(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	var mu sync.Mutex
+	var records []prTransportRecord
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		records = append(records, prTransportRecord{Method: r.Method, Path: r.URL.Path, Body: string(body)})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/example/review/pulls/42":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"number": 42, "title": "Synthetic PR", "user": map[string]any{"login": "octocat"},
+				"head":              map[string]any{"sha": repo.headOID, "ref": "feat/pr", "repo": map[string]any{"full_name": "example/review"}},
+				"base":              map[string]any{"sha": repo.baseOID, "ref": "main", "repo": map[string]any{"full_name": "example/review"}},
+				"isCrossRepository": false,
+			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/reviews"):
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/comments"):
+			_, _ = w.Write([]byte("[]"))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/comments"):
+			_, _ = w.Write([]byte(`{"id":1001}`))
+		case r.Method == http.MethodPatch && strings.Contains(r.URL.Path, "/comments/"):
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/reviews"):
+			_, _ = w.Write([]byte(`{"id":2001,"user":{"login":"github-actions[bot]"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls/42/reviews/2001"):
+			_, _ = w.Write([]byte(`{"id":2001,"state":"COMMENTED","user":{"login":"github-actions[bot]"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"not found"}`))
+		}
+	}))
+	defer server.Close()
+	calls := 0
+	backend := &testBackend{id: "opencode"}
+	backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		calls++
+		if calls == 1 {
+			writeCLIFile(t, filepath.Join(request.Context.Workspace, "f.txt"), "fixed\n")
+			return structuredCLIResult(review.VerdictComment, "Fixed.", cliFinding("f.txt", "Verified issue")), nil
+		}
+		return structuredCLIResult(review.VerdictPass, "Patch verified."), nil
+	}
+	opts := isolatedOptions(t,
+		"MINAO_GITHUB_API_URL="+server.URL,
+		"GITHUB_REPOSITORY=example/review",
+		"GITHUB_TOKEN=cli-publish-secret-canary",
+	)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--pr", "42", "--fix", "--publish",
+		"--provider", "commandcode",
+		"--model", "commandcode/deepseek/deepseek-v4.1-flash",
+		"--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("published fix exit = %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusDelivered || result.AutoFix.CommitSHA == "" {
+		t.Fatalf("auto_fix = %+v", result.AutoFix)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	lastPatch := ""
+	statusCreates := 0
+	for _, record := range records {
+		if record.Method == http.MethodPost && strings.HasSuffix(record.Path, "/issues/42/comments") {
+			statusCreates++
+		}
+		if record.Method == http.MethodPatch && strings.Contains(record.Path, "/comments/") {
+			lastPatch = record.Body
+		}
+	}
+	if statusCreates != 1 || lastPatch == "" {
+		t.Fatalf("status comments creates=%d lastPatch=%q, want one durable comment updated after delivery", statusCreates, lastPatch)
+	}
+	for _, want := range []string{"AI PR Review Completed", "Auto-Fix:** delivered", result.AutoFix.CommitSHA} {
+		if !strings.Contains(lastPatch, want) {
+			t.Fatalf("published auto-fix status patch missing %q: %s", want, lastPatch)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package ci
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -115,6 +116,16 @@ func TestCILocalAutoFixDeliversDirtyFixAndReReviews(t *testing.T) {
 	}
 	if source := ciGit(t, repo.dir, "show", "HEAD:f.txt"); source != "head change" || ciGit(t, repo.dir, "status", "--porcelain") != "" {
 		t.Fatalf("source checkout changed: f.txt=%q status=%q", source, ciGit(t, repo.dir, "status", "--porcelain"))
+	}
+	patches := h.hub.commentPatches()
+	if len(patches) == 0 {
+		t.Fatal("successful auto-fix did not update durable status comment")
+	}
+	last := patches[len(patches)-1].Body
+	for _, want := range []string{"AI PR Review Completed", "Auto-Fix:** delivered", outcome.CommitSHA} {
+		if !strings.Contains(last, want) {
+			t.Fatalf("completed auto-fix status patch missing %q: %s", want, last)
+		}
 	}
 	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{StateDir: h.stateDir, Workspace: repo.dir, JobStatus: "success"}); err != nil {
 		t.Fatalf("Finalize: %v", err)
@@ -300,7 +311,7 @@ func TestActionAutoFixDirtyEditsRouteThroughRunnerDelivery(t *testing.T) {
 	}
 }
 
-func TestActionAutoFixPushedProtectedPathFailsVerificationAndStatus(t *testing.T) {
+func TestActionAutoFixRejectsActionPushedProtectedPathBeforeReview(t *testing.T) {
 	repo := newCIRepo(t, false)
 	h := newCIHarnessWithRepo(t, repo)
 	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
@@ -324,20 +335,18 @@ func TestActionAutoFixPushedProtectedPathFailsVerificationAndStatus(t *testing.T
 	req.ExecutionFile = execFile
 	req.ActionOutcome = "success"
 	result, err := h.runner.Resume(context.Background(), req)
-	if err == nil {
-		t.Fatal("Resume delivered an action push touching a protected path")
+	if !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("Resume action-pushed protected commit error = %v, want ErrHeadMoved", err)
 	}
-	if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusFailedVerification ||
-		result.AutoFix.ReasonCode != "protected_path" || result.AutoFix.RemoteSHA != "" {
-		t.Fatalf("auto_fix = %+v", result.AutoFix)
+	if result.AutoFix != nil || h.backend.callCount() != 0 {
+		t.Fatalf("pushed protected commit was validated: outcome=%+v calls=%d", result.AutoFix, h.backend.callCount())
 	}
-	if h.backend.callCount() != 0 {
-		t.Fatalf("re-review backend ran for protected action patch: calls=%d", h.backend.callCount())
+	if len(h.hub.reviewPosts()) != 0 {
+		t.Fatalf("review submitted for pushed protected commit: %+v", h.hub.reviewPosts())
 	}
 	patches := h.hub.commentPatches()
-	if len(patches) == 0 || !strings.Contains(patches[len(patches)-1].Body, "protected_path") ||
-		!strings.Contains(patches[len(patches)-1].Body, "Auto-Fix") {
-		t.Fatalf("failed status patch missing auto-fix failure: %+v", patches)
+	if len(patches) == 0 || !strings.Contains(patches[len(patches)-1].Body, "PR head moved") {
+		t.Fatalf("failed status patch missing head-moved security failure: %+v", patches)
 	}
 }
 
@@ -377,7 +386,7 @@ func TestActionAutoFixRejectsHookWrittenDuringAction(t *testing.T) {
 	}
 }
 
-func TestActionAutoFixPushedFixRechecksRemoteAfterReReview(t *testing.T) {
+func TestActionAutoFixRejectsPushedFixWithoutReReview(t *testing.T) {
 	repo := newCIRepo(t, false)
 	h := newCIHarnessWithRepo(t, repo)
 	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
@@ -390,29 +399,8 @@ func TestActionAutoFixPushedFixRechecksRemoteAfterReReview(t *testing.T) {
 	fixedHead := ciGit(t, repo.dir, "rev-parse", "HEAD")
 	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
 	h.hub.setHead(fixedHead)
-	h.runner.opts.ActionFor = func(cfg provider.Config, reg *provider.Registry, rp provider.ResolvedProvider) (*engine.ActionBridge, error) {
-		return &engine.ActionBridge{
-			Prepare: func(ctx context.Context, request review.ExecutionRequest) (engine.PreparedAction, error) {
-				return fakeActionPrepared{}, nil
-			},
-			Resume: func(ctx context.Context, request review.ExecutionRequest, _ engine.PreparedAction, completion engine.ActionCompletion) (review.ExecutionResult, error) {
-				return structuredCIResult(review.VerdictChangesRequested, "Blocking issue.", review.Finding{
-					Severity:    review.SeverityHigh,
-					Location:    review.Location{Path: "f.txt", StartLine: 1},
-					Description: "Pushed fix addresses the blocking issue.",
-				}), nil
-			},
-		}, nil
-	}
-	advancedSHA := ""
 	h.backend.execute = func(_ context.Context, _ review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
-		advance := filepath.Join(repo.root, "remote-advance")
-		ciGit(t, repo.root, "clone", "-q", repo.origin, advance)
-		ciGit(t, advance, "checkout", "-q", "feat/pr")
-		writeCIFile(t, filepath.Join(advance, "f.txt"), "remote advance\n")
-		ciGit(t, advance, "commit", "-qam", "remote advance")
-		ciGit(t, advance, "push", "-q", "origin", "feat/pr")
-		advancedSHA = ciGit(t, advance, "rev-parse", "HEAD")
+		t.Error("re-review backend ran for action-pushed commit")
 		return structuredCIResult(review.VerdictPass, "Patch verified."), nil
 	}
 	execFile := filepath.Join(t.TempDir(), "execution.json")
@@ -421,15 +409,11 @@ func TestActionAutoFixPushedFixRechecksRemoteAfterReReview(t *testing.T) {
 	req.ExecutionFile = execFile
 	req.ActionOutcome = "success"
 	result, err := h.runner.Resume(context.Background(), req)
-	if err == nil {
-		t.Fatal("Resume reported delivered after the remote branch moved during re-review")
+	if !errors.Is(err, ErrHeadMoved) {
+		t.Fatalf("Resume pushed fix error = %v, want ErrHeadMoved", err)
 	}
-	if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusFailedVerification ||
-		result.AutoFix.ReasonCode != "stale_branch" || result.AutoFix.RemoteSHA != "" {
-		t.Fatalf("auto_fix = %+v", result.AutoFix)
-	}
-	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != advancedSHA {
-		t.Fatalf("remote branch = %s, want advance %s", remote, advancedSHA)
+	if result.AutoFix != nil || h.backend.callCount() != 0 || len(h.hub.reviewPosts()) != 0 {
+		t.Fatalf("pushed fix bypassed validation: outcome=%+v calls=%d reviews=%+v", result.AutoFix, h.backend.callCount(), h.hub.reviewPosts())
 	}
 }
 
@@ -699,6 +683,16 @@ func TestActionAutoFixSyncFailurePreservesDeliveredOutcome(t *testing.T) {
 	}
 	if remote := ciGit(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != result.AutoFix.CommitSHA {
 		t.Fatalf("remote branch = %s, want delivered %s", remote, result.AutoFix.CommitSHA)
+	}
+	patches := h.hub.commentPatches()
+	if len(patches) == 0 {
+		t.Fatal("sync failure did not update durable status comment")
+	}
+	last := patches[len(patches)-1].Body
+	for _, want := range []string{"AI PR Review Failed", reasonWorkspaceSyncFailed, "Auto-Fix", result.AutoFix.CommitSHA} {
+		if !strings.Contains(last, want) {
+			t.Fatalf("sync failure status patch missing %q: %s", want, last)
+		}
 	}
 }
 
@@ -1057,5 +1051,43 @@ func TestLocalCIStateLoadsWithoutStateKeyAcrossRunnerInstances(t *testing.T) {
 	}
 	if result.Status != string(review.StatusCompleted) {
 		t.Fatalf("fresh runner result = %+v", result)
+	}
+}
+
+func TestActionFinalizeRejectsSymlinkHookAncestor(t *testing.T) {
+	repo := newCIRepo(t, false)
+	// Add a tracked nested hook path config/hooks and configure it as prior.
+	writeCIFile(t, filepath.Join(repo.dir, "config", "hooks", "pre-commit"), "#!/bin/sh\necho ok\n")
+	ciGit(t, repo.dir, "add", "-A")
+	ciGit(t, repo.dir, "commit", "-qm", "nested hooks")
+	ciGit(t, repo.dir, "push", "-q", "origin", "feat/pr")
+	repo.headOID = ciGit(t, repo.dir, "rev-parse", "HEAD")
+	ciGit(t, repo.dir, "config", "--local", "core.hooksPath", "config/hooks")
+	h := newCIHarnessWithRepo(t, repo)
+	eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+	if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	writeCIFile(t, filepath.Join(outside, "precious.txt"), "keep\n")
+	if err := os.RemoveAll(filepath.Join(repo.dir, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo.dir, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+		StateDir:  h.stateDir,
+		Workspace: repo.dir,
+		JobStatus: "failure",
+		Reason:    "test cleanup",
+	}); err == nil || !strings.Contains(err.Error(), "not a trusted directory") {
+		t.Fatalf("Finalize accepted symlink hook ancestor: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(outside, "precious.txt")); err != nil || string(body) != "keep\n" {
+		t.Fatalf("outside path was modified: %q err=%v", body, err)
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "hooks")); !os.IsNotExist(err) {
+		t.Fatalf("hook restore wrote through symlink: %v", err)
 	}
 }
