@@ -97,11 +97,11 @@ func normalizeFindingPath(raw string) (string, bool) {
 func findingInlineBody(finding review.Finding) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "**[%s]**", strings.ToUpper(string(finding.Severity)))
-	if loc := finding.Location.String(); loc != "" {
+	if loc := sanitizeCanonicalSingleLine(finding.Location.String()); loc != "" {
 		fmt.Fprintf(&b, " `%s`", loc)
 	}
-	fmt.Fprintf(&b, " — %s", strings.TrimSpace(finding.Description))
-	if rec := strings.TrimSpace(finding.Recommendation); rec != "" {
+	fmt.Fprintf(&b, " — %s", sanitizeCanonicalField(finding.Description))
+	if rec := sanitizeCanonicalField(finding.Recommendation); rec != "" {
 		fmt.Fprintf(&b, "\n\nRecommendation: %s", rec)
 	}
 	return b.String()

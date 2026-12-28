@@ -263,7 +263,7 @@ func writeWorkflowRunLine(b *bytes.Buffer, meta RunMetadata) {
 func writeLimitations(b *bytes.Buffer, limitations []string) {
 	written := false
 	for _, limitation := range limitations {
-		trimmed := strings.TrimSpace(limitation)
+		trimmed := sanitizeCanonicalField(limitation)
 		if trimmed == "" {
 			continue
 		}

@@ -87,6 +87,14 @@ func stripReviewVerdictLines(text string) string {
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
+func sanitizeCanonicalField(value string) string {
+	return strings.TrimSpace(stripReviewVerdictLines(value))
+}
+
+func sanitizeCanonicalSingleLine(value string) string {
+	return strings.Join(strings.Fields(sanitizeCanonicalField(value)), " ")
+}
+
 func writeFindingsSummary(b *strings.Builder, findings []review.Finding) {
 	if len(findings) == 0 {
 		return
@@ -94,11 +102,11 @@ func writeFindingsSummary(b *strings.Builder, findings []review.Finding) {
 	b.WriteString("\n### Findings\n")
 	for _, finding := range findings {
 		fmt.Fprintf(b, "- **[%s]**", finding.Severity)
-		if loc := finding.Location.String(); loc != "" {
+		if loc := sanitizeCanonicalSingleLine(finding.Location.String()); loc != "" {
 			fmt.Fprintf(b, " `%s`", loc)
 		}
-		fmt.Fprintf(b, " — %s\n", strings.TrimSpace(finding.Description))
-		if rec := strings.TrimSpace(finding.Recommendation); rec != "" {
+		fmt.Fprintf(b, " — %s\n", sanitizeCanonicalField(finding.Description))
+		if rec := sanitizeCanonicalField(finding.Recommendation); rec != "" {
 			fmt.Fprintf(b, "  - Recommendation: %s\n", rec)
 		}
 	}
@@ -107,7 +115,7 @@ func writeFindingsSummary(b *strings.Builder, findings []review.Finding) {
 func writeLimitationsSummary(b *strings.Builder, limitations []string) {
 	written := false
 	for _, limitation := range limitations {
-		trimmed := strings.TrimSpace(limitation)
+		trimmed := sanitizeCanonicalField(limitation)
 		if trimmed == "" {
 			continue
 		}
@@ -165,9 +173,9 @@ func joinReviewBodySentinel(prefix, canonical string) string {
 	return prefix + "\n\n" + canonicalReviewSentinel + canonical
 }
 
-// truncateReviewBody keeps the canonical findings summary, limitations, and
-// verdict line when truncating a rendered review body. Arbitrary non-rendered
-// bodies retain the legacy prefix truncation behavior.
+// truncateReviewBody keeps the final verdict and limitations when truncating a
+// rendered review body, trimming presentation and then findings entries to fit.
+// Arbitrary non-rendered bodies retain the legacy prefix truncation behavior.
 func truncateReviewBody(body string, maxBytes int, notice string) (string, bool) {
 	prefix, canonical, ok := splitReviewBodySentinel(body)
 	if !ok {
@@ -178,17 +186,131 @@ func truncateReviewBody(body string, maxBytes int, notice string) (string, bool)
 	}
 	prefix = strings.TrimSuffix(prefix, strings.TrimRight(notice, "\n"))
 	prefix = strings.TrimRight(prefix, "\n")
-	// Reserve room for the canonical tail and the truncation notice, and never
-	// cut the ownership marker on the first line.
+	// First try keeping the canonical tail intact and trimming presentation.
 	maxPrefixLen := maxBytes - 1 - len(canonical)
-	if maxPrefixLen <= len(ReviewOwnershipMarker)+1 {
-		return truncateBody(stripReviewBodySentinel(body), maxBytes, notice)
-	}
 	if maxPrefixLen > len(prefix) {
 		maxPrefixLen = len(prefix)
 	}
-	truncatedPrefix := prefix[:maxPrefixLen]
-	return truncatedPrefix + notice + "\n" + canonicalReviewSentinel + canonical, true
+	if maxPrefixLen >= len(ReviewOwnershipMarker) && maxPrefixLen <= len(prefix) {
+		truncatedPrefix := prefix[:maxPrefixLen]
+		return truncatedPrefix + notice + "\n" + canonicalReviewSentinel + canonical, true
+	}
+	return truncateCanonicalReviewBody(prefix, canonical, maxBytes, notice)
+}
+
+func splitOwnershipPrefix(prefix string) (string, bool) {
+	idx := strings.Index(prefix, "\n")
+	if idx < 0 {
+		if strings.TrimSpace(prefix) == ReviewOwnershipMarker {
+			return ReviewOwnershipMarker, true
+		}
+		return "", false
+	}
+	if strings.TrimSpace(prefix[:idx]) != ReviewOwnershipMarker {
+		return "", false
+	}
+	return ReviewOwnershipMarker, true
+}
+
+func splitCanonicalSections(canonical string) (findings, limitations, verdict string, ok bool) {
+	parsed, ok := splitVerdictBody(canonical)
+	if !ok {
+		return "", "", "", false
+	}
+	verdict = strings.TrimSpace(parsed.lines[parsed.verdictIdx])
+	bodyLines := parsed.lines[:parsed.verdictIdx]
+	for len(bodyLines) > 0 && strings.TrimSpace(bodyLines[len(bodyLines)-1]) == "" {
+		bodyLines = bodyLines[:len(bodyLines)-1]
+	}
+	body := strings.Join(bodyLines, "\n")
+	switch {
+	case body == "":
+		return "", "", verdict, true
+	case strings.HasPrefix(body, "### Limitations") && (body == "### Limitations" || strings.HasPrefix(body, "### Limitations\n")):
+		return "", body, verdict, true
+	case strings.HasPrefix(body, "### Findings") && (body == "### Findings" || strings.HasPrefix(body, "### Findings\n")):
+		rest := strings.TrimPrefix(body, "### Findings")
+		const limitationSep = "\n\n### Limitations\n"
+		if idx := strings.Index(rest, limitationSep); idx >= 0 {
+			return "### Findings" + rest[:idx], "### Limitations\n" + rest[idx+len(limitationSep):], verdict, true
+		}
+		return body, "", verdict, true
+	default:
+		return body, "", verdict, true
+	}
+}
+
+func truncateMarkdownBlock(block string, maxLen int) string {
+	if maxLen <= 0 || block == "" {
+		return ""
+	}
+	if len(block) <= maxLen {
+		return block
+	}
+	lines := strings.Split(block, "\n")
+	out := make([]string, 0, len(lines))
+	used := 0
+	for _, line := range lines {
+		add := len(line)
+		if len(out) > 0 {
+			add++
+		}
+		if used+add <= maxLen {
+			out = append(out, line)
+			used += add
+			continue
+		}
+		remaining := maxLen - used
+		if len(out) > 0 {
+			remaining--
+		}
+		if remaining >= 4 {
+			out = append(out, line[:remaining-3]+"...")
+		}
+		break
+	}
+	return strings.Join(out, "\n")
+}
+
+func truncateCanonicalReviewBody(prefix, canonical string, maxBytes int, notice string) (string, bool) {
+	marker, ok := splitOwnershipPrefix(prefix)
+	if !ok {
+		return truncateBody(stripReviewBodySentinel(prefix+"\n\n"+canonical), maxBytes, notice)
+	}
+	findings, limitations, verdict, ok := splitCanonicalSections(canonical)
+	if !ok {
+		return truncateBody(marker+"\n"+stripReviewBodySentinel(canonical), maxBytes, notice)
+	}
+	availableForSections := maxBytes - len(marker) - 1 - len(verdict) - 2
+	if availableForSections < 0 {
+		availableForSections = 0
+	}
+	if len(limitations) > availableForSections {
+		limitations = truncateMarkdownBlock(limitations, availableForSections)
+	}
+	remaining := availableForSections - len(limitations)
+	if findings != "" && limitations != "" {
+		remaining -= 2
+	}
+	if remaining > 0 {
+		findings = truncateMarkdownBlock(findings, remaining)
+	} else {
+		findings = ""
+	}
+	sections := findings
+	if limitations != "" {
+		if sections != "" {
+			sections += "\n\n"
+		}
+		sections += limitations
+	}
+	canonicalTail := sections
+	if canonicalTail != "" {
+		canonicalTail += "\n\n"
+	}
+	canonicalTail += verdict
+	bodyText := marker + "\n" + notice + canonicalReviewSentinel + canonicalTail
+	return bodyText, true
 }
 
 type reviewBodyLines struct {
