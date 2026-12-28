@@ -141,6 +141,45 @@ func TestLoadMergedPathRulesAllowsEffective64AndBoundsLayers(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsSelectedProfileInheritingBeyondEffectivePathRuleLimit(t *testing.T) {
+	temp := t.TempDir()
+	personalDir := filepath.Join(temp, "personal")
+	projectRoot := filepath.Join(temp, "project")
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), pathRuleJSON("personal", 32))
+	profileField := `"profiles":{"overflow":{"pathRules":[{"id":"overflow","paths":["extra/**"],"instructions":"extra rule"}]}}`
+	selectedDoc := strings.TrimSuffix(pathRuleJSON("project", 32), "}") +
+		`,"profile":"overflow",` + profileField + `}`
+	writeTestFile(t, projectConfigPath(projectRoot), selectedDoc)
+	if _, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	}); err == nil || !strings.Contains(err.Error(), `selected profile "overflow"`) ||
+		!strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("Load overflowing selected profile error = %v, want effective limit", err)
+	}
+
+	unselectedDoc := strings.TrimSuffix(pathRuleJSON("project", 32), "}") + `,` + profileField + `}`
+	writeTestFile(t, projectConfigPath(projectRoot), unselectedDoc)
+	cfg, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("Load unselected overflowing profile: %v", err)
+	}
+	if _, err := cfg.ApplyExplicit(Settings{Profile: "overflow"}); err == nil ||
+		!strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("ApplyExplicit overflowing profile error = %v, want effective limit", err)
+	}
+	cfg.Settings.Profile = "overflow"
+	if _, ok, err := cfg.SelectedProfile(); err == nil || ok ||
+		!strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("SelectedProfile overflowing profile error = %v, ok=%v", err, ok)
+	}
+}
+
 func TestPathRulesStrictValidationErrors(t *testing.T) {
 	cases := []struct {
 		name string

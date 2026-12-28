@@ -216,6 +216,9 @@ func (c *Config) SelectedProfile() (ResolvedProfile, bool, error) {
 	if profile == nil {
 		return ResolvedProfile{}, false, nil
 	}
+	if err := validateEffectiveProfilePathRules(c.PathRules, *profile); err != nil {
+		return ResolvedProfile{}, false, fmt.Errorf("selected profile %q: pathRules: %w", name, err)
+	}
 	return profile.Clone(), true, nil
 }
 

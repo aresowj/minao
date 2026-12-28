@@ -234,17 +234,22 @@ func TestEnginePathRulesMatched64AfterProfileInheritance(t *testing.T) {
 		FallbackList: []provider.FallbackEntry{},
 		PathRules:    pathRuleSet("extra", 1),
 	})
-	overflowEngine := mustEngine(t, Options{
-		Registry:  reg,
-		Discovery: okDiscovery(t),
-		Source:    &fakeSource{context: material},
-		Backends:  map[string]review.Backend{"deepseek": backend},
-		Profile:   &overflowProfile,
-		Prompt:    PromptOptions{PathRules: base64},
+	if _, err := New(Options{
+		Registry: reg,
+		Profile:  &overflowProfile,
+		Prompt:   PromptOptions{PathRules: base64},
+	}); err == nil || review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("overflow inherited profile rules error = %v, want effective limit", err)
+	}
+	runEngine := mustEngine(t, Options{
+		Registry: reg,
+		Prompt:   PromptOptions{PathRules: base64},
 	})
-	if _, err := overflowEngine.Run(context.Background(), sampleRequest(), RunOptions{DryRun: true}, nil); err == nil ||
-		review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "at most 64") {
-		t.Fatalf("overflow inherited rules error = %v, want effective limit", err)
+	if _, err := runEngine.Run(context.Background(), sampleRequest(), RunOptions{
+		Profile: &overflowProfile,
+		DryRun:  true,
+	}, nil); err == nil || review.ErrorClassOf(err) != review.ClassInvalidRequest || !strings.Contains(err.Error(), "at most 64") {
+		t.Fatalf("overflow run profile rules error = %v, want effective limit", err)
 	}
 }
 

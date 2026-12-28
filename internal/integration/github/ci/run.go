@@ -175,21 +175,22 @@ type PrepareRequest struct {
 
 // PrepareResult is the safe output of the prepare phase.
 type PrepareResult struct {
-	StateVersion        string `json:"state_version"`
-	AuthMode            string `json:"auth_mode"`
-	Provider            string `json:"provider,omitempty"`
-	Harness             string `json:"harness,omitempty"`
-	Model               string `json:"model,omitempty"`
-	Effort              string `json:"effort,omitempty"`
-	AutoFix             bool   `json:"auto_fix"`
-	AutoFixDeniedReason string `json:"auto_fix_denied_reason,omitempty"`
-	Skip                bool   `json:"skip"`
-	SkipReason          string `json:"skip_reason,omitempty"`
-	CommentID           int64  `json:"comment_id,omitempty"`
-	ClaudePrompt        string `json:"claude_prompt,omitempty"`
-	ClaudeArgs          string `json:"claude_args,omitempty"`
-	PromptBytes         int    `json:"prompt_bytes,omitempty"`
-	PromptSHA256        string `json:"prompt_sha256,omitempty"`
+	StateVersion        string   `json:"state_version"`
+	AuthMode            string   `json:"auth_mode"`
+	Provider            string   `json:"provider,omitempty"`
+	Harness             string   `json:"harness,omitempty"`
+	Model               string   `json:"model,omitempty"`
+	Effort              string   `json:"effort,omitempty"`
+	AutoFix             bool     `json:"auto_fix"`
+	AutoFixDeniedReason string   `json:"auto_fix_denied_reason,omitempty"`
+	Skip                bool     `json:"skip"`
+	SkipReason          string   `json:"skip_reason,omitempty"`
+	Limitations         []string `json:"limitations,omitempty"`
+	CommentID           int64    `json:"comment_id,omitempty"`
+	ClaudePrompt        string   `json:"claude_prompt,omitempty"`
+	ClaudeArgs          string   `json:"claude_args,omitempty"`
+	PromptBytes         int      `json:"prompt_bytes,omitempty"`
+	PromptSHA256        string   `json:"prompt_sha256,omitempty"`
 }
 
 // RunRequest configures execute and resume phases.

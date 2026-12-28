@@ -419,6 +419,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.request", err)
 	}
 
+	reviewChanges, changeLimitations := scope.Changes.ReviewChanges()
 	prepareResult := PrepareResult{
 		StateVersion:        StateVersion,
 		AuthMode:            authMode,
@@ -429,12 +430,13 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		AutoFix:             state.AutoFix,
 		AutoFixDeniedReason: state.AutoFixDeniedReason,
 		Skip:                false,
+		Limitations:         append([]string(nil), changeLimitations...),
 	}
 	if authMode == AuthModeOAuth || authMode == AuthModeWIF {
 		if r.opts.ActionPlanner == nil {
 			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.action", errors.New("Claude action planner is not configured"))
 		}
-		applicableRules, rulesErr := applicablePathRules(cfg, profile, scope.Changes)
+		applicableRules, rulesErr := applicablePathRules(cfg, profile, reviewChanges)
 		if rulesErr != nil {
 			if restoreHooksOnError {
 				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
@@ -530,7 +532,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	return prepareResult, nil
 }
 
-func applicablePathRules(cfg provider.Config, profile *provider.ResolvedProfile, changes gitinput.ChangeSet) ([]rules.Matched, error) {
+func applicablePathRules(cfg provider.Config, profile *provider.ResolvedProfile, changes []review.ChangedFile) ([]rules.Matched, error) {
 	effective := rules.Clone(cfg.PathRules)
 	if profile != nil && len(profile.PathRules) > 0 {
 		merged, err := rules.Merge(effective, profile.PathRules)
@@ -539,8 +541,8 @@ func applicablePathRules(cfg provider.Config, profile *provider.ResolvedProfile,
 		}
 		effective = merged
 	}
-	converted := make([]rules.Change, 0, len(changes.Changes))
-	for _, change := range changes.Changes {
+	converted := make([]rules.Change, 0, len(changes))
+	for _, change := range changes {
 		converted = append(converted, rules.Change{Status: change.Status, Path: change.Path, OldPath: change.OldPath})
 	}
 	return rules.Match(effective, converted), nil

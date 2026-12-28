@@ -254,6 +254,13 @@ func equalPathRule(a, b rules.Rule) bool {
 		equalRuleStrings(a.Paths, b.Paths) && equalRuleStrings(a.ExcludePaths, b.ExcludePaths)
 }
 
+func validateEffectivePathRules(base []rules.Rule, profile provider.ResolvedProfile) error {
+	if _, err := rules.Merge(base, profile.PathRules); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (e *Engine) effectiveProfile(runProfile *provider.ResolvedProfile, runName string) (*effectiveProfile, error) {
 	if e == nil || e.registry == nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.profile", errors.New("registry is nil"))
@@ -262,6 +269,9 @@ func (e *Engine) effectiveProfile(runProfile *provider.ResolvedProfile, runName 
 		resolved, err := resolveEffectiveProfile(e.registry, *runProfile)
 		if err != nil {
 			return nil, review.WrapError(review.ClassInvalidRequest, "engine.profile", err)
+		}
+		if err := validateEffectivePathRules(e.opts.Prompt.PathRules, resolved.profile); err != nil {
+			return nil, review.WrapError(review.ClassInvalidRequest, "engine.profile", fmt.Errorf("effective pathRules: %w", err))
 		}
 		name := strings.TrimSpace(runName)
 		if name == "" && e.profile != nil && equalResolvedProfiles(e.profile.profile, resolved.profile) {
@@ -483,6 +493,9 @@ func New(opts Options) (*Engine, error) {
 		if err != nil {
 			return nil, review.WrapError(review.ClassInvalidRequest, op, err)
 		}
+		if err := validateEffectivePathRules(opts.Prompt.PathRules, resolved.profile); err != nil {
+			return nil, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("run profile pathRules: %w", err))
+		}
 		normalized := resolved.profile.Clone()
 		opts.Run.Profile = &normalized
 	}
@@ -495,6 +508,9 @@ func New(opts Options) (*Engine, error) {
 		resolved, err := resolveEffectiveProfile(reg, *opts.Profile)
 		if err != nil {
 			return nil, review.WrapError(review.ClassInvalidRequest, op, err)
+		}
+		if err := validateEffectivePathRules(opts.Prompt.PathRules, resolved.profile); err != nil {
+			return nil, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("profile pathRules: %w", err))
 		}
 		normalized := resolved.profile.Clone()
 		opts.Profile = &normalized

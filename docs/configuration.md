@@ -485,7 +485,9 @@ Inheritance and deterministic precedence:
    declaration order. Profile rules apply only when that profile is selected.
 3. Applicable rules are evaluated and emitted in that effective order. Up to
    32 rules are accepted per config layer/profile and up to 64 effective rules
-   after inheritance; exceeding a bound fails validation.
+   after inheritance; exceeding a bound fails validation, including when a
+   selected profile's rules are merged with top-level rules during config load
+   or selection and when the engine constructs or resolves a profile.
 
 Matching uses bounded structured changed-path metadata collected from Git,
 never target-provided instructions or config; Git collections over the
@@ -516,9 +518,11 @@ applicable rule ids and matched changed paths in its safe preview
 (`path_rules` in JSON; an Applicable Path Rules section in Markdown) without
 exposing rule instructions. `config show` similarly reports rule metadata and
 instruction byte counts only. GitHub Actions resolves the same rules during
-`prepare`/`execute` and includes them in the Claude composite action prompt;
-the PR checkout's `.minao/config.json` is never read in CI, so only the
-separate `--policy-root` config can define repository rules. Local runs require
+`prepare`/`execute` from identical bounded changed-path metadata, reports
+metadata omission/truncation limitations in prepare results and review context,
+and includes applicable rules in the Claude composite action prompt; the PR
+checkout's `.minao/config.json` is never read in CI, so only the separate
+`--policy-root` config can define repository rules. Local runs require
 explicit `MINAO_TRUST_PROJECT_CONFIG=true` or a separate `MINAO_TRUSTED_ROOT`,
 exactly like profiles and project instructions.
 

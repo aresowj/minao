@@ -2,6 +2,7 @@ package ci
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,8 +10,10 @@ import (
 
 	"github.com/aresowj/minao/internal/backend/claude"
 	"github.com/aresowj/minao/internal/engine"
+	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 func newCIPathRulesRepo(t *testing.T) *ciRepoFixture {
@@ -161,6 +164,77 @@ func TestCIPRPathRulesLocalExecuteRenameDeletionAndTrustedPolicy(t *testing.T) {
 	}
 	if !foundRename || !foundDelete {
 		t.Fatalf("CI review context changes missing rename/deletion: %+v", captured.Context.Changes)
+	}
+}
+
+func TestCIPathRulesPrepareAndResumeUseBoundedChangeMetadata(t *testing.T) {
+	changes := make([]gitinput.Change, 0, review.MaxReviewChanges+3)
+	changes = append(changes,
+		// Matches "legacy" if raw metadata were used, but is dropped as oversized.
+		gitinput.Change{Status: "A", Path: "legacy/" + strings.Repeat("x", review.MaxChangedPathBytes)},
+		gitinput.Change{Status: "M", Path: "services/payments/kept.go"},
+	)
+	for i := 0; i < review.MaxReviewChanges-1; i++ {
+		changes = append(changes, gitinput.Change{Status: "M", Path: fmt.Sprintf("filler/%05d.txt", i)})
+	}
+	// Matches "legacy" but falls beyond the metadata cap.
+	changes = append(changes, gitinput.Change{Status: "A", Path: "legacy/after-limit.go"})
+	changeSet := gitinput.ChangeSet{Changes: changes}
+	cfg := provider.Config{PathRules: []rules.Rule{
+		{ID: "legacy", Paths: []string{"legacy/**"}, Instructions: "LEGACY RULE"},
+		{ID: "payments", Paths: []string{"services/payments/**"}, Instructions: "PAYMENT RULE"},
+	}}
+
+	reviewChanges, limitations := changeSet.ReviewChanges()
+	if len(reviewChanges) != review.MaxReviewChanges {
+		t.Fatalf("bounded changes = %d, want %d", len(reviewChanges), review.MaxReviewChanges)
+	}
+	if len(limitations) != 2 ||
+		!strings.Contains(limitations[0], "invalid or oversized") ||
+		!strings.Contains(limitations[1], "truncated") {
+		t.Fatalf("change limitations = %v", limitations)
+	}
+	prepareMatched, err := applicablePathRules(cfg, nil, reviewChanges)
+	if err != nil {
+		t.Fatalf("prepare path rules: %v", err)
+	}
+	if len(prepareMatched) != 1 || prepareMatched[0].Rule.ID != "payments" {
+		t.Fatalf("prepare matched rules = %+v, want only payments", prepareMatched)
+	}
+
+	// Resume/execute uses the same bounded conversion for its review context.
+	source := &ciScopeSource{scope: gitinput.ScopeResult{
+		Mode:    gitinput.ScopeFull,
+		BaseSHA: strings.Repeat("1", 40),
+		HeadSHA: strings.Repeat("2", 40),
+		Changes: changeSet,
+	}}
+	collected, err := source.Collect(context.Background(), review.ReviewRequest{})
+	if err != nil {
+		t.Fatalf("resume source collect: %v", err)
+	}
+	if len(collected.Changes) != len(reviewChanges) {
+		t.Fatalf("resume changes = %d, want %d", len(collected.Changes), len(reviewChanges))
+	}
+	for i := range reviewChanges {
+		if collected.Changes[i] != reviewChanges[i] {
+			t.Fatalf("resume change[%d] = %+v, want %+v", i, collected.Changes[i], reviewChanges[i])
+		}
+	}
+	if len(collected.Limitations) != len(limitations) {
+		t.Fatalf("resume limitations = %v, want %v", collected.Limitations, limitations)
+	}
+	for i := range limitations {
+		if collected.Limitations[i] != limitations[i] {
+			t.Fatalf("resume limitation[%d] = %q, want %q", i, collected.Limitations[i], limitations[i])
+		}
+	}
+	resumeMatched, err := applicablePathRules(cfg, nil, collected.Changes)
+	if err != nil {
+		t.Fatalf("resume path rules: %v", err)
+	}
+	if len(resumeMatched) != 1 || resumeMatched[0].Rule.ID != prepareMatched[0].Rule.ID {
+		t.Fatalf("prepare matched %+v, resume matched %+v", prepareMatched, resumeMatched)
 	}
 }
 
