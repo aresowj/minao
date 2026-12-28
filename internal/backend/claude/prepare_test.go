@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	reviewprompt "github.com/aresowj/minao/internal/prompt"
 )
 
 func TestBuildClaudePromptAndArgsReadOnlyMatchesFrozenContract(t *testing.T) {
@@ -23,7 +25,7 @@ func TestBuildClaudePromptAndArgsReadOnlyMatchesFrozenContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildClaudePromptAndArgs: %v", err)
 	}
-	wantPrompt := "/code-review:code-review owner/repo/pull/123 — Return your complete review in your final response. Do NOT post comments to GitHub directly. Run all subagents synchronously (never use run_in_background or async agents), and do not end your turn until all subagents have returned and your complete review is written. End with exactly one standalone line, choosing exactly one of these values: Review verdict: APPROVE; Review verdict: COMMENT; Review verdict: REQUEST_CHANGES. APPROVE only when there are no actionable findings; REQUEST_CHANGES when a finding should block merging; COMMENT for non-blocking findings. The runner uses this line to choose the GitHub review event."
+	wantPrompt := "/code-review:code-review owner/repo/pull/123 — Return your complete review in your final response. Do NOT post comments to GitHub directly. Run all subagents synchronously (never use run_in_background or async agents), and do not end your turn until all subagents have returned and your complete review is written.\n\n" + reviewprompt.OutputContractText()
 	if got.ClaudePrompt != wantPrompt {
 		t.Fatalf("read-only prompt mismatch:\n got: %q\nwant: %q", got.ClaudePrompt, wantPrompt)
 	}
@@ -276,10 +278,10 @@ func TestRunPrepareWritesGitHubOutputAndJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(string(output), "claude_prompt=/code-review:code-review owner/repo/pull/9 ") {
-		t.Fatalf("GITHUB_OUTPUT prompt line missing: %q", string(output))
+	if !strings.HasPrefix(string(output), "claude_prompt<<MINAO_EOF\n/code-review:code-review owner/repo/pull/9 ") {
+		t.Fatalf("GITHUB_OUTPUT prompt delimiter missing: %q", string(output))
 	}
-	if !strings.Contains(string(output), "\nclaude_args=--disallowedTools 'ScheduleWakeup' ") {
+	if !strings.Contains(string(output), "\nMINAO_EOF\nclaude_args=--disallowedTools 'ScheduleWakeup' ") {
 		t.Fatalf("GITHUB_OUTPUT args line missing: %q", string(output))
 	}
 
@@ -604,4 +606,24 @@ func TestBuildClaudePromptAndArgsShellPermissionsLocal(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestWriteGitHubOutputValuesEncodesDoubleAngleAndDelimiters(t *testing.T) {
+	var buf bytes.Buffer
+	prompt := "single line with C++ cout << value and MINAO_EOF"
+	args := "--model opus --arg value<<suffix"
+	n, err := writeGitHubOutputValues(&buf, prompt, args)
+	if err != nil || n != len(buf.Bytes()) {
+		t.Fatalf("writeGitHubOutputValues = %d, %v", n, err)
+	}
+	text := buf.String()
+	if strings.Contains(text, "claude_prompt="+prompt) || strings.Contains(text, "claude_args="+args) {
+		t.Fatalf("ambiguous single-line << output: %q", text)
+	}
+	if !strings.HasPrefix(text, "claude_prompt<<MINAO_EOF_X\n"+prompt+"\nMINAO_EOF_X\n") {
+		t.Fatalf("prompt heredoc malformed: %q", text)
+	}
+	if !strings.Contains(text, "claude_args<<MINAO_EOF\n"+args+"\nMINAO_EOF\n") {
+		t.Fatalf("args heredoc malformed: %q", text)
+	}
 }

@@ -3,6 +3,7 @@
 package output
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,9 +18,21 @@ import (
 // not be decoded safely. A malformed response never becomes an approval.
 var ErrMalformedResponse = errors.New("output: malformed review response")
 
-const verdictWarning = "Review verdict missing or invalid; submitting as COMMENT."
-const conflictWarning = "Conflicting review verdicts; submitting as COMMENT."
-const downgradeWarning = "Pass verdict downgraded to comment because findings or limitations were reported."
+const (
+	verdictWarning  = "Review verdict missing or invalid; submitting as COMMENT."
+	conflictWarning = "Conflicting review verdicts; submitting as COMMENT."
+	// DowngradeWarning is the stable diagnostic added when a pass verdict is
+	// downgraded because structured findings or limitations were reported.
+	DowngradeWarning = "Pass verdict downgraded to comment because findings or limitations were reported."
+	// PreviousUnresolvedWarning is the stable diagnostic added when a pass
+	// verdict is downgraded because structured previous findings remain
+	// unresolved.
+	PreviousUnresolvedWarning = "Pass verdict downgraded to comment because previous findings remain unresolved."
+	downgradeWarning          = DowngradeWarning
+	previousUnresolvedWarning = PreviousUnresolvedWarning
+	legacyApprovalWarning     = "Legacy Markdown review verdict cannot approve; submitting as COMMENT."
+	legacyResponseWarning     = "Legacy Markdown review response lacks a validated structured minao-review result; findings and limitations were not machine-validated."
+)
 
 // VerdictParse is the result of porting the legacy review_event_from_file
 // verdict line parser. Verdict always contains a safe mapping: missing,
@@ -83,38 +96,44 @@ func ParseVerdict(text string) VerdictParse {
 
 // ParseOptions configures response parsing.
 type ParseOptions struct {
-	// Diagnostics receives non-fatal warning lines for malformed or missing
-	// verdicts. It is never written to stdout unless the caller explicitly
-	// supplies stdout.
+	// Diagnostics receives non-fatal warning lines for malformed, missing, or
+	// downgraded verdicts. It is never written to stdout unless the caller
+	// explicitly supplies stdout.
 	Diagnostics io.Writer
 }
 
-// Envelope is the structured representation accepted either as the entire
-// response or inside one fenced block tagged minao-review.
+// Envelope is the canonical structured review result accepted as the entire
+// response or inside one fenced block tagged minao-review. Version 1 is the
+// current canonical shape; omitted version 0 is accepted for compatibility.
+// Markdown is ignored for machine output and never overrides validated fields.
 type Envelope struct {
-	Verdict     string           `json:"verdict,omitempty"`
-	Summary     string           `json:"summary,omitempty"`
-	Findings    []review.Finding `json:"findings,omitempty"`
-	Limitations []string         `json:"limitations,omitempty"`
-	Markdown    string           `json:"markdown,omitempty"`
+	Version          int                      `json:"version,omitempty"`
+	Verdict          string                   `json:"verdict,omitempty"`
+	Summary          string                   `json:"summary,omitempty"`
+	Findings         []review.Finding         `json:"findings,omitempty"`
+	PreviousFindings []review.PreviousFinding `json:"previous_findings,omitempty"`
+	Limitations      []string                 `json:"limitations,omitempty"`
+	Markdown         string                   `json:"markdown,omitempty"`
 }
 
 // ParseResponse decodes a backend's final response into an execution result.
-// Original Markdown is retained verbatim in Markdown. Structured findings are
-// decoded only from a JSON envelope or one tagged fenced block; findings are
-// validated strictly and a missing or invalid location is rejected rather than
-// invented. Diagnostic-like prose outside structured data is never interpreted
-// as findings. Missing, invalid, or conflicting verdicts map to comment.
+// A canonical response is one JSON envelope or one fenced minao-review block
+// containing validated verdict, summary, findings, and limitations. Findings
+// and limitations are validated strictly; unknown JSON fields, invalid
+// locations, duplicate or unterminated blocks, and malformed JSON fail as
+// incomplete. Legacy prose responses are retained only as COMMENT or
+// REQUEST_CHANGES and can never approve. Canonical Markdown is regenerated from
+// the validated structured fields so machine and human output stay consistent.
 func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, error) {
 	trimmed := strings.TrimSpace(response)
 	if trimmed == "" {
-		vp := ParseVerdict(response)
 		result := review.ExecutionResult{
-			Status:   review.StatusCompleted,
-			Verdict:  vp.Verdict,
-			Markdown: response,
+			Status:         review.StatusCompleted,
+			ResponseFormat: review.ResponseFormatMarkdown,
+			Verdict:        review.VerdictComment,
 		}
-		finishResult(&result, vp.Warning, opts.Diagnostics)
+		applyWarning(&result, verdictWarning, opts.Diagnostics)
+		result.Markdown = canonicalExecutionMarkdown(result)
 		return result, nil
 	}
 
@@ -123,123 +142,254 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 		if err != nil {
 			return review.ExecutionResult{}, malformed("invalid JSON envelope: %v", err)
 		}
-		if err := validateEnvelopeFindings(&env); err != nil {
-			return review.ExecutionResult{}, err
-		}
-		result := review.ExecutionResult{
-			Status:      review.StatusCompleted,
-			Summary:     env.Summary,
-			Findings:    append([]review.Finding(nil), env.Findings...),
-			Limitations: append([]string(nil), env.Limitations...),
-			Markdown:    env.Markdown,
-		}
-		warning := resolveStructuredVerdict(&result, env.Verdict, env.Markdown)
-		finishResult(&result, warning, opts.Diagnostics)
-		return result, nil
+		return parseStructuredEnvelope(env, "", opts)
 	}
 
-	block, found, err := extractStructuredBlock(response)
+	block, outer, found, err := extractStructuredBlock(response)
 	if err != nil {
 		return review.ExecutionResult{}, malformed("%v", err)
 	}
-	result := review.ExecutionResult{
-		Status:   review.StatusCompleted,
-		Markdown: response,
-	}
 	if !found {
-		vp := ParseVerdict(response)
-		result.Verdict = vp.Verdict
-		finishResult(&result, vp.Warning, opts.Diagnostics)
-		return result, nil
+		return parseLegacyResponse(response, opts), nil
 	}
-
 	env, err := decodeEnvelope([]byte(block))
 	if err != nil {
-		return review.ExecutionResult{}, malformed("invalid minao-review block: %v", err)
+		return review.ExecutionResult{}, malformed("invalid %s block: %v", StructuredBlockTag, err)
 	}
-	if err := validateEnvelopeFindings(&env); err != nil {
+	return parseStructuredEnvelope(env, outer, opts)
+}
+
+func parseLegacyResponse(response string, opts ParseOptions) review.ExecutionResult {
+	vp := ParseVerdict(response)
+	result := review.ExecutionResult{
+		Status:         review.StatusCompleted,
+		ResponseFormat: review.ResponseFormatMarkdown,
+		Verdict:        review.VerdictComment,
+		Summary:        legacyProseSummary(response),
+	}
+	warning := ""
+	switch {
+	case vp.Found && vp.Verdict == review.VerdictPass:
+		result.Verdict = review.VerdictComment
+		warning = legacyApprovalWarning
+	case vp.Found && vp.Verdict.Valid():
+		result.Verdict = vp.Verdict
+		warning = legacyResponseWarning
+	default:
+		result.Verdict = review.VerdictComment
+		warning = vp.Warning
+		if warning == "" {
+			warning = verdictWarning
+		}
+	}
+	if warning != "" {
+		applyWarning(&result, warning, opts.Diagnostics)
+	}
+	result.Markdown = canonicalExecutionMarkdown(result)
+	return result
+}
+
+func legacyProseSummary(response string) string {
+	lines := strings.Split(strings.ReplaceAll(response, "\r\n", "\n"), "\n")
+	kept := make([]string, 0, len(lines))
+	for _, raw := range lines {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.Contains(line, "Review verdict:") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	summary := strings.TrimSpace(strings.Join(kept, "\n"))
+	if summary == "" {
+		return ""
+	}
+	return summary
+}
+
+func parseStructuredEnvelope(env Envelope, outerProse string, opts ParseOptions) (review.ExecutionResult, error) {
+	if err := validateEnvelope(&env); err != nil {
 		return review.ExecutionResult{}, err
 	}
-	result.Summary = env.Summary
-	result.Findings = append([]review.Finding(nil), env.Findings...)
-	result.Limitations = append([]string(nil), env.Limitations...)
-	// The outer Markdown is authoritative and retained verbatim.
-	result.Markdown = response
-
-	outer := ParseVerdict(response)
-	warning := ""
-	if strings.TrimSpace(env.Verdict) != "" {
-		explicit, ok := parseEnvelopeVerdict(env.Verdict)
-		switch {
-		case !ok:
-			result.Verdict = review.VerdictComment
-			warning = verdictWarning
-		case outer.Count > 0 && !outer.Found:
-			result.Verdict = review.VerdictComment
-			warning = verdictWarning
-		case outer.Found && outer.Verdict != explicit:
-			result.Verdict = review.VerdictComment
-			warning = conflictWarning
-		default:
-			result.Verdict = explicit
-		}
-	} else {
-		result.Verdict = outer.Verdict
-		warning = outer.Warning
+	summary := strings.TrimSpace(env.Summary)
+	if summary == "" && len(env.Findings) == 0 && len(env.PreviousFindings) == 0 && len(env.Limitations) == 0 {
+		return review.ExecutionResult{}, malformed("structured result has no summary, findings, previous findings, or limitations")
 	}
-	finishResult(&result, warning, opts.Diagnostics)
+	result := review.ExecutionResult{
+		Status:           review.StatusCompleted,
+		ResponseFormat:   review.ResponseFormatStructured,
+		Summary:          summary,
+		Findings:         append([]review.Finding(nil), env.Findings...),
+		PreviousFindings: append([]review.PreviousFinding(nil), env.PreviousFindings...),
+		Limitations:      append([]string(nil), env.Limitations...),
+	}
+
+	warning := ""
+	explicitRaw := strings.TrimSpace(env.Verdict)
+	if explicitRaw == "" {
+		result.Verdict = review.VerdictComment
+		warning = verdictWarning
+	} else {
+		explicit, ok := parseEnvelopeVerdict(explicitRaw)
+		if !ok {
+			result.Verdict = review.VerdictComment
+			warning = verdictWarning
+		} else {
+			result.Verdict = explicit
+			outer := ParseVerdict(outerProse)
+			legacy := ParseVerdict(env.Markdown)
+			switch {
+			case outer.Count > 0 && !outer.Found:
+				result.Verdict = review.VerdictComment
+				warning = verdictWarning
+			case outer.Count > 0 && outer.Verdict != explicit:
+				result.Verdict = review.VerdictComment
+				warning = conflictWarning
+			case legacy.Count > 0 && !legacy.Found:
+				result.Verdict = review.VerdictComment
+				warning = verdictWarning
+			case legacy.Count > 0 && legacy.Verdict != explicit:
+				result.Verdict = review.VerdictComment
+				warning = conflictWarning
+			}
+		}
+	}
+	if warning != "" {
+		applyWarning(&result, warning, opts.Diagnostics)
+	}
+	if result.Verdict == review.VerdictPass {
+		unresolved := hasUnresolvedPrevious(result.PreviousFindings)
+		if len(result.Findings) > 0 || len(result.Limitations) > 0 {
+			result.Verdict = review.VerdictComment
+			applyWarning(&result, downgradeWarning, opts.Diagnostics)
+		} else if unresolved {
+			result.Verdict = review.VerdictComment
+			applyWarning(&result, previousUnresolvedWarning, opts.Diagnostics)
+		}
+	}
+	if !result.Verdict.Valid() {
+		result.Verdict = review.VerdictComment
+	}
+	result.Markdown = canonicalExecutionMarkdown(result)
 	return result, nil
 }
 
-func resolveStructuredVerdict(result *review.ExecutionResult, explicit, markdown string) string {
-	md := ParseVerdict(markdown)
-	explicitTrimmed := strings.TrimSpace(explicit)
-	if explicitTrimmed == "" {
-		if markdown == "" {
-			result.Verdict = review.VerdictComment
-			return verdictWarning
-		}
-		result.Verdict = md.Verdict
-		return md.Warning
-	}
-	explicitVerdict, ok := parseEnvelopeVerdict(explicit)
-	if !ok {
-		result.Verdict = review.VerdictComment
-		return verdictWarning
-	}
-	if md.Count > 0 {
-		if !md.Found || md.Verdict != explicitVerdict {
-			result.Verdict = review.VerdictComment
-			if md.Found || md.Count > 1 {
-				return conflictWarning
-			}
-			return verdictWarning
+func hasUnresolvedPrevious(findings []review.PreviousFinding) bool {
+	for _, finding := range findings {
+		if finding.Status != review.PreviousFindingAddressed {
+			return true
 		}
 	}
-	result.Verdict = explicitVerdict
-	return ""
+	return false
+}
+
+func canonicalExecutionMarkdown(result review.ExecutionResult) string {
+	return CanonicalReviewMarkdown(result.Verdict, result.Summary, result.Findings, result.PreviousFindings, result.Limitations)
+}
+
+func applyWarning(result *review.ExecutionResult, warning string, diagnostics io.Writer) {
+	if warning == "" {
+		return
+	}
+	result.Limitations = appendUniqueString(result.Limitations, warning)
+	if diagnostics != nil {
+		fmt.Fprintf(diagnostics, "WARN: %s\n", warning)
+	}
 }
 
 func decodeEnvelope(data []byte) (Envelope, error) {
-	trimmed := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(trimmed, "{") {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return Envelope{}, errors.New("structured response must be a JSON object")
 	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
 	var env Envelope
-	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+	if err := decoder.Decode(&env); err != nil {
+		return Envelope{}, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return Envelope{}, errors.New("multiple JSON values")
+		}
 		return Envelope{}, err
 	}
 	return env, nil
 }
 
-func validateEnvelopeFindings(env *Envelope) error {
+func validateEnvelope(env *Envelope) error {
+	if env.Version < 0 || env.Version > StructuredResultVersion {
+		return malformed("unsupported structured result version %d", env.Version)
+	}
 	for i := range env.Findings {
-		env.Findings[i].Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(env.Findings[i].Severity))))
-		if err := env.Findings[i].Validate(); err != nil {
+		finding := &env.Findings[i]
+		finding.Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(finding.Severity))))
+		finding.Location.Path = strings.TrimSpace(finding.Location.Path)
+		finding.Description = strings.TrimSpace(finding.Description)
+		finding.Recommendation = strings.TrimSpace(finding.Recommendation)
+		if err := finding.Validate(); err != nil {
 			return malformed("findings[%d]: %v", i, err)
 		}
 	}
+	env.Findings = SortFindings(env.Findings)
+	previous, err := normalizePreviousFindings(env.PreviousFindings)
+	if err != nil {
+		return err
+	}
+	env.PreviousFindings = previous
+	limitations := make([]string, 0, len(env.Limitations))
+	seen := make(map[string]bool, len(env.Limitations))
+	for i, limitation := range env.Limitations {
+		trimmed := strings.TrimSpace(limitation)
+		if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+			return malformed("limitations[%d] must be a non-empty text value", i)
+		}
+		if seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		limitations = append(limitations, trimmed)
+	}
+	env.Limitations = limitations
 	return nil
+}
+
+func normalizePreviousFindings(values []review.PreviousFinding) ([]review.PreviousFinding, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	out := make([]review.PreviousFinding, len(values))
+	for i, finding := range values {
+		finding.Severity = review.Severity(strings.ToLower(strings.TrimSpace(string(finding.Severity))))
+		finding.Location.Path = strings.TrimSpace(finding.Location.Path)
+		finding.Description = strings.TrimSpace(finding.Description)
+		finding.Recommendation = strings.TrimSpace(finding.Recommendation)
+		finding.Evidence = strings.TrimSpace(finding.Evidence)
+		finding.Status = normalizePreviousFindingStatus(finding.Status)
+		if err := finding.Validate(); err != nil {
+			return nil, malformed("previous_findings[%d]: %v", i, err)
+		}
+		out[i] = finding
+	}
+	return SortPreviousFindings(out), nil
+}
+
+func normalizePreviousFindingStatus(status review.PreviousFindingStatus) review.PreviousFindingStatus {
+	normalized := strings.ToLower(strings.TrimSpace(string(status)))
+	normalized = strings.NewReplacer("-", "_", " ", "_").Replace(normalized)
+	for strings.Contains(normalized, "__") {
+		normalized = strings.ReplaceAll(normalized, "__", "_")
+	}
+	switch normalized {
+	case "addressed":
+		return review.PreviousFindingAddressed
+	case "not_addressed", "notaddressed", "unaddressed", "blocked":
+		return review.PreviousFindingNotAddressed
+	case "unclear", "unknown":
+		return review.PreviousFindingUnclear
+	default:
+		return review.PreviousFindingStatus(strings.TrimSpace(string(status)))
+	}
 }
 
 func parseEnvelopeVerdict(value string) (review.Verdict, bool) {
@@ -259,23 +409,7 @@ func parseEnvelopeVerdict(value string) (review.Verdict, bool) {
 	}
 }
 
-func finishResult(result *review.ExecutionResult, warning string, diagnostics io.Writer) {
-	if warning != "" {
-		result.Limitations = appendUnique(result.Limitations, warning)
-		if diagnostics != nil {
-			fmt.Fprintf(diagnostics, "WARN: %s\n", warning)
-		}
-	}
-	if !result.Verdict.Valid() {
-		result.Verdict = review.VerdictComment
-	}
-	if result.Verdict == review.VerdictPass && (len(result.Findings) > 0 || len(result.Limitations) > 0) {
-		result.Verdict = review.VerdictComment
-		result.Limitations = appendUnique(result.Limitations, downgradeWarning)
-	}
-}
-
-func appendUnique(values []string, value string) []string {
+func appendUniqueString(values []string, value string) []string {
 	for _, existing := range values {
 		if existing == value {
 			return values
@@ -290,9 +424,12 @@ func malformed(format string, args ...any) error {
 		fmt.Errorf("%w: %s", ErrMalformedResponse, message))
 }
 
-func extractStructuredBlock(text string) (string, bool, error) {
+// extractStructuredBlock finds exactly one minao-review fenced block and
+// returns its body plus the outer response with that block removed.
+func extractStructuredBlock(text string) (string, string, bool, error) {
 	lines := strings.Split(text, "\n")
 	var blocks []string
+	var outerLines []string
 	inOther := false
 	otherChar := byte(0)
 	otherLen := 0
@@ -315,6 +452,7 @@ func extractStructuredBlock(text string) (string, bool, error) {
 			continue
 		}
 		if inOther {
+			outerLines = append(outerLines, raw)
 			if isFenceClose(line, otherChar, otherLen) {
 				inOther = false
 			}
@@ -322,9 +460,10 @@ func extractStructuredBlock(text string) (string, bool, error) {
 		}
 		fenceChar, fenceLen, info, ok := parseFenceOpen(line)
 		if !ok {
+			outerLines = append(outerLines, raw)
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(info), "minao-review") {
+		if strings.EqualFold(strings.TrimSpace(info), StructuredBlockTag) {
 			inTarget = true
 			targetChar = fenceChar
 			targetLen = fenceLen
@@ -335,17 +474,18 @@ func extractStructuredBlock(text string) (string, bool, error) {
 		inOther = true
 		otherChar = fenceChar
 		otherLen = fenceLen
+		outerLines = append(outerLines, raw)
 	}
 	if inTarget {
-		return "", false, fmt.Errorf("unterminated minao-review block starting at line %d", targetStart)
+		return "", "", false, fmt.Errorf("unterminated %s block starting at line %d", StructuredBlockTag, targetStart)
 	}
 	if len(blocks) == 0 {
-		return "", false, nil
+		return "", text, false, nil
 	}
 	if len(blocks) > 1 {
-		return "", false, fmt.Errorf("multiple minao-review blocks found")
+		return "", "", false, fmt.Errorf("multiple %s blocks found", StructuredBlockTag)
 	}
-	return blocks[0], true, nil
+	return blocks[0], strings.Join(outerLines, "\n"), true, nil
 }
 
 func parseFenceOpen(line string) (byte, int, string, bool) {

@@ -189,6 +189,8 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 		MaxAttempts:           input.MaxAttempts,
 		AttemptTimeoutSeconds: input.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    input.TotalBudgetSeconds,
+		BlockingSeverity:      input.BlockingSeverity,
+		IncompleteReview:      input.IncompleteReview,
 	}
 	if input.FallbackExplicit || input.FallbackList != nil {
 		raw.FallbackList = make([]provider.FallbackEntry, len(input.FallbackList))
@@ -213,7 +215,8 @@ func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
 	if a.Provider != b.Provider || a.Model != b.Model || a.Effort != b.Effort ||
 		a.Focus != b.Focus || a.Criteria != b.Criteria ||
 		a.MaxAttempts != b.MaxAttempts || a.AttemptTimeoutSeconds != b.AttemptTimeoutSeconds ||
-		a.TotalBudgetSeconds != b.TotalBudgetSeconds || len(a.FallbackList) != len(b.FallbackList) {
+		a.TotalBudgetSeconds != b.TotalBudgetSeconds || a.BlockingSeverity != b.BlockingSeverity ||
+		a.IncompleteReview != b.IncompleteReview || len(a.FallbackList) != len(b.FallbackList) {
 		return false
 	}
 	for i := range a.FallbackList {

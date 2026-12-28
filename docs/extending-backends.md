@@ -68,8 +68,10 @@ capability contract still requires the Go implementation path below.
    - redact configured credentials from diagnostics/errors and never persist
      them in temporary files that survive cleanup;
    - return `review.ExecutionResult` (with conservative `VerdictComment` when
-     raw Markdown is returned) and classify failures with `review.WrapError` /
-     `ErrorClass`; malformed, empty, or truncated output is never a completed
+     raw Markdown is returned, or `ResponseFormatStructured` with validated
+     fields) and classify failures with `review.WrapError` / `ErrorClass`;
+     raw Markdown is parsed centrally against the trusted structured output
+     contract and malformed, empty, or truncated output is never a completed
      success;
    - clean up private temporary roots on success, failure, timeout, and
      cancellation.

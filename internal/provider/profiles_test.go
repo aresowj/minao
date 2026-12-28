@@ -219,3 +219,44 @@ func TestReviewProfileJSONStrictAndCriteriaForms(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileResultPolicyFields(t *testing.T) {
+	reg, err := DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaults, err := ResolveProfile(reg, ReviewProfile{Provider: "deepseek", Model: "deepseek/deepseek-flash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaults.BlockingSeverity != DefaultBlockingSeverity || defaults.IncompleteReview != IncompleteReviewComment {
+		t.Fatalf("default policy = %q/%q", defaults.BlockingSeverity, defaults.IncompleteReview)
+	}
+	explicit, err := ResolveProfile(reg, ReviewProfile{
+		Provider:         "deepseek",
+		Model:            "deepseek/deepseek-flash",
+		BlockingSeverity: " CRITICAL ",
+		IncompleteReview: " FAIL ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicit.BlockingSeverity != "critical" || explicit.IncompleteReview != IncompleteReviewFail {
+		t.Fatalf("explicit policy = %q/%q", explicit.BlockingSeverity, explicit.IncompleteReview)
+	}
+	var decoded ReviewProfile
+	if err := json.Unmarshal([]byte(`{"blockingSeverity":"medium","incompleteReview":"fail"}`), &decoded); err != nil {
+		t.Fatalf("unmarshal policy fields: %v", err)
+	}
+	if decoded.BlockingSeverity != "medium" || decoded.IncompleteReview != "fail" {
+		t.Fatalf("decoded policy = %+v", decoded)
+	}
+	for _, raw := range []ReviewProfile{
+		{Provider: "deepseek", Model: "deepseek/deepseek-flash", BlockingSeverity: "bogus"},
+		{Provider: "deepseek", Model: "deepseek/deepseek-flash", IncompleteReview: "ignore"},
+	} {
+		if _, err := ResolveProfile(reg, raw); err == nil {
+			t.Fatalf("ResolveProfile(%+v) succeeded, want validation error", raw)
+		}
+	}
+}
