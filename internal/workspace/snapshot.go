@@ -65,6 +65,7 @@ type Snapshot struct {
 	headRef        string
 	baseRef        string
 	hooks          *HookIsolation
+	trustedConfig  []byte
 	originURL      string
 	pushToken      string
 	closed         bool
@@ -195,6 +196,10 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		hooks:     hooks,
 		originURL: strings.TrimSpace(originURL),
 		pushToken: strings.TrimSpace(opts.PushToken),
+	}
+	if err := snapshot.captureTrustedGitConfig(); err != nil {
+		_ = snapshot.Close()
+		return nil, review.WrapError(review.ClassUnavailable, op, err)
 	}
 	if opts.ScrubOpenCodeConfig {
 		if err := snapshot.ScrubOpenCodeProjectConfig(ctx); err != nil {

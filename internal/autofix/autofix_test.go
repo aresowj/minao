@@ -212,3 +212,19 @@ func TestDeliverSurfacesChangesErrors(t *testing.T) {
 		t.Fatal("re-review ran after Changes error")
 	}
 }
+
+func TestEvaluateReReviewRejectsNonPassWithoutStructuredFindings(t *testing.T) {
+	if rejection := EvaluateReReview(review.ReviewResult{
+		Status:   review.StatusCompleted,
+		Verdict:  review.VerdictComment,
+		Markdown: "## Review\n\nFound a medium issue.\n\nReview verdict: COMMENT\n",
+	}); rejection == "" {
+		t.Fatal("Markdown-only COMMENT re-review was accepted without structured findings")
+	}
+	if rejection := EvaluateReReview(review.ReviewResult{
+		Status:  review.StatusCompleted,
+		Verdict: review.VerdictPass,
+	}); rejection != "" {
+		t.Fatalf("clean pass re-review rejected: %q", rejection)
+	}
+}

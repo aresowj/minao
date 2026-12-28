@@ -249,12 +249,13 @@ func (a *App) reReviewFixPatch(ctx context.Context, cfg provider.Config, reg *pr
 	}
 	repoProvider, repoModel := cfg.RepoOverride()
 	outcome, runErr := eng.Run(ctx, autofix.ReReviewRequest(baseRequest, patch), engine.RunOptions{
-		ExplicitProvider: opts.Provider,
-		ExplicitModel:    opts.Model,
-		RepoProvider:     repoProvider,
-		RepoModel:        repoModel,
-		Profile:          profile,
-		ProfileName:      profileName,
+		ExplicitProvider:  opts.Provider,
+		ExplicitModel:     opts.Model,
+		RepoProvider:      repoProvider,
+		RepoModel:         repoModel,
+		Profile:           profile,
+		ProfileName:       profileName,
+		RequireStructured: true,
 	}, observer)
 	return outcome.Result, runErr
 }

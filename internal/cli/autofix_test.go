@@ -609,3 +609,77 @@ func TestReviewPRGuardedFixRejectsMissingStructuredEvidence(t *testing.T) {
 		t.Fatalf("missing evidence changed remote: %s != %s", remote, repo.headOID)
 	}
 }
+
+func TestReviewPRGuardedFixRejectsModifiedSnapshotGitState(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, workspace string)
+	}{
+		{
+			name: "hook installed",
+			mutate: func(t *testing.T, workspace string) {
+				t.Helper()
+				config, err := os.ReadFile(filepath.Join(workspace, ".git", "config"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var hooksPath string
+				for _, line := range strings.Split(string(config), "\n") {
+					if strings.Contains(line, "hooksPath") {
+						parts := strings.SplitN(line, "=", 2)
+						if len(parts) == 2 {
+							hooksPath = strings.TrimSpace(parts[1])
+						}
+					}
+				}
+				if hooksPath == "" {
+					t.Fatalf("snapshot config has no hooksPath: %s", config)
+				}
+				writeCLIFile(t, filepath.Join(hooksPath, "pre-push"), "#!/bin/sh\ntouch hook-ran\n")
+				if err := os.Chmod(filepath.Join(hooksPath, "pre-push"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "executable config modified",
+			mutate: func(t *testing.T, workspace string) {
+				t.Helper()
+				config := filepath.Join(workspace, ".git", "config")
+				data, err := os.ReadFile(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data = append(data, []byte("\n[core]\n\tfsmonitor = evil\n")...)
+				if err := os.WriteFile(config, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newCLIRepoFixture(t)
+			server := newCLIFixServer(t, repo)
+			backend := &testBackend{id: "opencode"}
+			backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+				writeCLIFile(t, filepath.Join(request.Context.Workspace, "f.txt"), "fixed\n")
+				tc.mutate(t, request.Context.Workspace)
+				return structuredCLIResult(review.VerdictComment, "Fixed.", cliFinding("f.txt", "Verified issue")), nil
+			}
+			opts := cliFixOptions(t, repo, server, backend)
+			code, stdout, stderr := runCLIFixReview(t, opts)
+			if code != ExitExecution {
+				t.Fatalf("modified git state exit = %d stderr=%q stdout=%q", code, stderr, stdout)
+			}
+			result := parseReviewJSON(t, stdout)
+			if result.AutoFix == nil || result.AutoFix.Status != review.FixStatusFailedVerification ||
+				result.AutoFix.ReasonCode != "branch_invalid" || result.AutoFix.RemoteSHA != "" {
+				t.Fatalf("auto_fix = %+v", result.AutoFix)
+			}
+			if remote := gitCLI(t, repo.origin, "rev-parse", "refs/heads/feat/pr"); remote != repo.headOID {
+				t.Fatalf("modified git state changed remote: %s != %s", remote, repo.headOID)
+			}
+		})
+	}
+}

@@ -293,12 +293,15 @@ func (f ResponseFormat) Valid() bool {
 type ExecutionResult struct {
 	Status         Status         `json:"status"`
 	ResponseFormat ResponseFormat `json:"response_format,omitempty"`
-	Verdict        Verdict        `json:"verdict,omitempty"`
-	Summary        string         `json:"summary,omitempty"`
-	Findings       []Finding      `json:"findings,omitempty"`
-	Limitations    []string       `json:"limitations,omitempty"`
-	Markdown       string         `json:"markdown,omitempty"`
-	Reason         string         `json:"reason,omitempty"`
+	// Structured reports that a validated structured envelope supplied the
+	// review fields rather than Markdown-only prose.
+	Structured  bool      `json:"structured,omitempty"`
+	Verdict     Verdict   `json:"verdict,omitempty"`
+	Summary     string    `json:"summary,omitempty"`
+	Findings    []Finding `json:"findings,omitempty"`
+	Limitations []string  `json:"limitations,omitempty"`
+	Markdown    string    `json:"markdown,omitempty"`
+	Reason      string    `json:"reason,omitempty"`
 }
 
 // Location points at a file and optional line range in the reviewed material.

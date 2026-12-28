@@ -141,19 +141,20 @@ type RunOptions struct {
 	Profile *provider.ResolvedProfile
 	// ProfileName is the trusted configured name to report for a run-level
 	// Profile in safe previews.
-	ProfileName      string
-	Excludes         []string
-	Check            provider.CheckOptions
-	MaxAttempts      int
-	StepBudget       time.Duration
-	TimeoutOverride  time.Duration
-	DryRun           bool
-	OfferHandoff     bool
-	AutoFix          bool
-	FixAuthorized    bool
-	FixGrant         policy.FixGrant
-	AuthorizePublish bool
-	ActionCompletion *ActionCompletion
+	ProfileName       string
+	Excludes          []string
+	Check             provider.CheckOptions
+	MaxAttempts       int
+	StepBudget        time.Duration
+	TimeoutOverride   time.Duration
+	DryRun            bool
+	OfferHandoff      bool
+	AutoFix           bool
+	FixAuthorized     bool
+	FixGrant          policy.FixGrant
+	RequireStructured bool
+	AuthorizePublish  bool
+	ActionCompletion  *ActionCompletion
 }
 
 // effectiveProfile is the validated, canonical routing and prompt policy
@@ -280,17 +281,17 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized bool) (prompt.Composition, error) {
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized, requireStructured bool) (prompt.Composition, error) {
 	if profile == nil {
-		return e.composePrompt(request, material, fixAuthorized)
+		return e.composePrompt(request, material, fixAuthorized, requireStructured)
 	}
 	effective := e.promptOptionsFor(profile)
 	if effective.Focus == e.opts.Prompt.Focus && effective.Criteria == e.opts.Prompt.Criteria {
-		return e.composePrompt(request, material, fixAuthorized)
+		return e.composePrompt(request, material, fixAuthorized, requireStructured)
 	}
 	cloned := *e
 	cloned.opts.Prompt = effective
-	return cloned.composePrompt(request, material, fixAuthorized)
+	return cloned.composePrompt(request, material, fixAuthorized, requireStructured)
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {

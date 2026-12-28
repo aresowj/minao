@@ -412,6 +412,9 @@ func EvaluateReReview(result review.ReviewResult) string {
 	if len(result.Limitations) > 0 {
 		return "re-review reported limitations that prevent verification"
 	}
+	if result.Verdict != review.VerdictPass && len(result.Findings) == 0 {
+		return "re-review returned a non-pass verdict without validated structured findings"
+	}
 	return ""
 }
 

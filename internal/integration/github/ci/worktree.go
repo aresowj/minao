@@ -2,7 +2,9 @@ package ci
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -151,6 +153,44 @@ func (r *Runner) prepareActionFixCheckout(ctx context.Context, stateDir, workspa
 	}
 	_ = stateDir
 	return grant, nil
+}
+
+func localGitConfigDigest(workspaceDir string) (string, error) {
+	configPath := filepath.Join(workspaceDir, ".git", "config")
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", errors.New("git config is not a regular file")
+	}
+	if info.Size() > 1<<20 {
+		return "", errors.New("git config exceeds the size limit")
+	}
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func verifyEmptyHooksDir(hooksDir string) error {
+	info, err := os.Lstat(hooksDir)
+	if err != nil {
+		return fmt.Errorf("hooks directory is unavailable: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errors.New("hooks path is not a trusted directory")
+	}
+	entries, err := os.ReadDir(hooksDir)
+	if err != nil {
+		return fmt.Errorf("read hooks directory: %w", err)
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("hooks directory contains %d unexpected entries", len(entries))
+	}
+	return nil
 }
 
 func (r *Runner) restoreWorkspaceHooks(ctx context.Context, stateDir, workspaceDir string, hooks HooksState) error {

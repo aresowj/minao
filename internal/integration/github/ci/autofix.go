@@ -20,6 +20,11 @@ import (
 	"github.com/aresowj/minao/internal/workspace"
 )
 
+const (
+	maxActionUntrackedFiles = 1024
+	maxActionUntrackedBytes = int64(8 << 20)
+)
+
 func (r *Runner) deliverLocalFix(ctx context.Context, state *PhaseState, cfg provider.Config, reg *provider.Registry, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, snapshot *workspace.Snapshot, fixAuth FixAuthorization, original *autofix.OriginalReview, observer review.Observer) autofix.Result {
 	return autofix.Deliver(ctx, autofix.Options{
 		Snapshot:       snapshot,
@@ -52,9 +57,10 @@ func (r *Runner) reReviewFixPatch(ctx context.Context, state *PhaseState, cfg pr
 		return review.ReviewResult{}, err
 	}
 	runOpts := engine.RunOptions{
-		Profile:     profile,
-		ProfileName: profileName,
-		Check:       provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
+		Profile:           profile,
+		ProfileName:       profileName,
+		Check:             provider.CheckOptions{FreshOpenCode: r.envBool("MINAO_FRESH_OPENCODE", "PR_REVIEW_FRESH_OPENCODE")},
+		RequireStructured: true,
 	}
 	if !state.ProfileRoute {
 		runOpts.ExplicitProvider = state.Provider
@@ -86,9 +92,12 @@ func (r *Runner) actionFixOutcome(ctx context.Context, stateDir string, state *P
 	if state == nil {
 		return actionFixFailure(review.FixOutcome{}, autofix.ReasonBranchInvalid, "auto-fix phase state is unavailable", nil)
 	}
+	if err := r.validateActionWorkspace(ctx, stateDir, state); err != nil {
+		return actionFixFailure(review.FixOutcome{}, autofix.ReasonBranchInvalid, "auto-fix workspace validation failed: "+err.Error(), err)
+	}
 	original := autofix.OriginalReviewFromResult(reviewResult)
 	if !strings.EqualFold(liveHead, state.HeadSHA) {
-		return r.verifyPushedActionFix(ctx, state, liveHead, cfg, reg, profile, profileName, promptOptions, original, observer)
+		return r.verifyPushedActionFix(ctx, stateDir, state, liveHead, cfg, reg, profile, profileName, promptOptions, original, observer)
 	}
 	changes, err := workspace.DetectChanges(ctx, state.Workspace, state.HeadSHA)
 	if err != nil {
@@ -96,9 +105,6 @@ func (r *Runner) actionFixOutcome(ctx context.Context, stateDir string, state *P
 	}
 	if changes.Empty() {
 		return &review.FixOutcome{Status: review.FixStatusNoFixes}, nil
-	}
-	if err := r.validateActionWorkspace(ctx, stateDir, state); err != nil {
-		return actionFixFailure(review.FixOutcome{}, autofix.ReasonBranchInvalid, "auto-fix workspace validation failed: "+err.Error(), err)
 	}
 	enabledGrant, err := r.enableActionSnapshotFix(ctx, snapshot, state, fixAuth)
 	if err != nil {
@@ -110,10 +116,26 @@ func (r *Runner) actionFixOutcome(ctx context.Context, stateDir string, state *P
 	deliveryAuth := FixAuthorization{Requested: true, Authorized: true, Grant: enabledGrant}
 	delivery := r.deliverLocalFix(ctx, state, cfg, reg, profile, profileName, promptOptions, snapshot, deliveryAuth, original, observer)
 	out := delivery.Outcome
+	if delivery.Err == nil && out.Status == review.FixStatusDelivered {
+		if err := r.synchronizeActionWorkspace(ctx, state.Workspace, snapshot.Dir(), state.HeadRef, out.CommitSHA); err != nil {
+			return actionFixFailure(out, autofix.ReasonChangesFailed, "delivered fix could not synchronize the action workspace: "+err.Error(), err)
+		}
+	}
 	return &out, delivery.Err
 }
 
 func (r *Runner) validateActionWorkspace(ctx context.Context, stateDir string, state *PhaseState) error {
+	if state.Hooks.Isolated {
+		if err := verifyEmptyHooksDir(filepath.Join(stateDir, "empty-hooks")); err != nil {
+			return fmt.Errorf("action workspace git hook isolation was modified: %w", err)
+		}
+	}
+	if state.Hooks.ConfigSHA256 != "" {
+		digest, err := localGitConfigDigest(state.Workspace)
+		if err != nil || digest != state.Hooks.ConfigSHA256 {
+			return errors.New("action workspace git configuration was modified")
+		}
+	}
 	branch, err := r.gitOutput(ctx, state.Workspace, nil, "symbolic-ref", "--short", "HEAD")
 	if err != nil || branch != state.HeadRef {
 		return fmt.Errorf("action workspace branch %q does not match fix branch %q", branch, state.HeadRef)
@@ -192,10 +214,17 @@ func (r *Runner) applyActionPatchToSnapshot(ctx context.Context, workspaceDir, s
 	if listed.StdoutTruncated {
 		return errors.New("action workspace untracked file list exceeded the output limit")
 	}
-	for _, rel := range splitNULStrings(listed.Stdout) {
-		if err := copyActionUntrackedFile(workspaceDir, snapshotDir, rel); err != nil {
+	untracked := splitNULStrings(listed.Stdout)
+	if len(untracked) > maxActionUntrackedFiles {
+		return fmt.Errorf("action workspace has too many untracked files (%d exceeds %d)", len(untracked), maxActionUntrackedFiles)
+	}
+	remaining := maxActionUntrackedBytes
+	for _, rel := range untracked {
+		copied, err := copyActionUntrackedFile(workspaceDir, snapshotDir, rel, remaining)
+		if err != nil {
 			return err
 		}
+		remaining -= copied
 	}
 	return nil
 }
@@ -212,52 +241,68 @@ func splitNULStrings(data []byte) []string {
 	return out
 }
 
-func copyActionUntrackedFile(workspaceDir, snapshotDir, rel string) error {
+func copyActionUntrackedFile(workspaceDir, snapshotDir, rel string, remaining int64) (int64, error) {
 	normalized := strings.TrimPrefix(strings.ReplaceAll(rel, `\`, "/"), "./")
 	if normalized == "" || strings.HasPrefix(normalized, "/") || strings.Contains(normalized, "\x00") {
-		return fmt.Errorf("invalid untracked path %q", rel)
+		return 0, fmt.Errorf("invalid untracked path %q", rel)
 	}
 	clean := filepath.Clean(filepath.FromSlash(normalized))
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("untracked path escapes workspace: %q", rel)
+		return 0, fmt.Errorf("untracked path escapes workspace: %q", rel)
 	}
 	src := filepath.Join(workspaceDir, clean)
 	dst := filepath.Join(snapshotDir, clean)
 	info, err := os.Lstat(src)
 	if err != nil {
-		return fmt.Errorf("inspect untracked file %q: %w", rel, err)
+		return 0, fmt.Errorf("inspect untracked file %q: %w", rel, err)
 	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
+		return 0, err
 	}
 	switch {
 	case info.Mode().IsRegular():
+		if remaining < 0 {
+			remaining = 0
+		}
+		if info.Size() > remaining {
+			return 0, fmt.Errorf("untracked file %q exceeds the total size limit", rel)
+		}
 		in, err := os.Open(src)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		defer in.Close()
 		out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm())
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if _, err := io.Copy(out, in); err != nil {
+		n, copyErr := io.Copy(out, io.LimitReader(in, remaining+1))
+		if copyErr != nil {
 			_ = out.Close()
-			return err
+			_ = os.Remove(dst)
+			return 0, copyErr
 		}
-		return out.Close()
+		if n > remaining {
+			_ = out.Close()
+			_ = os.Remove(dst)
+			return 0, fmt.Errorf("untracked files exceed the total size limit")
+		}
+		if err := out.Close(); err != nil {
+			return 0, err
+		}
+		return n, nil
 	case info.Mode()&os.ModeSymlink != 0:
 		target, err := os.Readlink(src)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		return os.Symlink(target, dst)
+		return 0, os.Symlink(target, dst)
 	default:
-		return fmt.Errorf("unsupported untracked file type %q", rel)
+		return 0, fmt.Errorf("unsupported untracked file type %q", rel)
 	}
 }
 
-func (r *Runner) verifyPushedActionFix(ctx context.Context, state *PhaseState, liveHead string, cfg provider.Config, reg *provider.Registry, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, original *autofix.OriginalReview, observer review.Observer) (*review.FixOutcome, error) {
+func (r *Runner) verifyPushedActionFix(ctx context.Context, stateDir string, state *PhaseState, liveHead string, cfg provider.Config, reg *provider.Registry, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, original *autofix.OriginalReview, observer review.Observer) (*review.FixOutcome, error) {
 	base := review.FixOutcome{CommitSHA: strings.ToLower(liveHead)}
 	paths, err := r.actionChangedPaths(ctx, state.Workspace, state.HeadSHA, liveHead)
 	if err != nil {
@@ -302,6 +347,9 @@ func (r *Runner) verifyPushedActionFix(ctx context.Context, state *PhaseState, l
 	if rejection := autofix.EvaluateReReview(reReview); rejection != "" {
 		return actionFixFailure(base, autofix.ReasonReReviewFailed, rejection, nil)
 	}
+	if err := r.validateActionWorkspace(ctx, stateDir, state); err != nil {
+		return actionFixFailure(base, autofix.ReasonReReviewModified, "re-review modified the action auto-fix workspace: "+err.Error(), err)
+	}
 	changes, err = workspace.DetectChanges(ctx, state.Workspace, liveHead)
 	if err != nil {
 		return actionFixFailure(base, autofix.ReasonChangesFailed, "auto-fix workspace verification failed after re-review: "+err.Error(), err)
@@ -309,9 +357,54 @@ func (r *Runner) verifyPushedActionFix(ctx context.Context, state *PhaseState, l
 	if !changes.Empty() {
 		return actionFixFailure(base, autofix.ReasonReReviewModified, "re-review modified the action auto-fix workspace", nil)
 	}
+	head, err := r.gitOutput(ctx, state.Workspace, nil, "rev-parse", "HEAD")
+	if err != nil || !strings.EqualFold(strings.TrimSpace(head), liveHead) {
+		return actionFixFailure(base, autofix.ReasonRemoteSHAMismatch, "action workspace HEAD changed after re-review", err)
+	}
+	target := "refs/heads/" + state.HeadRef
+	remoteHead, err := r.gitRemoteRef(ctx, state.Workspace, "origin", target)
+	if err != nil {
+		return actionFixFailure(base, autofix.ReasonRemoteSHAMismatch, "verify remote fix head after re-review: "+err.Error(), err)
+	}
+	if !strings.EqualFold(remoteHead, liveHead) {
+		return actionFixFailure(base, autofix.ReasonStaleBranch,
+			fmt.Sprintf("remote branch %s moved after re-review: got %s, expected %s", state.HeadRef, remoteHead, liveHead), nil)
+	}
 	base.Status = review.FixStatusDelivered
 	base.RemoteSHA = base.CommitSHA
 	return &base, nil
+}
+
+func (r *Runner) synchronizeActionWorkspace(ctx context.Context, workspaceDir, snapshotDir, headRef, commitSHA string) error {
+	if validateCommitSHA(commitSHA) != nil {
+		return fmt.Errorf("invalid delivered commit %q", commitSHA)
+	}
+	target := "refs/heads/" + headRef
+	if _, err := r.gitOutput(ctx, workspaceDir, nil, "fetch", "--no-tags", "--no-write-fetch-head", snapshotDir, target); err != nil {
+		return fmt.Errorf("fetch delivered commit: %w", err)
+	}
+	if _, err := r.gitOutput(ctx, workspaceDir, nil, "reset", "--hard", commitSHA); err != nil {
+		return fmt.Errorf("reset action workspace: %w", err)
+	}
+	if _, err := r.gitOutput(ctx, workspaceDir, nil, "clean", "-fd"); err != nil {
+		return fmt.Errorf("clean action workspace: %w", err)
+	}
+	branch, err := r.gitOutput(ctx, workspaceDir, nil, "symbolic-ref", "--short", "HEAD")
+	if err != nil || branch != headRef {
+		return fmt.Errorf("action workspace branch %q does not match %q", branch, headRef)
+	}
+	head, err := r.gitOutput(ctx, workspaceDir, nil, "rev-parse", "HEAD")
+	if err != nil || !strings.EqualFold(strings.TrimSpace(head), commitSHA) {
+		return fmt.Errorf("action workspace HEAD %q does not match delivered commit %s", strings.TrimSpace(head), commitSHA)
+	}
+	changes, err := workspace.DetectChanges(ctx, workspaceDir, commitSHA)
+	if err != nil {
+		return fmt.Errorf("verify synchronized action workspace: %w", err)
+	}
+	if !changes.Empty() {
+		return errors.New("action workspace is not clean after synchronization")
+	}
+	return nil
 }
 
 func (r *Runner) actionChangedPaths(ctx context.Context, dir, baseSHA, headSHA string) ([]string, error) {

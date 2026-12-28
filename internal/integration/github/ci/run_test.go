@@ -1089,6 +1089,9 @@ func TestActionAutoFixResumeAllowsPushedFixCommit(t *testing.T) {
 			},
 		}, nil
 	}
+	h.backend.execute = func(_ context.Context, _ review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
+		return structuredCIResult(review.VerdictPass, "Patch verified."), nil
+	}
 	execFile := filepath.Join(t.TempDir(), "execution.json")
 	writeCIFile(t, execFile, "success")
 	req := h.runRequest()

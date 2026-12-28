@@ -345,6 +345,11 @@ func (s *Snapshot) EnableFix(ctx context.Context, req FixRequest) (policy.FixGra
 		_, _ = s.cmd.git(ctx, s.dir, "config", "--local", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
 	}
 
+	if err := s.captureTrustedGitConfig(); err != nil {
+		s.detachReadOnly()
+		return s.downgrade(grant, policy.DowngradeHookIsolationFailed, "trusted git configuration could not be captured"), nil
+	}
+
 	if !req.SkipSetup {
 		reason, message, setupErr := s.runDependencySetup(ctx, setup)
 		if setupErr != nil {
@@ -358,6 +363,10 @@ func (s *Snapshot) EnableFix(ctx context.Context, req FixRequest) (policy.FixGra
 			s.detachReadOnly()
 			return s.downgrade(grant, reason, message), nil
 		}
+	}
+	if err := s.verifyTrustedGitState(); err != nil {
+		s.detachReadOnly()
+		return s.downgrade(grant, policy.DowngradeHookIsolationFailed, "git hook isolation could not be verified"), nil
 	}
 
 	s.mu.Lock()
@@ -502,6 +511,9 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	if !enabled || !grant.AllowFix {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("snapshot is read-only; auto-fix is not enabled"))
 	}
+	if err := s.verifyTrustedGitState(); err != nil {
+		return review.WrapError(review.ClassUnsupported, op, err)
+	}
 	if err := wrapContextError(op, ctx); err != nil {
 		return err
 	}
@@ -538,6 +550,9 @@ func (s *Snapshot) Push(ctx context.Context) error {
 		authCmd.env = gitAuthEnvironment(authCmd.env, s.pushToken)
 	}
 	headRef := "refs/remotes/origin/" + grant.HeadRef
+	if err := s.verifyTrustedGitState(); err != nil {
+		return review.WrapError(review.ClassUnsupported, op, err)
+	}
 	fetchResult, err := authCmd.git(ctx, s.dir, "fetch", "--no-tags", "origin", "+refs/heads/"+grant.HeadRef+":"+headRef)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
@@ -567,7 +582,10 @@ func (s *Snapshot) Push(ctx context.Context) error {
 		}
 		return review.WrapError(review.ClassPublish, op, errors.New("local fix commit could not be resolved before push"))
 	}
-	pushResult, err := authCmd.git(ctx, s.dir, "push", "origin", target+":"+target)
+	if err := s.verifyTrustedGitState(); err != nil {
+		return review.WrapError(review.ClassUnsupported, op, err)
+	}
+	pushResult, err := authCmd.git(ctx, s.dir, "push", "--no-verify", "origin", target+":"+target)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return ctxErr

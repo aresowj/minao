@@ -128,6 +128,7 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 		}
 		result := review.ExecutionResult{
 			Status:      review.StatusCompleted,
+			Structured:  true,
 			Summary:     env.Summary,
 			Findings:    append([]review.Finding(nil), env.Findings...),
 			Limitations: append([]string(nil), env.Limitations...),
@@ -160,6 +161,7 @@ func ParseResponse(response string, opts ParseOptions) (review.ExecutionResult, 
 	if err := validateEnvelopeFindings(&env); err != nil {
 		return review.ExecutionResult{}, err
 	}
+	result.Structured = true
 	result.Summary = env.Summary
 	result.Findings = append([]review.Finding(nil), env.Findings...)
 	result.Limitations = append([]string(nil), env.Limitations...)

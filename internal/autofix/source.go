@@ -138,7 +138,7 @@ func ReReviewRequest(base review.ReviewRequest, patch workspace.FixPatch) review
 		"Re-review the guarded auto-fix patch for %s from commit %s to commit %s. "+
 			"Verify that every changed file and behavior addresses only the verified issues in the untrusted `review:original-findings` block. "+
 			"Reject unrelated, speculative, or out-of-scope changes and report them as findings; verify that the patch introduces no regressions or secret exposure. "+
-			"Report only actionable findings with exact locations and end with the required review verdict line. "+
+			"Report only actionable findings with exact locations, include validated structured findings and limitations in the required minao-review envelope, and end with the required review verdict line. "+
 			"Do not modify files, commit, push, or post comments; this is a read-only verification review.",
 		strings.TrimSpace(base.Subject), patch.BaseSHA, patch.HeadSHA,
 	)

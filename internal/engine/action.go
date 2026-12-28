@@ -156,7 +156,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
 	}
 	material = cloneReviewContext(material)
-	composed, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
+	composed, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized, opts.RequireStructured)
 	if err != nil {
 		return nil, err
 	}
@@ -357,6 +357,10 @@ func (e *Engine) ResumeAction(ctx context.Context, inv *ActionInvocation, comple
 	var parsed review.ExecutionResult
 	if execErr == nil && result.Status == review.StatusCompleted {
 		parsed, execErr = e.parseResponse(result)
+		if execErr == nil && inv.opts.RequireStructured && !parsed.Structured {
+			execErr = review.WrapError(review.ClassIncomplete, "engine.structured",
+				errors.New("review response omitted the required structured minao-review envelope"))
+		}
 		if execErr != nil {
 			result = review.ExecutionResult{Status: review.StatusFailed, Reason: failureReason(execErr, review.ExecutionResult{})}
 		}

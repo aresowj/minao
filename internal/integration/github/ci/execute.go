@@ -114,7 +114,11 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if live.HeadSHA != state.HeadSHA {
 		var verifyErr error
 		if actionMode && state.AutoFix && state.FixGrant.AllowFix && actionSucceeded {
-			verifyErr = r.verifyActionFixDelivery(ctx, &state, live.HeadSHA)
+			if workspaceErr := r.validateActionWorkspace(ctx, stateDir, &state); workspaceErr != nil {
+				verifyErr = fmt.Errorf("auto-fix workspace validation failed: %w", workspaceErr)
+			} else {
+				verifyErr = r.verifyActionFixDelivery(ctx, &state, live.HeadSHA)
+			}
 		} else {
 			verifyErr = errors.New("head advanced without an eligible successful auto-fix action")
 		}

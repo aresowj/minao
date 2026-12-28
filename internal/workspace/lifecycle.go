@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,54 @@ import (
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/runtime"
 )
+
+// captureTrustedGitConfig records the runner-owned local Git configuration
+// while the snapshot is still trusted. Later validation compares this exact
+// content so model-written executable config cannot survive into Git commands.
+func (s *Snapshot) captureTrustedGitConfig() error {
+	if s == nil {
+		return errors.New("nil snapshot")
+	}
+	data, err := readScopedGitConfig(s.dir)
+	if err != nil {
+		return fmt.Errorf("read trusted git config: %w", err)
+	}
+	s.mu.Lock()
+	s.trustedConfig = append([]byte(nil), data...)
+	s.mu.Unlock()
+	return nil
+}
+
+// verifyTrustedGitState validates the local configuration bytes and the
+// isolated hooks directory without invoking Git. Any modification is treated
+// as untrusted and aborts runner-owned Git execution.
+func (s *Snapshot) verifyTrustedGitState() error {
+	if s == nil {
+		return errors.New("nil snapshot")
+	}
+	s.mu.Lock()
+	trusted := append([]byte(nil), s.trustedConfig...)
+	hooks := s.hooks
+	dir := s.dir
+	s.mu.Unlock()
+	if len(trusted) == 0 {
+		return errors.New("trusted git configuration is unavailable")
+	}
+	actual, err := readScopedGitConfig(dir)
+	if err != nil {
+		return fmt.Errorf("git configuration could not be verified: %w", err)
+	}
+	if !bytes.Equal(actual, trusted) {
+		return errors.New("git configuration was modified; refusing auto-fix delivery")
+	}
+	if hooks == nil {
+		return errors.New("git hook isolation is not active")
+	}
+	if err := hooks.VerifyEmpty(); err != nil {
+		return fmt.Errorf("git hook isolation was modified: %w", err)
+	}
+	return nil
+}
 
 // ValidateFixState revalidates the active guarded-fix branch, hook isolation,
 // and pinned-commit ancestry before any candidate patch is committed or
@@ -37,6 +86,9 @@ func (s *Snapshot) ValidateFixState(ctx context.Context) error {
 	s.mu.Unlock()
 	if !enabled || !grant.AllowFix || !grant.Allowed() {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("snapshot is read-only; auto-fix is not enabled"))
+	}
+	if err := s.verifyTrustedGitState(); err != nil {
+		return review.WrapError(review.ClassUnsupported, op, err)
 	}
 	if policy.ValidateBranchName(grant.HeadRef) != nil || policy.ValidateBranchName(grant.BaseRef) != nil || grant.HeadRef == grant.BaseRef {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("auto-fix grant names an unsafe or base branch"))
@@ -105,7 +157,7 @@ func (s *Snapshot) fixChangedPaths(ctx context.Context, baseOID string) ([]strin
 	if !policy.ValidCommitOID(baseOID) {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("base commit must be a full commit ID"))
 	}
-	diffResult, err := s.cmd.git(ctx, s.dir, "diff", "--name-only", "--no-renames", "-z", baseOID)
+	diffResult, err := s.cmd.git(ctx, s.dir, "diff", "--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", baseOID)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return nil, ctxErr
@@ -176,12 +228,18 @@ func (s *Snapshot) CommitFix(ctx context.Context, message string) (string, error
 		return "", err
 	}
 	if len(files) > 0 {
+		if err := s.verifyTrustedGitState(); err != nil {
+			return "", review.WrapError(review.ClassUnsupported, op, err)
+		}
 		addResult, addErr := s.cmd.git(ctx, s.dir, "add", "-A", "--", ".")
 		if addErr != nil {
 			if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 				return "", ctxErr
 			}
 			return "", review.WrapError(review.ClassUnavailable, op, commandFailure("git add", addResult, addErr))
+		}
+		if err := s.verifyTrustedGitState(); err != nil {
+			return "", review.WrapError(review.ClassUnsupported, op, err)
 		}
 		commitResult, commitErr := s.cmd.git(ctx, s.dir, "commit", "--no-verify", "-m", message)
 		if commitErr != nil {
@@ -294,14 +352,14 @@ func (s *Snapshot) FixPatch(ctx context.Context, baseOID string) (FixPatch, erro
 	if err != nil {
 		return FixPatch{}, err
 	}
-	statResult, err := s.cmd.git(ctx, s.dir, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-renames", baseOID+"..HEAD")
+	statResult, err := s.cmd.git(ctx, s.dir, "diff", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", baseOID+"..HEAD")
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return FixPatch{}, ctxErr
 		}
 		return FixPatch{}, review.WrapError(review.ClassUnavailable, op, commandFailure("git diff --stat", statResult, err))
 	}
-	diffResult, err := s.cmd.git(ctx, s.dir, "diff", "--no-color", "--no-ext-diff", "--no-renames", baseOID+"..HEAD")
+	diffResult, err := s.cmd.git(ctx, s.dir, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", baseOID+"..HEAD")
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return FixPatch{}, ctxErr

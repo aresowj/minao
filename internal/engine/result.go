@@ -18,6 +18,9 @@ import (
 func (e *Engine) parseResponse(result review.ExecutionResult) (review.ExecutionResult, error) {
 	parseOpts := output.ParseOptions{Diagnostics: e.opts.Diagnostics}
 	if result.ResponseFormat != review.ResponseFormatMarkdown {
+		if result.ResponseFormat == review.ResponseFormatStructured {
+			result.Structured = true
+		}
 		return output.NormalizeExecutionResult(result, parseOpts)
 	}
 	if strings.TrimSpace(result.Markdown) == "" {
