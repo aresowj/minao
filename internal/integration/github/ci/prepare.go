@@ -502,6 +502,14 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		}
 		return PrepareResult{}, err
 	}
+	if authMode == AuthModeOAuth || authMode == AuthModeWIF {
+		if err := writeActionIsolationMarker(stateDir, authMode, workspaceDir, r.storedStateKey()); err != nil {
+			if restoreHooksOnError {
+				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
+			}
+			return PrepareResult{}, review.WrapError(review.ClassInternal, "ci.prepare.hooks", err)
+		}
+	}
 	meta := publish.RunMetadata{
 		Provider:       state.Provider,
 		Harness:        state.Harness,

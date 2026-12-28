@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aresowj/minao/internal/integration/github/intake"
+	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -484,7 +485,7 @@ func AutoFixNotes(autoFix *review.FixOutcome) []string {
 			if i >= 10 {
 				break
 			}
-			listed = append(listed, "`"+strings.ReplaceAll(strings.ReplaceAll(file, "`", "_"), "\n", " ")+"`")
+			listed = append(listed, "`"+policy.SanitizePathForComment(file)+"`")
 		}
 		suffix := ""
 		if len(autoFix.ChangedFiles) > len(listed) {

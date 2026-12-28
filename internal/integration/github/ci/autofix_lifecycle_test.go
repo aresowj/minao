@@ -153,6 +153,15 @@ func TestCILocalAutoFixNoFixesAndValidationFailure(t *testing.T) {
 		if h.backend.callCount() != 1 {
 			t.Fatalf("backend calls = %d, want 1", h.backend.callCount())
 		}
+		patches := h.hub.commentPatches()
+		if len(patches) == 0 {
+			t.Fatal("no-fixes auto-fix did not update completed status comment")
+		}
+		last := patches[len(patches)-1].Body
+		if !strings.Contains(last, "ai-review-sha: "+h.repo.headOID) ||
+			!strings.Contains(last, "- **Auto-Fix:** no_fixes") {
+			t.Fatalf("no-fixes completed status missing stamp or outcome: %s", last)
+		}
 	})
 	t.Run("protected path", func(t *testing.T) {
 		h := newCIHarness(t, false)
@@ -998,6 +1007,106 @@ func TestActionFinalizeNeutralizesHooksWhenStateMissing(t *testing.T) {
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("hook executed after missing-state finalize: %v", err)
 	}
+}
+
+func TestStateFailureHookNeutralizationRequiresAuthenticatedActionMarker(t *testing.T) {
+	userHookContent := "#!/bin/sh\necho user-hook\n"
+	setup := func(t *testing.T) (*ciHarness, string) {
+		t.Helper()
+		h := newCIHarness(t, false)
+		hook := filepath.Join(h.repo.dir, ".git", "hooks", "pre-commit")
+		writeCIFile(t, hook, userHookContent)
+		if err := os.Chmod(hook, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ciGit(t, h.repo.dir, "config", "--local", "core.hooksPath", ".husky")
+		return h, hook
+	}
+	assertUntouched := func(t *testing.T, h *ciHarness, hook string) {
+		t.Helper()
+		body, err := os.ReadFile(hook)
+		if err != nil || string(body) != userHookContent {
+			t.Fatalf("unexposed user hook = %q err=%v, want untouched", body, err)
+		}
+		if got := ciGit(t, h.repo.dir, "config", "--local", "--get", "core.hooksPath"); got != ".husky" {
+			t.Fatalf("unexposed hooksPath = %q, want .husky", got)
+		}
+	}
+	t.Run("finalize missing state for unexposed workspace", func(t *testing.T) {
+		h, hook := setup(t)
+		missingStateDir := filepath.Join(t.TempDir(), "mistyped-state")
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  missingStateDir,
+			Workspace: h.repo.dir,
+			JobStatus: "failure",
+		}); err != nil {
+			t.Fatalf("Finalize missing state: %v", err)
+		}
+		assertUntouched(t, h, hook)
+	})
+	t.Run("finalize forged marker", func(t *testing.T) {
+		h, hook := setup(t)
+		forgedDir := filepath.Join(t.TempDir(), "forged-state")
+		writeCIFile(t, filepath.Join(forgedDir, actionIsolationMarkerFile),
+			`{"version":1,"auth_mode":"oauth","workspace":"`+h.repo.dir+`","mac":"deadbeef"}`)
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  forgedDir,
+			Workspace: h.repo.dir,
+			JobStatus: "failure",
+		}); err != nil {
+			t.Fatalf("Finalize forged marker: %v", err)
+		}
+		assertUntouched(t, h, hook)
+	})
+	t.Run("execute missing state for unexposed workspace", func(t *testing.T) {
+		h, hook := setup(t)
+		if _, err := h.runner.Execute(context.Background(), h.runRequest()); err == nil {
+			t.Fatal("Execute without state unexpectedly succeeded")
+		}
+		assertUntouched(t, h, hook)
+	})
+	t.Run("execute tampered state without marker", func(t *testing.T) {
+		h, hook := setup(t)
+		if err := os.MkdirAll(h.stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeCIFile(t, StateFilePath(h.stateDir), "{}\n")
+		if _, err := h.runner.Execute(context.Background(), h.runRequest()); err == nil {
+			t.Fatal("Execute with tampered state unexpectedly succeeded")
+		}
+		assertUntouched(t, h, hook)
+	})
+	t.Run("finalize action state missing with tampered marker", func(t *testing.T) {
+		repo := newCIRepo(t, false)
+		h := newCIHarnessWithRepo(t, repo)
+		hook := filepath.Join(repo.dir, ".git", "hooks", "pre-commit")
+		writeCIFile(t, hook, userHookContent)
+		if err := os.Chmod(hook, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		if err := os.Remove(StateFilePath(h.stateDir)); err != nil {
+			t.Fatal(err)
+		}
+		markerPath := filepath.Join(h.stateDir, actionIsolationMarkerFile)
+		if err := os.WriteFile(markerPath, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: repo.dir,
+			JobStatus: "failure",
+		}); err != nil {
+			t.Fatalf("Finalize tampered marker: %v", err)
+		}
+		body, err := os.ReadFile(hook)
+		if err != nil || string(body) != userHookContent {
+			t.Fatalf("user hook after tampered marker = %q err=%v, want untouched", body, err)
+		}
+	})
 }
 
 func TestActionPrepareRequiresStateKey(t *testing.T) {

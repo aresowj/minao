@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/aresowj/minao/internal/review"
@@ -93,4 +96,101 @@ func (r *Runner) loadRunnerState(stateDir string) (PhaseState, error) {
 
 func (r *Runner) saveRunnerState(stateDir string, state *PhaseState) error {
 	return saveAuthenticatedState(StateFilePath(stateDir), state, r.storedStateKey())
+}
+
+const (
+	actionIsolationMarkerFile    = "action-isolation.marker"
+	actionIsolationMarkerVersion = 1
+	maxActionMarkerBytes         = 4096
+)
+
+// actionIsolationMarker proves that prepare activated action-mode workspace
+// hook isolation for a specific workspace. It is authenticated with the
+// per-run state key so a model-writable state directory cannot forge it.
+type actionIsolationMarker struct {
+	Version   int    `json:"version"`
+	AuthMode  string `json:"auth_mode"`
+	Workspace string `json:"workspace"`
+	MAC       string `json:"mac"`
+}
+
+func actionIsolationMarkerPath(stateDir string) string {
+	return filepath.Join(stateDir, actionIsolationMarkerFile)
+}
+
+func actionIsolationMarkerMAC(marker actionIsolationMarker, key []byte) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = fmt.Fprintf(mac, "minao-action-isolation-v1\n%d\n%s\n%s",
+		marker.Version, marker.AuthMode, marker.Workspace)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func writeActionIsolationMarker(stateDir, authMode, workspaceDir string, key []byte) error {
+	if len(key) == 0 {
+		return errors.New("state authentication key is required for action isolation marker")
+	}
+	marker := actionIsolationMarker{
+		Version:   actionIsolationMarkerVersion,
+		AuthMode:  authMode,
+		Workspace: filepath.Clean(workspaceDir),
+	}
+	marker.MAC = actionIsolationMarkerMAC(marker, key)
+	data, err := json.Marshal(&marker)
+	if err != nil {
+		return err
+	}
+	path := actionIsolationMarkerPath(stateDir)
+	if _, err := os.Lstat(path); err == nil {
+		return errors.New("action isolation marker already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.tmp-%d", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func verifyActionIsolationMarker(stateDir, workspaceDir string, key []byte) (string, bool) {
+	if len(key) == 0 {
+		return "", false
+	}
+	path := actionIsolationMarkerPath(stateDir)
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() ||
+		info.Size() <= 0 || info.Size() > maxActionMarkerBytes {
+		return "", false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer file.Close()
+	after, err := file.Stat()
+	if err != nil || !after.Mode().IsRegular() || !os.SameFile(info, after) {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxActionMarkerBytes+1))
+	if err != nil || len(data) > maxActionMarkerBytes {
+		return "", false
+	}
+	var marker actionIsolationMarker
+	if err := json.Unmarshal(data, &marker); err != nil {
+		return "", false
+	}
+	if marker.Version != actionIsolationMarkerVersion ||
+		(marker.AuthMode != AuthModeOAuth && marker.AuthMode != AuthModeWIF) ||
+		filepath.Clean(marker.Workspace) != filepath.Clean(workspaceDir) {
+		return "", false
+	}
+	expected := actionIsolationMarkerMAC(marker, key)
+	if !hmac.Equal([]byte(marker.MAC), []byte(expected)) {
+		return "", false
+	}
+	return marker.AuthMode, true
 }

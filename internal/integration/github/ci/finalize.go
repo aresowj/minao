@@ -41,7 +41,7 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 	statePath := StateFilePath(stateDir)
 	_, stateErr := os.Lstat(statePath)
 	if errors.Is(stateErr, os.ErrNotExist) {
-		r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
+		r.neutralizeWorkspaceHooksOnStateFailure(stateDir, workspaceDir)
 		// A status handle without state is only possible after an interrupted
 		// prepare; update it as failed rather than leaving it in progress.
 		if handle, loadErr := LoadStatusHandle(stateDir); loadErr == nil && handle.CommentID > 0 {
@@ -68,12 +68,12 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 		return FinalizeResult{Finalized: false, Cleaned: cleaned}, nil
 	}
 	if stateErr != nil {
-		r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
+		r.neutralizeWorkspaceHooksOnStateFailure(stateDir, workspaceDir)
 		return FinalizeResult{}, stateErr
 	}
 	state, err := r.loadRunnerState(stateDir)
 	if err != nil {
-		r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
+		r.neutralizeWorkspaceHooksOnStateFailure(stateDir, workspaceDir)
 		return FinalizeResult{}, err
 	}
 	if workspaceDir != "" && state.Workspace != "" && workspaceDir != state.Workspace {
@@ -317,7 +317,7 @@ func (r *Runner) updateCompletedStatus(ctx context.Context, stateDir string, sta
 		SubmittedEvent: runResult.SubmittedEvent,
 		Dismissed:      runResult.Dismissed,
 		Notes:          r.statusNotes(state),
-	}, "")
+	}, state.HeadSHA)
 }
 
 func (r *Runner) statusNotes(state *PhaseState) []string {

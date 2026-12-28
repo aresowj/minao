@@ -137,7 +137,11 @@ an HMAC-SHA256 authentication tag (`state_mac`) keyed by a per-run
 hooks are backed up with an authenticated manifest and restored while removing
 model-planted entries. Hook backup reads are size-bounded, restoration stages
 into a temporary directory before swapping, and a failed restoration retains
-the state directory so preserved hooks remain recoverable. The reference
+the state directory so preserved hooks remain recoverable. Missing or
+unreadable state only neutralizes workspace hooks when an authenticated
+action-isolation marker (keyed by `MINAO_STATE_KEY`) proves action mode was
+activated for that workspace; unexposed and local workspaces stay untouched.
+The reference
 workflow generates that key in the isolated
 trusted-bundle step, masks it, and passes it only to prepare, resume/execute,
 and finalize, never to the Claude model action. Action-mode prepare requires a

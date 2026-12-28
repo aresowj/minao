@@ -994,6 +994,15 @@ func TestAutoFixDowngradesOnProtectedPathsWithoutAbortingReview(t *testing.T) {
 	if result.Status != string(review.StatusCompleted) {
 		t.Fatalf("result = %+v", result)
 	}
+	patches := h.hub.commentPatches()
+	if len(patches) == 0 {
+		t.Fatal("disabled auto-fix did not update completed status comment")
+	}
+	last := patches[len(patches)-1].Body
+	if !strings.Contains(last, "ai-review-sha: "+h.repo.headOID) ||
+		!strings.Contains(last, "- **Auto-Fix:** disabled") {
+		t.Fatalf("disabled completed status missing stamp or outcome: %s", last)
+	}
 	if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{StateDir: h.stateDir, Workspace: h.repo.dir, JobStatus: "success"}); err != nil {
 		t.Fatalf("Finalize: %v", err)
 	}

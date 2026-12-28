@@ -47,7 +47,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	state, err := r.loadRunnerState(stateDir)
 	if err != nil {
 		if workspaceDir, workspaceErr := cleanAbsPath(req.Workspace, "workspace"); workspaceErr == nil {
-			r.neutralizeWorkspaceHooksOnStateFailure(workspaceDir)
+			r.neutralizeWorkspaceHooksOnStateFailure(stateDir, workspaceDir)
 		}
 		return RunResult{Phase: phase}, err
 	}

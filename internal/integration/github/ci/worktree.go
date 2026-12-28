@@ -179,8 +179,14 @@ const (
 	maxPreservedHookBytes = 4 << 20
 )
 
-func (r *Runner) neutralizeWorkspaceHooksOnStateFailure(workspaceDir string) {
+func (r *Runner) neutralizeWorkspaceHooksOnStateFailure(stateDir, workspaceDir string) {
 	if strings.TrimSpace(workspaceDir) == "" {
+		return
+	}
+	// Missing or unreadable state alone does not prove the workspace was
+	// exposed to an action-mode run. Only the authenticated marker written by
+	// prepare after isolation activation authorizes hook neutralization.
+	if _, ok := verifyActionIsolationMarker(stateDir, workspaceDir, r.storedStateKey()); !ok {
 		return
 	}
 	_ = quarantineWorkspaceHooksDir(workspaceDir)

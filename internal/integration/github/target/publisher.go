@@ -12,9 +12,10 @@ import (
 // publisher adapts the GitHub publisher to the review.Publisher port and
 // records the last publication outcome for diagnostics.
 type publisher struct {
-	pub       *publish.Publisher
-	outcome   publish.PublishOutcome
-	published bool
+	pub         *publish.Publisher
+	expectedSHA string
+	outcome     publish.PublishOutcome
+	published   bool
 }
 
 var _ review.Publisher = (*publisher)(nil)
@@ -24,7 +25,7 @@ func newPublisher(opts publish.PublisherOptions) (*publisher, error) {
 	if err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "github.publish", err)
 	}
-	return &publisher{pub: pub}, nil
+	return &publisher{pub: pub, expectedSHA: opts.ExpectedHeadSHA}, nil
 }
 
 func (p *publisher) Publish(ctx context.Context, request review.ReviewRequest, result review.ReviewResult) error {
@@ -51,7 +52,7 @@ func (p *publisher) UpdateAutoFixStatus(ctx context.Context, result review.Revie
 		Dismissed:       p.outcome.Dismissed,
 		DismissalFailed: p.outcome.DismissalFailed,
 		Notes:           publish.AutoFixNotes(result.AutoFix),
-	}, "")
+	}, p.expectedSHA)
 }
 
 // FinalizeAutoFixFailure terminalizes the durable status comment as failed

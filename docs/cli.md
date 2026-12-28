@@ -133,8 +133,10 @@ push acknowledged by the remote is followed by bounded re-query retries of
 the remote branch SHA; if post-push verification still fails, delivery is
 reported as `failed_verification` while retaining the acknowledged pushed
 commit SHA (`commit_sha` and `remote_sha`), and the observed mismatch is in
-the reason. The source checkout is never modified directly and the isolated
-snapshot is always cleaned up.
+the reason. Completed status refreshes after auto-fix keep the refused-head
+`ai-review-sha` stamp so incremental review scope is preserved, and status
+notes sanitize model-influenced changed file paths. The source checkout is
+never modified directly and the isolated snapshot is always cleaned up.
 
 CI Action-mode auto-fix never grants push, commit, add, or repository-code
 execution permissions to the external action; user edits are staged into an
@@ -142,8 +144,10 @@ isolated snapshot and delivered through the same runner-owned lifecycle.
 Finalize restores preserved pre-existing `.git/hooks` entries in action mode
 from size-bounded backups via a verified staging swap while removing
 model-planted entries; if restoration fails, the state directory and hook
-backup are retained for recovery. User hooks are untouched for local, skipped,
-or unexposed workspaces. Any
+backup are retained for recovery. Missing or unreadable state only neutralizes
+hooks when an authenticated action-isolation marker proves action mode was
+activated for that workspace; user hooks are untouched for local, skipped, or
+unexposed workspaces. Any
 PR head advance made outside the runner-owned push — including an action-pushed
 commit — is rejected as a security failure before review, validation,
 re-review, or publication and is never reported as delivered. Request and
