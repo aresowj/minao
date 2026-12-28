@@ -20,7 +20,7 @@ type fileDiff struct {
 }
 
 var (
-	hunkHeaderRE = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
+	hunkHeaderRE = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 	callRE       = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	identRE      = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]{2,}`)
 	quotedKeyRE  = regexp.MustCompile(`["']([A-Za-z_][A-Za-z0-9_.-]*)["']`)
@@ -69,8 +69,62 @@ func parseUnifiedDiff(diff string) map[string]fileDiff {
 	current := ""
 	inHunk := false
 	newLine := 0
+	oldRemaining := 0
+	newRemaining := 0
+	hunkCount := func(raw string) int {
+		if raw == "" {
+			return 1
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return 0
+		}
+		return n
+	}
+	processHunkLine := func(line string) bool {
+		if current == "" {
+			return false
+		}
+		fd := out[current]
+		if fd.addedLines == nil {
+			fd.addedLines = make(map[int]bool)
+		}
+		switch {
+		case strings.HasPrefix(line, "+"):
+			fd.addedLines[newLine] = true
+			fd.addedText = append(fd.addedText, line[1:])
+			newLine++
+			if newRemaining > 0 {
+				newRemaining--
+			}
+		case strings.HasPrefix(line, "-"):
+			fd.removedText = append(fd.removedText, line[1:])
+			if oldRemaining > 0 {
+				oldRemaining--
+			}
+		case strings.HasPrefix(line, "\\"):
+		case strings.HasPrefix(line, " "):
+			newLine++
+			if oldRemaining > 0 {
+				oldRemaining--
+			}
+			if newRemaining > 0 {
+				newRemaining--
+			}
+		default:
+			return false
+		}
+		out[current] = fd
+		return true
+	}
 	for _, raw := range strings.Split(diff, "\n") {
 		line := strings.TrimSuffix(raw, "\r")
+		if inHunk && (oldRemaining > 0 || newRemaining > 0) {
+			if !processHunkLine(line) {
+				inHunk = false
+			}
+			continue
+		}
 		if strings.HasPrefix(line, "diff --git ") {
 			current = ""
 			inHunk = false
@@ -103,40 +157,19 @@ func parseUnifiedDiff(diff string) map[string]fileDiff {
 				inHunk = false
 				continue
 			}
-			start, err := strconv.Atoi(match[1])
+			start, err := strconv.Atoi(match[3])
 			if err != nil {
 				inHunk = false
 				continue
 			}
 			newLine = start
+			oldRemaining = hunkCount(match[2])
+			newRemaining = hunkCount(match[4])
 			inHunk = true
 			continue
 		}
-		if !inHunk || current == "" {
-			continue
-		}
-		fd := out[current]
-		if fd.addedLines == nil {
-			fd.addedLines = make(map[int]bool)
-		}
-		switch {
-		case strings.HasPrefix(line, "+"):
-			fd.addedLines[newLine] = true
-			fd.addedText = append(fd.addedText, line[1:])
-			newLine++
-			out[current] = fd
-		case strings.HasPrefix(line, "-"):
-			fd.removedText = append(fd.removedText, line[1:])
-			out[current] = fd
-		case strings.HasPrefix(line, "\\"):
-			out[current] = fd
-		case strings.HasPrefix(line, " "):
-			newLine++
-			out[current] = fd
-		default:
-			// A new file header or trailer ends the hunk.
+		if inHunk && !processHunkLine(line) {
 			inHunk = false
-			out[current] = fd
 		}
 	}
 	return out

@@ -69,6 +69,37 @@ func blockByPrefix(result Result, prefix string) (string, string, bool) {
 	return "", "", false
 }
 
+func TestParseUnifiedDiffPreservesLinesStartingWithHeaderMarkers(t *testing.T) {
+	diff := `diff --git a/a.go b/a.go
+--- a/a.go
++++ b/a.go
+@@ -1,2 +1,2 @@
+ package a
+--- old marker
++++ new marker
+`
+	files := parseUnifiedDiff(diff)
+	fd, ok := files["a.go"]
+	if !ok {
+		t.Fatalf("parseUnifiedDiff missing a.go: %+v", files)
+	}
+	if !fd.addedLines[2] || len(fd.addedText) != 1 || fd.addedText[0] != "++ new marker" {
+		t.Fatalf("added marker line was misparsed: %+v", fd)
+	}
+	if len(fd.removedText) != 1 || fd.removedText[0] != "-- old marker" {
+		t.Fatalf("removed marker line was misparsed: %+v", fd)
+	}
+}
+
+func TestParseUnifiedDiffTreatsTrailingContextAsComplete(t *testing.T) {
+	diff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-old\n+new\n"
+	files := parseUnifiedDiff(diff)
+	fd, ok := files["a.go"]
+	if !ok || !fd.addedLines[1] || len(fd.removedText) != 1 || fd.removedText[0] != "old" {
+		t.Fatalf("parseUnifiedDiff = %+v", files)
+	}
+}
+
 func TestCollectIncludesBoundedRelatedDefinitionsCallersTestsAndConfig(t *testing.T) {
 	tree := &fakeTree{
 		label: "staged Git index (not the working tree)",

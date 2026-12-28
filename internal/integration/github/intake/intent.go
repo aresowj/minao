@@ -51,7 +51,7 @@ func FetchPRIntent(ctx context.Context, client *Client, repository string, pr Pu
 	intent.Title = title
 	intent.Body = body
 
-	refs := extractLinkedRefs(pr.Body)
+	refs := extractLinkedRefs(pr.Body, repository)
 	if len(refs) > repoctx.MaxLinkedRequirements {
 		intent.Notes = append(intent.Notes, fmt.Sprintf("Only the first %d of %d linked requirement references were fetched.", repoctx.MaxLinkedRequirements, len(refs)))
 		refs = refs[:repoctx.MaxLinkedRequirements]
@@ -122,7 +122,7 @@ func FetchPRIntent(ctx context.Context, client *Client, repository string, pr Pu
 	return intent, nil
 }
 
-func extractLinkedRefs(body string) []linkedRef {
+func extractLinkedRefs(body, repository string) []linkedRef {
 	if strings.TrimSpace(body) == "" {
 		return nil
 	}
@@ -163,6 +163,11 @@ func extractLinkedRefs(body string) []linkedRef {
 	var out []linkedRef
 	for _, m := range matches {
 		repo := m.ref.Repository
+		if repo == "" {
+			// Implicit references target the reviewed repository, so dedupe
+			// them together with explicit references to the same repository.
+			repo = repository
+		}
 		if repo != "" {
 			repo = strings.ToLower(repo)
 		}

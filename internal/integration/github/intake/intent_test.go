@@ -44,7 +44,7 @@ func TestFetchPRIntentBoundsAndOnlyFetchesSameRepositoryLinkedIssues(t *testing.
 		Repository: "example/review",
 		Number:     42,
 		Title:      "PR title",
-		Body:       "Implements requirement. Fixes #7, fixes example/other#9, and resolves #8. Also https://github.com/example/other/issues/10.",
+		Body:       "Implements requirement. Fixes #7, fixes example/other#9, and resolves #8. Also https://github.com/example/other/issues/10 and https://github.com/example/review/issues/7.",
 		HeadSHA:    testSHA,
 	}
 	intent, err := FetchPRIntent(context.Background(), client, "example/review", pr)

@@ -255,9 +255,9 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 		if c.snippetLineByteTruncations > 0 {
 			lines = append(lines, fmt.Sprintf("Snippet line byte limit truncated %d excerpt line(s).", c.snippetLineByteTruncations))
 		}
-		for cat, count := range omitted {
-			if count > 0 {
-				lines = append(lines, fmt.Sprintf("Omitted %s files due to context limits: %d", cat, count))
+		for _, cat := range categoryOrder {
+			if count := omitted[cat.name]; count > 0 {
+				lines = append(lines, fmt.Sprintf("Omitted %s files due to context limits: %d", cat.name, count))
 			}
 		}
 		if listTruncated {
