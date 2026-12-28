@@ -3,6 +3,7 @@ package reconcile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -649,5 +650,136 @@ func TestMergeTransferCumulativeBudgetAcrossSources(t *testing.T) {
 	}
 	if total := report1.Imported + report2.Imported; total > 2 {
 		t.Fatalf("cumulative imports = %d, budget 2", total)
+	}
+}
+
+func TestAdjustVerdictSynchronizesMarkdownVerdict(t *testing.T) {
+	scope := testScope()
+	finding := testFinding("src/a.go", 10, review.SeverityHigh, "Missing timeout in outbound call.")
+
+	// A backend comment verdict is forced to changes_requested with a blocker;
+	// the Markdown verdict line must agree with the reconciled verdict.
+	result := completed(finding)
+	result.Verdict = review.VerdictComment
+	result.Markdown = "## Review\n\nBlocking issue.\n\nReview verdict: COMMENT\n"
+	forced := reconcile(t, State{}, scope, fixedNow(0), Observation{Result: result, Target: "tree-1"})
+	if forced.Result.Verdict != review.VerdictChangesRequested {
+		t.Fatalf("forced verdict = %q", forced.Result.Verdict)
+	}
+	if !strings.Contains(forced.Result.Markdown, "Review verdict: REQUEST_CHANGES") ||
+		strings.Contains(forced.Result.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("forced Markdown verdict not synchronized: %q", forced.Result.Markdown)
+	}
+
+	// Accepted risk suppresses the blocker; the model's REQUEST_CHANGES line
+	// must be rewritten to the downgraded comment verdict.
+	id := forced.State.Records[0].ID
+	fed, err := SetFeedback(scope, forced.State, id, FeedbackAcceptedRisk, "", false, fixedNow(1)())
+	if err != nil {
+		t.Fatal(err)
+	}
+	downgrade := completed(finding)
+	downgrade.Verdict = review.VerdictChangesRequested
+	downgrade.Markdown = "## Review\n\nRisk accepted.\n\nReview verdict: REQUEST_CHANGES\n"
+	suppressed := reconcile(t, fed, scope, fixedNow(2), Observation{Result: downgrade, Target: "tree-1"})
+	if suppressed.Result.Verdict != review.VerdictComment {
+		t.Fatalf("downgraded verdict = %q", suppressed.Result.Verdict)
+	}
+	if !strings.Contains(suppressed.Result.Markdown, "Review verdict: COMMENT") ||
+		strings.Contains(suppressed.Result.Markdown, "Review verdict: REQUEST_CHANGES") {
+		t.Fatalf("downgraded Markdown verdict not synchronized: %q", suppressed.Result.Markdown)
+	}
+}
+
+func TestStoreSavePrunesVerifiedAtRecordBoundAndRejectsActiveOverflow(t *testing.T) {
+	scope := Scope{Repository: "/repo", Kind: ScopeKindLocal, Name: "changes"}
+	store, err := NewStore(t.TempDir(), scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseTime := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	state := NewState(scope)
+	for i := 0; i <= MaxRecords+5; i++ {
+		status := StatusVerified
+		if i < 4 {
+			status = StatusNew
+		}
+		state.Records = append(state.Records, Record{
+			ID:        fmt.Sprintf("f-%016x", i),
+			Finding:   testFinding(fmt.Sprintf("src/file%03d.go", i), 1, review.SeverityMedium, fmt.Sprintf("Issue number %03d needs a fix.", i)),
+			Status:    status,
+			Origin:    "review",
+			UpdatedAt: baseTime.Add(time.Duration(i) * time.Second).Format(time.RFC3339),
+		})
+	}
+	if err := store.Save(state); err != nil {
+		t.Fatalf("Save over cap with verified records: %v", err)
+	}
+	loaded, exists, err := store.Load()
+	if err != nil || !exists {
+		t.Fatalf("Load exists=%v err=%v", exists, err)
+	}
+	if len(loaded.Records) != MaxRecords {
+		t.Fatalf("loaded records = %d, want %d", len(loaded.Records), MaxRecords)
+	}
+	active, verified := 0, 0
+	seen := make(map[string]bool, len(loaded.Records))
+	for _, record := range loaded.Records {
+		seen[record.ID] = true
+		if record.Status.Active() {
+			active++
+		}
+		if record.Status == StatusVerified {
+			verified++
+		}
+	}
+	if active != 4 || verified != MaxRecords-4 {
+		t.Fatalf("active=%d verified=%d after pruning", active, verified)
+	}
+	if seen["f-0000000000000004"] || !seen["f-000000000000000a"] {
+		t.Fatalf("oldest verified records were not pruned first: %+v", seen)
+	}
+
+	overflow := NewState(scope)
+	for i := 0; i <= MaxRecords; i++ {
+		overflow.Records = append(overflow.Records, Record{
+			ID:        fmt.Sprintf("f-%016x", i),
+			Finding:   testFinding(fmt.Sprintf("active/file%03d.go", i), 1, review.SeverityHigh, fmt.Sprintf("Active issue %03d.", i)),
+			Status:    StatusNew,
+			Origin:    "review",
+			UpdatedAt: baseTime.Add(time.Duration(i) * time.Second).Format(time.RFC3339),
+		})
+	}
+	if err := store.Save(overflow); err == nil || !strings.Contains(err.Error(), "record bound") {
+		t.Fatalf("Save active overflow error = %v, want record bound failure", err)
+	}
+	stillLoaded, exists, err := store.Load()
+	if err != nil || !exists || len(stillLoaded.Records) != MaxRecords {
+		t.Fatalf("failed save overwrote state: exists=%v records=%d err=%v", exists, len(stillLoaded.Records), err)
+	}
+}
+
+func TestCheckpointEncodingUsesHexPayload(t *testing.T) {
+	scope := Scope{Repository: "owner/name", Kind: ScopeKindPR, Name: "42"}
+	finding := testFinding("src/a.go", 10, review.SeverityHigh, "Missing authorization check.")
+	outcome := reconcile(t, State{}, scope, fixedNow(0), Observation{Result: completed(finding), Target: "head-1"})
+	marker, err := EncodeCheckpoint(scope, outcome.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(marker, checkpointPrefix) || !strings.HasSuffix(marker, checkpointSuffix) {
+		t.Fatalf("unexpected marker framing: %q", marker)
+	}
+	payload := strings.TrimSuffix(strings.TrimPrefix(marker, checkpointPrefix), checkpointSuffix)
+	if payload == "" {
+		t.Fatal("empty checkpoint payload")
+	}
+	for _, r := range payload {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			t.Fatalf("checkpoint payload contains non-hex rune %q: %q", r, payload)
+		}
+	}
+	if _, found, err := ExtractCheckpoint(scope, marker+"\n## Review\n"); err != nil || !found {
+		t.Fatalf("hex checkpoint round trip found=%v err=%v", found, err)
 	}
 }

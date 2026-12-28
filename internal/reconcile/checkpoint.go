@@ -2,7 +2,7 @@ package reconcile
 
 import (
 	"bytes"
-	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -72,9 +72,9 @@ func EncodeCheckpoint(scope Scope, state State) (string, error) {
 		if err != nil {
 			return "", review.WrapError(review.ClassInternal, "reconcile.checkpoint", err)
 		}
-		encodedLen := base64.RawURLEncoding.EncodedLen(len(data))
+		encodedLen := hex.EncodedLen(len(data))
 		if encodedLen <= payloadBudget {
-			encoded := base64.RawURLEncoding.EncodeToString(data)
+			encoded := hex.EncodeToString(data)
 			marker := checkpointPrefix + encoded + checkpointSuffix
 			if len(marker) > MaxCheckpointBytes {
 				return "", invalid("checkpoint exceeds %d bytes", MaxCheckpointBytes)
@@ -127,12 +127,13 @@ func ExtractCheckpoint(scope Scope, body string) (State, bool, error) {
 	if encoded == "" || strings.ContainsAny(encoded, " \t\r\n") {
 		return State{}, false, corrupt("checkpoint payload is malformed")
 	}
-	if len(encoded) > base64.RawURLEncoding.EncodedLen(MaxCheckpointBytes) || len(encoded) > MaxCheckpointBytes {
+	payloadBudget := MaxCheckpointBytes - len(checkpointPrefix) - len(checkpointSuffix)
+	if len(encoded) > payloadBudget {
 		return State{}, false, corrupt("checkpoint payload exceeds bound")
 	}
-	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	data, err := hex.DecodeString(encoded)
 	if err != nil {
-		return State{}, false, corrupt("checkpoint payload is not valid base64")
+		return State{}, false, corrupt("checkpoint payload is not valid hex")
 	}
 	if len(data) > MaxCheckpointBytes {
 		return State{}, false, corrupt("checkpoint payload exceeds bound")

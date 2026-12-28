@@ -55,9 +55,18 @@ func (r *Runner) prepareFindings(state *PhaseState, source *ciScopeSource) (*ciF
 	if source != nil && source.findingsCheckpointErr != "" {
 		findings.loadErr = source.findingsCheckpointErr
 	}
+	useCheckpoint := func() {
+		findings.prior = reconcile.NewState(scope)
+		if source != nil && source.findingsCheckpoint != nil {
+			findings.prior = *source.findingsCheckpoint
+			findings.priorExists = true
+		}
+		findings.guidanceActive = findings.incremental || len(findings.prior.Records) > 0
+		findings.includePrior = len(findings.prior.Records) > 0
+	}
 	root, err := reconcile.RootFromEnv(r.opts.Environ, r.opts.Home)
 	if err != nil {
-		findings.prior = reconcile.NewState(scope)
+		useCheckpoint()
 		if findings.loadErr == "" {
 			findings.loadErr = "Finding state directory is unavailable: " + err.Error()
 		}
@@ -70,7 +79,7 @@ func (r *Runner) prepareFindings(state *PhaseState, source *ciScopeSource) (*ciF
 	findings.store = store
 	prior, exists, loadErr := store.Load()
 	if loadErr != nil {
-		findings.prior = reconcile.NewState(scope)
+		useCheckpoint()
 		if findings.loadErr == "" {
 			findings.loadErr = "Finding state could not be read and will not be overwritten: " + loadErr.Error()
 		}
@@ -143,7 +152,7 @@ func (f *ciFindings) apply(result review.ReviewResult) (review.ReviewResult, err
 	}
 	if reconcile.RenderingNeed(outcome.Report) && strings.TrimSpace(outcome.Result.Markdown) != "" {
 		appendix := reconcile.ReconciliationAppendix(outcome.Report)
-		if appendix != "" && !strings.Contains(outcome.Result.Markdown, "### Findings Reconciliation") {
+		if appendix != "" {
 			outcome.Result.Markdown = strings.TrimRight(outcome.Result.Markdown, "\n") + "\n\n" + appendix + "\n"
 		}
 	}

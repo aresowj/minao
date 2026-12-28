@@ -67,10 +67,12 @@ func (a *App) newFindingsContext(scope reconcile.Scope, target string, increment
 		return nil, err
 	}
 	ctx := &findingsContext{
-		scope:       scope,
-		target:      target,
-		incremental: incremental,
-		now:         a.findingsNow(),
+		scope:           scope,
+		target:          target,
+		incremental:     incremental,
+		guidanceActive:  incremental,
+		embedCheckpoint: scope.Kind == reconcile.ScopeKindPR,
+		now:             a.findingsNow(),
 	}
 	root, err := reconcile.RootFromEnv(a.environ(), a.home())
 	if err != nil {
@@ -143,7 +145,7 @@ func (f *findingsContext) apply(result review.ReviewResult) (review.ReviewResult
 	}
 	if reconcile.RenderingNeed(outcome.Report) && strings.TrimSpace(outcome.Result.Markdown) != "" {
 		appendix := reconcile.ReconciliationAppendix(outcome.Report)
-		if appendix != "" && !strings.Contains(outcome.Result.Markdown, "### Findings Reconciliation") {
+		if appendix != "" {
 			outcome.Result.Markdown = strings.TrimRight(outcome.Result.Markdown, "\n") + "\n\n" + appendix + "\n"
 		}
 	}
@@ -541,6 +543,9 @@ func parseFindingsArgs(args []string) (findingsCommonOptions, error) {
 	case "list", "feedback", "transfer", "apply":
 	default:
 		return findingsCommonOptions{}, fmt.Errorf("unknown findings subcommand %q", opts.Sub)
+	}
+	if opts.Help {
+		return opts, nil
 	}
 	if opts.Sub == "feedback" && opts.ID == "" {
 		return findingsCommonOptions{}, errors.New("findings feedback requires a finding id")

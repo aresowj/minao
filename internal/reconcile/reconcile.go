@@ -482,7 +482,7 @@ func adjustVerdict(result *review.ReviewResult, records []Record, authoritative 
 		}
 	}
 	if hasBlocker {
-		result.Verdict = review.VerdictChangesRequested
+		updateReconciledVerdict(result, review.VerdictChangesRequested)
 		return
 	}
 	// Without an active medium-or-higher unsuppressed blocker, a blocking
@@ -490,18 +490,69 @@ func adjustVerdict(result *review.ReviewResult, records []Record, authoritative 
 	// no finding state is known at all; authoritative reviews and any known
 	// findings state downgrade to comment.
 	if result.Verdict == review.VerdictChangesRequested && (authoritative || len(records) > 0) {
-		result.Verdict = review.VerdictComment
+		updateReconciledVerdict(result, review.VerdictComment)
 		applyResultLimitations(result, []string{"Blocking verdict downgraded to comment because no unsuppressed active medium-or-higher finding remains."})
 	}
 	if result.Verdict == review.VerdictPass && (len(result.Findings) > 0 || len(result.Limitations) > 0) {
-		result.Verdict = review.VerdictComment
+		updateReconciledVerdict(result, review.VerdictComment)
 		if len(result.Findings) > 0 {
 			applyResultLimitations(result, []string{"approval withheld because active findings were carried forward."})
 		}
 	}
 	if result.Verdict == "" {
-		result.Verdict = review.VerdictComment
+		updateReconciledVerdict(result, review.VerdictComment)
 	}
+}
+
+func updateReconciledVerdict(result *review.ReviewResult, verdict review.Verdict) {
+	if result == nil || result.Verdict == verdict {
+		return
+	}
+	result.Verdict = verdict
+	if strings.TrimSpace(result.Markdown) != "" {
+		result.Markdown = syncVerdictLine(result.Markdown, verdict)
+	}
+	if strings.Contains(result.Summary, "Review verdict:") {
+		result.Summary = syncVerdictLine(result.Summary, verdict)
+	}
+}
+
+func syncVerdictLine(text string, verdict review.Verdict) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	label := "COMMENT"
+	switch verdict {
+	case review.VerdictPass:
+		label = "APPROVE"
+	case review.VerdictChangesRequested:
+		label = "REQUEST_CHANGES"
+	}
+	canonical := "Review verdict: " + label
+	lines := strings.Split(text, "\n")
+	matches := 0
+	matchIndex := -1
+	for i, line := range lines {
+		if strings.Contains(line, "Review verdict:") {
+			matches++
+			matchIndex = i
+		}
+	}
+	if matches == 1 {
+		lines[matchIndex] = canonical
+		return strings.Join(lines, "\n")
+	}
+	filtered := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if !strings.Contains(line, "Review verdict:") {
+			filtered = append(filtered, line)
+		}
+	}
+	trimmed := strings.TrimRight(strings.Join(filtered, "\n"), "\n")
+	if trimmed == "" {
+		return canonical
+	}
+	return trimmed + "\n\n" + canonical
 }
 
 func buildReport(scope Scope, state State, prior map[string]Record, target string, current map[string]bool, limitations []string, carried map[string]bool) Report {

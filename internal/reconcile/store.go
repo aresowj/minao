@@ -208,6 +208,10 @@ func validateRecords(records []Record) error {
 	if len(records) > MaxRecords {
 		return fmt.Errorf("state has %d findings, exceeding the %d-record bound", len(records), MaxRecords)
 	}
+	return validateRecordEntries(records)
+}
+
+func validateRecordEntries(records []Record) error {
 	seen := make(map[string]bool, len(records))
 	for i, record := range records {
 		if !validFindingID(record.ID) {
@@ -264,7 +268,7 @@ func (s *Store) Save(state State) error {
 		}
 		state.Records[i] = sanitized
 	}
-	if err := validateRecords(state.Records); err != nil {
+	if err := validateRecordEntries(state.Records); err != nil {
 		return invalid("%v", err)
 	}
 	sort.SliceStable(state.Records, func(i, j int) bool { return state.Records[i].ID < state.Records[j].ID })
@@ -273,6 +277,9 @@ func (s *Store) Save(state State) error {
 		if !dropOldestVerified(&state) {
 			return invalid("finding state exceeds the %d-record bound with active findings", MaxRecords)
 		}
+	}
+	if err := validateRecords(state.Records); err != nil {
+		return invalid("%v", err)
 	}
 	for {
 		if err := state.Seal(); err != nil {

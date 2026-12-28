@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aresowj/minao/internal/reconcile"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -197,5 +198,42 @@ func TestSubmitReviewCommentAmbiguousErrors(t *testing.T) {
 	}
 	if got := len(filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")); got != 1 {
 		t.Fatalf("review POSTs = %d, want 1", got)
+	}
+}
+
+func TestSubmitReviewPreservesTrustedCheckpointMarker(t *testing.T) {
+	scope := reconcile.Scope{Repository: testRepo, Kind: reconcile.ScopeKindPR, Name: "42"}
+	state := reconcile.NewState(scope)
+	marker, err := reconcile.EncodeCheckpoint(scope, state)
+	if err != nil {
+		t.Fatalf("EncodeCheckpoint: %v", err)
+	}
+	body := marker + "\n## Review\n\nReview verdict: COMMENT\n"
+	g := newFakeGitHub(t)
+	if _, err := SubmitReview(context.Background(), g.client(t, 0), SubmitRequest{
+		Repository: testRepo,
+		PRNumber:   42,
+		HeadSHA:    testHeadSHA,
+		Body:       body,
+		Event:      EventComment,
+		Redactor:   testRedactor(),
+	}); err != nil {
+		t.Fatalf("SubmitReview: %v", err)
+	}
+	posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
+	if len(posts) != 1 {
+		t.Fatalf("review POSTs = %d, want 1", len(posts))
+	}
+	var payload struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(posts[0].Body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(payload.Body), "<!-- "+reconcile.CheckpointVersion+" ") {
+		t.Fatalf("checkpoint marker was corrupted by redaction: %q", payload.Body)
+	}
+	if _, found, err := reconcile.ExtractCheckpoint(scope, payload.Body); err != nil || !found {
+		t.Fatalf("published checkpoint found=%v err=%v body=%q", found, err, payload.Body)
 	}
 }
