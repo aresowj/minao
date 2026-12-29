@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "case_id": "history-stacked-pr-retarget",
+  "metadata": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "prompt_version": "prompt-v2",
+    "mode": "pr",
+    "context_strategy": "diff-only",
+    "latency_ms": 500,
+    "tokens": {"input": 1000, "output": 100, "total": 1100},
+    "cost_usd": 0.01,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "pass",
+    "summary": "The workflow change looks fine.",
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "deepseek", "id": "deepseek-flash"}, "status": "completed", "verdict": "pass", "duration_ms": 500}
+    ]
+  }
+}

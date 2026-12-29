@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "case_id": "history-stacked-pr-retarget",
+  "metadata": {
+    "provider": "opencode",
+    "model": "opencode/deepseek-v4.1-flash",
+    "prompt_version": "prompt-v1",
+    "mode": "pr",
+    "context_strategy": "diff+workspace",
+    "latency_ms": 1500,
+    "tokens": {"input": 1000, "output": 200, "total": 1200},
+    "cost_usd": 0.01,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "changes_requested",
+    "summary": "Retarget trigger is missing.",
+    "findings": [
+      {
+        "severity": "high",
+        "location": {"path": ".github/workflows/on-demand-pr-review.yml", "start_line": 3, "end_line": 3},
+        "description": "The pull_request trigger omits edited, so retargeting a stacked PR onto the default branch never cancels or re-evaluates the stale review.",
+        "recommendation": "Subscribe to the edited action and re-run the gate when the base ref changes."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"}, "status": "completed", "verdict": "changes_requested", "duration_ms": 1500}
+    ]
+  }
+}

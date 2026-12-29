@@ -24,6 +24,10 @@ minao --help
 minao help <command>
 ```
 
+Maintainer-only review quality evaluation is not part of the public `minao`
+CLI; run `go run ./cmd/minao-eval` from a checkout as described in
+[quality evaluation](evaluation.md).
+
 Flags may appear before or after positional inputs; `--` ends flag parsing and
 `-` reads stdin as review material.
 
@@ -216,4 +220,5 @@ and attachment review outside Git with fake backends, invalid-combination
 rejection before I/O, exit-code mapping, local temporary Git repository modes
 (`--changes`, `--staged`, `--base`), PR metadata/scope/publication over a local
 HTTP test transport, skip handling, guarded fix snapshot cleanup, doctor,
-providers, redacted config, and explicit command registration.
+providers, redacted config, and explicit command registration. The maintainer
+eval tool is tested separately under `cmd/minao-eval` and `internal/eval`.

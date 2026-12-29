@@ -1,0 +1,21 @@
+diff --git a/internal/backend/opencode/adapter.go b/internal/backend/opencode/adapter.go
+new file mode 100644
+--- /dev/null
++++ b/internal/backend/opencode/adapter.go
+@@ -0,0 +1,16 @@
++func reviewErrorLines(stderr []byte, failed bool) []string {
++	var lines []string
++	for _, signal := range diagnosticSignals {
++		for raw := range bytes.Lines(stderr) {
++			if (failed || errorLinePattern.Match(raw)) && signal.pattern.Match(raw) {
++				lines = append(lines, "ERROR "+signal.label)
++			}
++		}
++	}
++	return lines
++}
++
++func summarize(lines []string) string {
++	// Existing behavior also reports INFO and DEBUG lines when failed is true.
++	return strings.Join(lines, "\n")
++}
