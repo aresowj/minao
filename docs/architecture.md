@@ -1,5 +1,7 @@
 # Minao architecture
 
+See the [decision index](adr/README.md) for background and trade-offs.
+
 Minao is a standalone review CLI and review engine plus a GitHub Actions host.
 Its design keeps **trigger origin**, **review target**, **model backend/provider**,
 **review policy**, and **result publication** independent: a change to one does
