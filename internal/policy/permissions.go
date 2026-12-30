@@ -204,14 +204,6 @@ func ClaudeDisallowedRules(opts ClaudePermissionOptions) []string {
 		"Edit(**/.github/pr-reviewer-*.json)",
 		"Edit(.github/prompts/**)",
 		"Edit(**/.github/prompts/**)",
-		"Edit(.github/workflows/**)",
-		"Edit(**/.github/workflows/**)",
-		"Edit(opencode.json)",
-		"Edit(opencode.jsonc)",
-		"Edit(**/opencode.json)",
-		"Edit(**/opencode.jsonc)",
-		"Edit(.opencode/**)",
-		"Edit(**/.opencode/**)",
 		"Edit(scripts/pr-review*)",
 		"Edit(**/scripts/pr-review*)",
 		"Edit(patches/**)",
@@ -277,7 +269,6 @@ func ClaudeDisallowedRules(opts ClaudePermissionOptions) []string {
 			".husky",
 			".github/actions",
 			".github/prompts",
-			".github/workflows",
 			"patches",
 		} {
 			rules = append(rules, "Edit("+root+"/"+sensitiveDir+"/**)")
@@ -286,8 +277,6 @@ func ClaudeDisallowedRules(opts ClaudePermissionOptions) []string {
 			".mcp.json",
 			".claude.json",
 			".github/path-filters.json",
-			"opencode.json",
-			"opencode.jsonc",
 		} {
 			rules = append(rules, "Edit("+root+"/"+sensitiveFile+")")
 		}
@@ -296,13 +285,6 @@ func ClaudeDisallowedRules(opts ClaudePermissionOptions) []string {
 			"Edit("+root+"/scripts/pr-review*)",
 		)
 	}
-	writeRules := make([]string, 0, len(rules))
-	for _, rule := range rules {
-		if strings.HasPrefix(rule, "Edit(") {
-			writeRules = append(writeRules, "Write("+strings.TrimPrefix(rule, "Edit("))
-		}
-	}
-	rules = append(rules, writeRules...)
 	return rules
 }
 

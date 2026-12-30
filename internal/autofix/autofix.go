@@ -11,9 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
-	"time"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/runtime"
@@ -24,20 +25,12 @@ import (
 // the original verified findings.
 type ReReviewFunc func(ctx context.Context, patch workspace.FixPatch, original *OriginalReview) (review.ReviewResult, error)
 
-// CheckRunner executes one static check command.
-type CheckRunner func(ctx context.Context, check Check, timeout time.Duration) (runtime.Result, error)
-
 // Options configures one guarded verification and delivery attempt.
 type Options struct {
 	Snapshot *workspace.Snapshot
 	Grant    policy.FixGrant
-	// ProtectedPaths overrides the protected patterns captured by the
-	// snapshot. Nil uses the snapshot's trusted protected patterns.
-	ProtectedPaths []string
-	// Checks overrides automatic static check selection when non-nil.
-	Checks []Check
-	// CheckTimeout bounds one check. Zero uses 10 minutes.
-	CheckTimeout time.Duration
+	// Exclusions are the same trusted exclusions used for the initial review.
+	Exclusions []string
 	// OriginalReview carries the verified findings from the initial review as
 	// untrusted evidence for re-review and patch-scope validation.
 	OriginalReview *OriginalReview
@@ -47,66 +40,30 @@ type Options struct {
 	ReReview ReReviewFunc
 }
 
-// CheckResult describes one static check outcome without embedding raw output.
-type CheckResult struct {
-	Name     string
-	Passed   bool
-	ExitCode int
-	Reason   string
-}
-
-// CheckFailure describes a failed static check without embedding raw output.
-type CheckFailure struct {
-	Results []CheckResult
-	Failed  CheckResult
-}
-
-// EvaluateChecks runs runner-owned static checks with bounded time and
-// redacted machine results.
-func EvaluateChecks(ctx context.Context, checks []Check, timeout time.Duration, run CheckRunner) ([]CheckResult, *CheckFailure, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	results := make([]CheckResult, 0, len(checks))
-	for _, check := range checks {
-		var (
-			commandResult runtime.Result
-			runErr        error
-		)
-		if run == nil {
-			runErr = errors.New("check runner is not configured")
-		} else {
-			commandResult, runErr = run(ctx, check, timeout)
-		}
-		passed, reason := evaluateCheckResult(check, commandResult, runErr)
-		checkResult := CheckResult{
-			Name:     check.Name,
-			Passed:   passed,
-			ExitCode: commandResult.ExitCode,
-			Reason:   reason,
-		}
-		results = append(results, checkResult)
-		if !passed {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return results, &CheckFailure{Results: results, Failed: checkResult}, ctxErr
-			}
-			return results, &CheckFailure{Results: results, Failed: checkResult}, nil
-		}
-	}
-	return results, nil, nil
-}
-
-func evaluateCheckResult(check Check, result runtime.Result, err error) (bool, string) {
+func evaluateCheckResult(result runtime.Result, err error) (bool, string) {
 	if err != nil {
 		return false, sanitizeReason(err.Error())
 	}
 	if result.ExitCode != 0 {
 		return false, fmt.Sprintf("exited with code %d", result.ExitCode)
 	}
-	if check.RejectOutput && len(bytes.TrimSpace(result.Stdout)) > 0 {
+	if result.StdoutTruncated || len(bytes.TrimSpace(result.Stdout)) > 0 {
 		return false, "reported issues"
 	}
 	return true, ""
+}
+
+func validateInputPaths(paths, exclusions []string) error {
+	filter, err := privacy.NewPolicy(exclusions)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if _, sensitive := privacy.RedactContent(path); sensitive || filter.DecidePath(path, false).Excluded {
+			return errors.New("candidate patch contains a path excluded from review")
+		}
+	}
+	return nil
 }
 
 // ValidatePatchScope validates that a candidate patch stays within protected
@@ -274,9 +231,9 @@ func Deliver(ctx context.Context, opts Options) error {
 		return fail("patch_invalid", "auto-fix reported changes but produced no changed files", nil)
 	}
 
-	patterns := opts.ProtectedPaths
-	if patterns == nil {
-		patterns = opts.Snapshot.ProtectedPaths()
+	patterns := opts.Snapshot.ProtectedPaths()
+	if err := validateInputPaths(paths, opts.Exclusions); err != nil {
+		return fail("patch_invalid", err.Error(), nil)
 	}
 	if err := ValidatePatchScope(paths, patterns, opts.OriginalReview); err != nil {
 		code := "unrelated_patch"
@@ -298,22 +255,18 @@ func Deliver(ctx context.Context, opts Options) error {
 		return fail("commit_failed", "auto-fix verification was interrupted", err)
 	}
 
-	selectedChecks := opts.Checks
-	if selectedChecks == nil {
-		selectedChecks, err = ChecksForPatch(opts.Snapshot.Dir(), opts.Grant.HeadOID, commitSHA, paths)
-		if err != nil {
-			return fail("check_failed", "trusted check selection failed: "+err.Error(), err)
+	checks, err := ChecksForPatch(opts.Snapshot.Dir(), opts.Grant.HeadOID, commitSHA, paths)
+	if err != nil {
+		return fail("check_failed", "trusted check selection failed", err)
+	}
+	for _, check := range checks {
+		result, err := opts.Snapshot.RunTrustedCheck(ctx, check.Name, check.Argv, 0)
+		if ctx.Err() != nil {
+			return fail("check_failed", "trusted check execution was interrupted", ctx.Err())
 		}
-	}
-	_, checkFailure, checkErr := EvaluateChecks(ctx, selectedChecks, opts.CheckTimeout, func(checkCtx context.Context, check Check, timeout time.Duration) (runtime.Result, error) {
-		return opts.Snapshot.RunTrustedCheck(checkCtx, check.Name, check.Argv, timeout)
-	})
-	if checkErr != nil {
-		return fail("check_failed", "trusted check execution was interrupted", checkErr)
-	}
-	if checkFailure != nil {
-		return fail("check_failed",
-			fmt.Sprintf("trusted check %q failed: %s", checkFailure.Failed.Name, checkFailure.Failed.Reason), nil)
+		if passed, reason := evaluateCheckResult(result, err); !passed {
+			return fail("check_failed", fmt.Sprintf("trusted check %q failed: %s", check.Name, reason), nil)
+		}
 	}
 	if dirty, err := opts.Snapshot.UncommittedChanges(ctx); err != nil {
 		return fail("changes_failed", "auto-fix workspace verification failed after checks: "+err.Error(), err)
@@ -324,6 +277,9 @@ func Deliver(ctx context.Context, opts Options) error {
 	patch, err := opts.Snapshot.FixPatch(ctx, opts.Grant.HeadOID)
 	if err != nil {
 		return fail("patch_invalid", "auto-fix patch could not be prepared for re-review: "+err.Error(), err)
+	}
+	if patch.HeadSHA != commitSHA || !slices.Equal(paths, patch.Files) {
+		return fail("patch_invalid", "candidate commit or file list changed after validation", nil)
 	}
 	if opts.ReReview == nil {
 		return fail("re_review_failed", "auto-fix re-review is not configured; refusing delivery", nil)

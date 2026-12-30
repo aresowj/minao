@@ -102,15 +102,14 @@ paths, refs, or the target are not authorized. It never modifies the source
 checkout directly. Backends that are not fix-capable fail with an
 unavailable-capability exit.
 
-Before a guarded fix is pushed, the runner revalidates the fix branch, pinned
-ancestry, hook isolation, local Git configuration, and origin remote; rejects
-protected-path edits or changes unrelated to verified review findings; creates
-a runner-owned commit; runs runner-owned static checks (`git diff --check` and
-`gofmt -l` on changed existing Go files) without executing repository test or
-package scripts; requires a read-only re-review of the committed patch; and
-pushes with hooks disabled followed by remote branch SHA verification. Failed
-verification stops before mutating the remote and returns an execution
-failure. Protected paths include `.github/workflows/**`, `.claude`, `.husky`,
+For local CLI and CI fixes, the runner checks the branch, ancestry, Git
+configuration, hooks, origin and changed paths. It rejects unrelated,
+protected and excluded files. It commits pending edits in the isolated
+snapshot, runs `git diff --check` and checks changed Go files with `gofmt -l`.
+It requests a read-only re-review of the committed patch before pushing.
+These checks do not run repository scripts. A failed pre-push check stops
+delivery. The runner also verifies the remote SHA after pushing. If that
+verification fails, the push may already have succeeded. Protected paths include `.github/workflows/**`, `.claude`, `.husky`,
 `.opencode`, `opencode.json`, `opencode.jsonc`, reviewer prompt/config files,
 `scripts/pr-review*`, and `patches/**`. CI Action auto-fix edits remain in the
 workspace: the Claude action cannot commit or push, and any PR head advance

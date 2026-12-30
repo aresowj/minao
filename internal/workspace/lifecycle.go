@@ -186,6 +186,9 @@ func (s *Snapshot) fixChangedPaths(ctx context.Context, baseOID string) ([]strin
 		}
 		return nil, review.WrapError(review.ClassUnavailable, op, commandFailure("git ls-files", untrackedResult, err))
 	}
+	if diffResult.StdoutTruncated || untrackedResult.StdoutTruncated {
+		return nil, review.WrapError(review.ClassIncomplete, op, errors.New("candidate fix file list exceeded the output limit"))
+	}
 	seen := make(map[string]bool)
 	paths := make([]string, 0)
 	for _, list := range [][]string{splitNUL(string(diffResult.Stdout)), splitNUL(string(untrackedResult.Stdout))} {

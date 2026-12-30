@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/workspace"
 )
@@ -95,6 +96,20 @@ func PatchContext(workspaceDir string, patch workspace.FixPatch, original *Origi
 	}
 	if patch.DiffTruncated {
 		collected.Limitations = append(collected.Limitations, "The auto-fix patch diff exceeded the output limit and was truncated; later changes may be missing.")
+	}
+	redacted := false
+	for i, block := range collected.Text {
+		mask := privacy.RedactContent
+		if block.Label == "git:diff" {
+			mask = privacy.RedactDiff
+		}
+		if cleaned, changed := mask(block.Text); changed {
+			collected.Text[i].Text = cleaned
+			redacted = true
+		}
+	}
+	if redacted {
+		collected.Limitations = append(collected.Limitations, "Sensitive content was redacted from the candidate fix review.")
 	}
 	return collected
 }

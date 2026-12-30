@@ -2,12 +2,11 @@ package autofix
 
 import (
 	"context"
-	"errors"
+
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/review"
@@ -32,7 +31,7 @@ func TestChecksForPatchSelectsOnlyStaticChecks(t *testing.T) {
 	if len(checks) != 2 || checks[0].Name != "git-diff-check" || checks[1].Name != "gofmt" {
 		t.Fatalf("checks = %+v", checks)
 	}
-	if !checks[0].RejectOutput || checks[0].Argv[0] != "git" || !strings.Contains(strings.Join(checks[0].Argv, " "), base+".."+head) {
+	if checks[0].Argv[0] != "git" || !strings.Contains(strings.Join(checks[0].Argv, " "), base+".."+head) {
 		t.Fatalf("diff check = %+v", checks[0])
 	}
 	if len(checks[1].Argv) != 3 || checks[1].Argv[0] != "gofmt" || checks[1].Argv[1] != "-l" || filepath.Base(checks[1].Argv[2]) != "main.go" {
@@ -43,30 +42,28 @@ func TestChecksForPatchSelectsOnlyStaticChecks(t *testing.T) {
 	}
 }
 
-func TestEvaluateChecksReportsFailuresAndCancellation(t *testing.T) {
-	checks := []Check{
-		{Name: "ok", Argv: []string{"true"}},
-		{Name: "output", Argv: []string{"gofmt"}, RejectOutput: true},
-	}
-	results, failure, err := EvaluateChecks(context.Background(), checks, time.Second, func(_ context.Context, check Check, _ time.Duration) (runtime.Result, error) {
-		if check.Name == "output" {
-			return runtime.Result{ExitCode: 0, Stdout: []byte("main.go\n")}, nil
+func TestStaticChecksRejectIncompleteOutput(t *testing.T) {
+	for _, r := range []runtime.Result{{ExitCode: 1}, {Stdout: []byte("main.go")}, {StdoutTruncated: true}} {
+		if ok, _ := evaluateCheckResult(r, nil); ok {
+			t.Fatal("accepted unsuccessful check")
 		}
-		return runtime.Result{ExitCode: 0}, nil
-	})
-	if err != nil {
-		t.Fatalf("EvaluateChecks: %v", err)
 	}
-	if failure == nil || failure.Failed.Name != "output" || len(results) != 2 || !results[0].Passed || results[1].Passed {
-		t.Fatalf("results = %+v failure = %+v", results, failure)
+}
+
+func TestFixReviewInputPrivacy(t *testing.T) {
+	for _, path := range []string{".env", "private/main.go"} {
+		if validateInputPaths([]string{path}, []string{"private/**"}) == nil {
+			t.Fatal("accepted excluded patch path")
+		}
 	}
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, failure, err = EvaluateChecks(canceled, []Check{{Name: "fail", Argv: []string{"false"}}}, time.Second, func(context.Context, Check, time.Duration) (runtime.Result, error) {
-		return runtime.Result{ExitCode: 1}, nil
-	})
-	if !errors.Is(err, context.Canceled) || failure == nil {
-		t.Fatalf("canceled check err = %v failure = %+v", err, failure)
+	ctx := PatchContext("", workspace.FixPatch{Diff: "-API_KEY=removed_canary_value\n+API_KEY=new_canary_value"}, &OriginalReview{Summary: "password=summary_canary_value"})
+	if len(ctx.Limitations) == 0 {
+		t.Fatal("missing redaction limitation")
+	}
+	for _, block := range ctx.Text {
+		if strings.Contains(block.Text, "canary_value") {
+			t.Fatal("secret reached re-review")
+		}
 	}
 }
 

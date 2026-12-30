@@ -182,6 +182,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		outcome.Result.Status == review.StatusCompleted {
 		original := autofix.OriginalReviewFromResult(outcome.Result)
 		err := autofix.Deliver(ctx, autofix.Options{
+			Exclusions:     reviewExclusions(cfg, opts),
 			Snapshot:       prepared.fix.snapshot,
 			Grant:          prepared.fix.state.grant,
 			OriginalReview: original,

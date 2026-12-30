@@ -15,9 +15,6 @@ import (
 type Check struct {
 	Name string
 	Argv []string
-	// RejectOutput fails the check when the command writes to stdout even if
-	// it exits zero (for example `gofmt -l` listing unformatted files).
-	RejectOutput bool
 }
 
 // ChecksForPatch returns the built-in static checks relevant to a committed
@@ -26,43 +23,22 @@ type Check struct {
 // only parses the changed Go source files that exist as regular files.
 func ChecksForPatch(workspaceDir, baseSHA, headSHA string, changedFiles []string) ([]Check, error) {
 	checks := make([]Check, 0, 2)
-	if baseSHA != "" || headSHA != "" {
-		if !policy.ValidCommitOID(baseSHA) || !policy.ValidCommitOID(headSHA) {
-			return nil, errors.New("static diff check requires full base and head commit IDs")
-		}
-		checks = append(checks, Check{
-			Name:         "git-diff-check",
-			Argv:         []string{"git", "diff", "--check", baseSHA + ".." + headSHA},
-			RejectOutput: true,
-		})
-	}
-	goFiles := existingGoFiles(workspaceDir, changedFiles)
-	if len(goFiles) > 0 {
-		argv := make([]string, 0, len(goFiles)+2)
-		argv = append(argv, "gofmt", "-l")
-		argv = append(argv, goFiles...)
-		checks = append(checks, Check{
-			Name:         "gofmt",
-			Argv:         argv,
-			RejectOutput: true,
-		})
-	}
-	return checks, nil
-}
 
-// SelectChecks returns only the file-based static checks relevant to changed
-// files. It never selects commands supplied by repository files or material.
-func SelectChecks(workspaceDir string, changedFiles []string) ([]Check, error) {
-	checks := make([]Check, 0, 1)
+	if !policy.ValidCommitOID(baseSHA) || !policy.ValidCommitOID(headSHA) {
+		return nil, errors.New("static diff check requires full base and head commit IDs")
+	}
+	checks = append(checks, Check{
+		Name: "git-diff-check",
+		Argv: []string{"git", "diff", "--check", baseSHA + ".." + headSHA},
+	})
 	goFiles := existingGoFiles(workspaceDir, changedFiles)
 	if len(goFiles) > 0 {
 		argv := make([]string, 0, len(goFiles)+2)
 		argv = append(argv, "gofmt", "-l")
 		argv = append(argv, goFiles...)
 		checks = append(checks, Check{
-			Name:         "gofmt",
-			Argv:         argv,
-			RejectOutput: true,
+			Name: "gofmt",
+			Argv: argv,
 		})
 	}
 	return checks, nil

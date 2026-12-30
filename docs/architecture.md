@@ -63,9 +63,9 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   structured result and approval gates.
 - **Explicit side effects.** Collection and model execution never publish.
   Publication and fixes require explicit caller gates and adapter-owned
-  credential checks. A candidate fix is only committed and pushed after
-  branch, hook/config, protected-path, and patch-scope validation, trusted
-  static checks, a read-only re-review, and remote SHA verification. Action
+  credential checks. The runner checks the branch, hooks, configuration and
+  patch scope before committing candidate edits locally. It runs static checks
+  and a read-only re-review before pushing, then verifies the remote SHA. Action
   workflows may edit the checkout but cannot commit or push; any PR head
   advance outside the runner-owned push is rejected. Diagnostics and phase
   state are credential-free and redacted.

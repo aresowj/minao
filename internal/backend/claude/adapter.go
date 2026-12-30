@@ -945,7 +945,7 @@ func buildLocalInvocation(in invocationInput) ([]string, []byte, error) {
 	switch {
 	case autoFix:
 		args = append(args, "--allowedTools")
-		args = append(args, claudeAllowedRules(true)...)
+		args = append(args, claudeAllowedRules()...)
 		args = append(args, "--disallowedTools")
 		args = append(args, claudeDisallowedRules(true, in.Home, in.Workspace)...)
 		args = append(args, "--permission-mode", "dontAsk")

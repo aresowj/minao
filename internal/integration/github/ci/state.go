@@ -79,8 +79,7 @@ type ScopeState struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
-// HooksState records the prior workspace core.hooksPath captured before a
-// phase neutralized untrusted hooks, so finalize can restore it.
+// HookEntry describes a saved workspace hook for restoration.
 type HookEntry struct {
 	Path   string `json:"path"`
 	Kind   string `json:"kind"`
@@ -89,6 +88,8 @@ type HookEntry struct {
 	Target string `json:"target,omitempty"`
 }
 
+// HooksState records the prior workspace core.hooksPath captured before a
+// phase neutralized untrusted hooks, so finalize can restore it.
 type HooksState struct {
 	Captured  bool        `json:"captured,omitempty"`
 	HadPrior  bool        `json:"had_prior,omitempty"`
@@ -96,10 +97,6 @@ type HooksState struct {
 	Isolated  bool        `json:"isolated,omitempty"`
 	Preserved bool        `json:"preserved,omitempty"`
 	GitHooks  []HookEntry `json:"git_hooks,omitempty"`
-	// ConfigSHA256 is retained for state-schema compatibility only. Action
-	// workspace validation does not trust integrity fields read from this
-	// same-user model-writable state file.
-	ConfigSHA256 string `json:"config_sha256,omitempty"`
 }
 
 // ResultState is the redacted, secret-free outcome summary saved after an

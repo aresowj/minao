@@ -218,7 +218,7 @@ func buildClaudeArgsString(in PrepareInput) string {
 	switch {
 	case in.AutoFix:
 		parts = append(parts, "--allowedTools")
-		for _, rule := range claudeAllowedRules(true) {
+		for _, rule := range claudeAllowedRules() {
 			parts = append(parts, quoteShell(rule))
 		}
 		parts = append(parts, "--disallowedTools")
@@ -310,9 +310,9 @@ func claudeActionReviewRules(in PrepareInput) ([]string, []string) {
 
 const claudeSettingsJSON = `{"disableAllHooks":true}`
 
-// claudeAllowedRules returns the exact auto-fix allowlist from the legacy
-// contract. Read-only legacy arguments do not pass an allowlist.
-func claudeAllowedRules(autoFix bool) []string {
+// claudeAllowedRules lists the tools available for candidate edits.
+// The runner owns commit and push operations.
+func claudeAllowedRules() []string {
 	rules := []string{
 		"Read",
 		"Grep",
@@ -331,7 +331,6 @@ func claudeAllowedRules(autoFix bool) []string {
 		"Bash(git ls-files:*)",
 		"Bash(gofmt:*)",
 	}
-	_ = autoFix
 	return rules
 }
 

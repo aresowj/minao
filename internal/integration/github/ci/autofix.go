@@ -12,6 +12,7 @@ import (
 
 func (r *Runner) deliverLocalFix(ctx context.Context, state *PhaseState, cfg provider.Config, reg *provider.Registry, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, snapshot *workspace.Snapshot, fixAuth FixAuthorization, original *autofix.OriginalReview, observer review.Observer) error {
 	return autofix.Deliver(ctx, autofix.Options{
+		Exclusions:     cfg.InputExclusions(),
 		Snapshot:       snapshot,
 		Grant:          fixAuth.Grant,
 		OriginalReview: original,
