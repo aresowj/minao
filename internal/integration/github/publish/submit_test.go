@@ -27,12 +27,6 @@ type fakeReview struct {
 	CommitID string
 }
 
-type fakeFile struct {
-	Filename string
-	Status   string
-	Patch    string
-}
-
 type recordedRequest struct {
 	Method string
 	Path   string
@@ -57,15 +51,11 @@ type fakeGitHub struct {
 	reviews      []fakeReview
 	reviewsPages [][]fakeReview
 
-	files       []fakeFile
-	filesStatus int
-
 	reviewEventStatus    map[ReviewEvent]int
 	reviewDefaultStatus  int
 	reviewResponseAuthor string
 	postReviewExtras     []fakeReview
 	omitPostedReview     bool
-	rejectWithComments   bool
 	headAfterReviewPost  string
 	headAfterReviewsPage string
 	reviewsListStatus    int
@@ -189,10 +179,9 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && path == prefix+"/pulls/42/reviews":
 		var body struct {
-			Body     string            `json:"body"`
-			Event    ReviewEvent       `json:"event"`
-			CommitID string            `json:"commit_id"`
-			Comments []json.RawMessage `json:"comments"`
+			Body     string      `json:"body"`
+			Event    ReviewEvent `json:"event"`
+			CommitID string      `json:"commit_id"`
 		}
 		_ = json.Unmarshal(raw, &body)
 		g.mu.Lock()
@@ -203,8 +192,6 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			status = s
 		} else if g.reviewDefaultStatus != 0 {
 			status = g.reviewDefaultStatus
-		} else if g.rejectWithComments && len(body.Comments) > 0 {
-			status = http.StatusUnprocessableEntity
 		}
 		author := g.reviewResponseAuthor
 		id := g.nextRevID
@@ -337,27 +324,6 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{}`))
-
-	case r.Method == http.MethodGet && path == prefix+"/pulls/42/files":
-		g.mu.Lock()
-		filesStatus := g.filesStatus
-		files := append([]fakeFile(nil), g.files...)
-		g.mu.Unlock()
-		if filesStatus != 0 {
-			w.WriteHeader(filesStatus)
-			_, _ = w.Write([]byte(`{"message":"simulated files failure"}`))
-			return
-		}
-		out := make([]map[string]any, 0, len(files))
-		for _, file := range files {
-			out = append(out, map[string]any{
-				"filename": file.Filename,
-				"status":   file.Status,
-				"patch":    file.Patch,
-			})
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(out)
 
 	case r.Method == http.MethodPost && path == prefix+"/pulls/42/requested_reviewers":
 		g.mu.Lock()

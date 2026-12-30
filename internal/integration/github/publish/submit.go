@@ -61,9 +61,6 @@ type SubmitRequest struct {
 	Body       string      `json:"body"`
 	Event      ReviewEvent `json:"event"`
 	MaxBytes   int         `json:"max_bytes,omitempty"`
-	// Comments attaches validated structured findings to changed lines of the
-	// exact reviewed commit. The review body still carries the summary fallback.
-	Comments []InlineComment `json:"comments,omitempty"`
 	// Redactor masks caller-known private details before posting. Built-in
 	// credential masking always runs.
 	Redactor Redactor `json:"-"`
@@ -76,7 +73,6 @@ type SubmitOutcome struct {
 	RequestedEvent ReviewEvent `json:"requested_event"`
 	SubmittedEvent ReviewEvent `json:"submitted_event,omitempty"`
 	Fallback       bool        `json:"fallback,omitempty"`
-	InlineFallback bool        `json:"inline_fallback,omitempty"`
 	Truncated      bool        `json:"truncated,omitempty"`
 }
 
@@ -126,29 +122,25 @@ func isAmbiguousError(err error) bool {
 }
 
 type reviewPayload struct {
-	Body     string          `json:"body"`
-	Event    ReviewEvent     `json:"event"`
-	CommitID string          `json:"commit_id"`
-	Comments []InlineComment `json:"comments,omitempty"`
+	Body     string      `json:"body"`
+	Event    ReviewEvent `json:"event"`
+	CommitID string      `json:"commit_id"`
 }
 
-func marshalReviewPayload(body string, event ReviewEvent, commitID string, comments []InlineComment) ([]byte, error) {
+func marshalReviewPayload(body string, event ReviewEvent, commitID string) ([]byte, error) {
 	return marshalJSON(reviewPayload{
 		Body:     body,
 		Event:    event,
 		CommitID: commitID,
-		Comments: comments,
 	})
 }
 
 // SubmitReview verifies that the PR still points at req.HeadSHA, pins every
-// review POST (including rejection and summary-only fallbacks) to that exact
-// commit_id, truncates the body and redacted inline comment bodies, and
-// submits the review. A definitive rejection of a non-COMMENT event is retried
-// once as COMMENT; a definitive rejection with inline comments is retried once
-// without inline comments so summary fallback remains available; ambiguous
-// POSTs are never replayed. The review stamp is not part of the review body,
-// and the Minao ownership marker is always its first line.
+// review POST (including rejection fallbacks) to that exact commit_id,
+// truncates the redacted body, and submits the review. A definitive rejection
+// of a non-COMMENT event is retried once as COMMENT; ambiguous POSTs are never
+// replayed. The review stamp is not part of the review body, and the Minao
+// ownership marker is always its first line.
 func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest) (SubmitOutcome, error) {
 	event, err := NormalizeReviewEvent(string(req.Event))
 	if err != nil {
@@ -175,9 +167,6 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	if maxBytes < 1 {
 		return outcome, invalidError("SubmitReview", "max bytes must be positive")
 	}
-	if err := validateInlineComments(req.Comments); err != nil {
-		return outcome, err
-	}
 
 	pr, err := intake.FetchPullRequest(ctx, client, req.Repository, req.PRNumber)
 	if err != nil {
@@ -187,23 +176,13 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		return outcome, publishError("verify PR head", fmt.Errorf("%w: expected %s, PR now has %s", ErrHeadMoved, req.HeadSHA, pr.HeadSHA))
 	}
 
-	comments := make([]InlineComment, 0, len(req.Comments))
-	for _, comment := range req.Comments {
-		comment.Body = redactText(comment.Body, req.Redactor)
-		comment.Body, _ = truncateBody(comment.Body, MaxInlineCommentBytes, TruncatedInlineCommentNotice)
-		comments = append(comments, comment)
-	}
 	markedBody := withOwnershipMarker(redactText(req.Body, req.Redactor))
 	body, truncated := truncateReviewBody(markedBody, maxBytes, TruncatedReviewNotice)
 	outcome.Truncated = truncated
 	path := fmt.Sprintf("%s/pulls/%d/reviews", prefix, req.PRNumber)
 
-	submit := func(bodyText string, ev ReviewEvent, includeComments bool) (intake.Response, error) {
-		var payloadComments []InlineComment
-		if includeComments {
-			payloadComments = comments
-		}
-		payload, err := marshalReviewPayload(stripReviewBodySentinel(bodyText), ev, req.HeadSHA, payloadComments)
+	submit := func(bodyText string, ev ReviewEvent) (intake.Response, error) {
+		payload, err := marshalReviewPayload(stripReviewBodySentinel(bodyText), ev, req.HeadSHA)
 		if err != nil {
 			return intake.Response{}, err
 		}
@@ -220,7 +199,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		return outcome, nil
 	}
 
-	resp, err := submit(body, event, len(comments) > 0)
+	resp, err := submit(body, event)
 	if err == nil {
 		return finish(resp, event)
 	}
@@ -232,28 +211,6 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		return outcome, publishError("submit review", err)
 	}
 
-	// A definitive rejection with inline comments may be caused by the comment
-	// payload. Retry the same event once without inline comments so the
-	// structured summary fallback body can still be published.
-	rejectCause := err
-	if len(comments) > 0 {
-		summaryResp, summaryErr := submit(body, event, false)
-		if summaryErr == nil {
-			outcome.InlineFallback = true
-			return finish(summaryResp, event)
-		}
-		if isAmbiguousError(summaryErr) {
-			summaryErr = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, summaryErr)
-			rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause)
-			return outcome, publishError("submit review", errors.Join(rejectErr, summaryErr))
-		}
-		if !isEventRejection(summaryErr) {
-			return outcome, publishError("submit review", errors.Join(
-				fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause), summaryErr))
-		}
-		rejectCause = summaryErr
-		outcome.InlineFallback = true
-	}
 	if event != EventComment {
 		fallbackBody := renderFallbackReviewBody(body, event, EventComment)
 		var fallbackTruncated bool
@@ -261,10 +218,10 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		if fallbackTruncated {
 			outcome.Truncated = true
 		}
-		fallbackResp, fallbackErr := submit(fallbackBody, EventComment, false)
+		fallbackResp, fallbackErr := submit(fallbackBody, EventComment)
 		outcome.SubmittedEvent = EventComment
 		if fallbackErr != nil {
-			rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause)
+			rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, err)
 			if isAmbiguousError(fallbackErr) {
 				fallbackErr = fmt.Errorf("%w: %w", ErrAmbiguousSubmission, fallbackErr)
 			}
@@ -274,7 +231,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 		outcome.SubmittedEvent = EventComment
 		return finish(fallbackResp, EventComment)
 	}
-	rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, rejectCause)
+	rejectErr := fmt.Errorf("%w: %s rejected: %w", ErrReviewRejected, event, err)
 	return outcome, publishError("submit review", rejectErr)
 }
 
@@ -494,7 +451,6 @@ type PublishOutcome struct {
 	RequestedEvent  ReviewEvent         `json:"requested_event,omitempty"`
 	SubmittedEvent  ReviewEvent         `json:"submitted_event,omitempty"`
 	Fallback        bool                `json:"fallback,omitempty"`
-	InlineFallback  bool                `json:"inline_fallback,omitempty"`
 	Truncated       bool                `json:"truncated,omitempty"`
 	Dismissed       int                 `json:"dismissed,omitempty"`
 	DismissalFailed bool                `json:"dismissal_failed,omitempty"`
@@ -686,22 +642,12 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 	event := EventForVerdictWithPolicy(normalized.Verdict, p.approvalPolicy)
 	outcome.RequestedEvent = event
 	body := renderReviewBody(normalized, event, limitations)
-	comments, planErr := PlanInlineComments(ctx, p.client, p.repository, p.prNumber, p.expectedHeadSHA, normalized.Findings)
-	if planErr != nil {
-		if errors.Is(planErr, ErrHeadMoved) {
-			return p.finishSubmissionFailure(ctx, &outcome, SubmitOutcome{RequestedEvent: event}, event, planErr, limitations)
-		}
-		// Inline comments are best-effort; the structured findings summary in
-		// the review body remains the fallback when changed-line context fails.
-		comments = nil
-	}
 	submitted, err := SubmitReview(ctx, p.client, SubmitRequest{
 		Repository: p.repository,
 		PRNumber:   p.prNumber,
 		HeadSHA:    p.expectedHeadSHA,
 		Body:       body,
 		Event:      event,
-		Comments:   comments,
 		MaxBytes:   p.maxReviewBytes,
 		Redactor:   p.redactor,
 	})
@@ -713,12 +659,8 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 	outcome.ReviewID = submitted.ReviewID
 	outcome.Author = submitted.Author
 	outcome.Fallback = submitted.Fallback
-	outcome.InlineFallback = submitted.InlineFallback
 	outcome.Truncated = submitted.Truncated
 	outcome.ReviewSubmitted = true
-	if submitted.InlineFallback {
-		limitations = appendUniqueLimitation(limitations, "Inline comments were rejected by GitHub; findings remain in the review summary.")
-	}
 	if submitted.Fallback {
 		limitations = appendUniqueLimitation(limitations, fallbackEventLimitation(event, submitted.SubmittedEvent))
 	}
@@ -826,7 +768,6 @@ func (p *Publisher) finishSubmissionFailure(ctx context.Context, outcome *Publis
 	outcome.ReviewID = submitted.ReviewID
 	outcome.Author = submitted.Author
 	outcome.Fallback = submitted.Fallback
-	outcome.InlineFallback = submitted.InlineFallback
 	outcome.Truncated = submitted.Truncated
 	verdictLabel := string(outcome.RequestedEvent)
 	submittedLabel := string(outcome.SubmittedEvent)

@@ -100,9 +100,7 @@ so it cannot approve. Selected trusted profiles may set `blockingSeverity`
 Published reviews render that normalized verdict, summary, findings, previous
 findings, and limitations with the shared canonical Markdown generator, then
 pin every POST (including the `COMMENT` rejection fallback) to the exact
-reviewed commit and redact the final body and inline comments. Validated
-structured findings are attached to actual changed lines when available while
-the canonical review body remains the summary fallback. Prior blockers are
+reviewed commit and redact the final body. Prior blockers are
 never cleared on `COMMENT`, fallback, incomplete evidence, or missing earlier
 review context. `--publish`, `--approval-policy`, `--reviewer`, `--fix`, and
 all input-mode combinations are validated before collection or transport I/O.

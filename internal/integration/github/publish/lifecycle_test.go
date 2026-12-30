@@ -13,10 +13,9 @@ import (
 )
 
 type decodedReviewPayload struct {
-	Body     string          `json:"body"`
-	Event    ReviewEvent     `json:"event"`
-	CommitID string          `json:"commit_id"`
-	Comments []InlineComment `json:"comments"`
+	Body     string      `json:"body"`
+	Event    ReviewEvent `json:"event"`
+	CommitID string      `json:"commit_id"`
 }
 
 func decodeReviewPayload(t *testing.T, raw []byte) decodedReviewPayload {
@@ -37,78 +36,6 @@ func findingResult(verdict review.Verdict, markdown string, findings ...review.F
 		Findings: findings,
 		Attempts: []review.Attempt{{Backend: "test", Status: review.StatusCompleted, Verdict: verdict}},
 	}
-}
-
-func TestInlineCommentPlanningAndPayloadFallback(t *testing.T) {
-	findings := []review.Finding{
-		{Severity: review.SeverityHigh, Location: review.Location{Path: "a.go", StartLine: 2, EndLine: 3}, Description: "changed line finding", Recommendation: "fix it"},
-		{Severity: review.SeverityLow, Location: review.Location{Path: "a.go", StartLine: 4}, Description: "context line finding"},
-		{Severity: review.SeverityLow, Location: review.Location{Path: "a.go"}, Description: "path only finding"},
-		{Severity: review.SeverityMedium, Location: review.Location{Path: "../evil.go", StartLine: 1}, Description: "invalid path finding"},
-		{Severity: review.SeverityLow, Location: review.Location{Path: "b.go", StartLine: 1}, Description: "unchanged line finding"},
-	}
-	g := newFakeGitHub(t)
-	g.update(func(g *fakeGitHub) {
-		g.files = []fakeFile{
-			{Filename: "a.go", Status: "modified", Patch: "@@ -1,4 +1,5 @@\n line1\n-old\n+new1\n+new2\n line4\n"},
-			{Filename: "b.go", Status: "modified", Patch: "@@ -1,1 +1,1 @@\n onlycontext\n"},
-			{Filename: "gone.go", Status: "removed", Patch: "@@ -1 +0,0 @@\n-deleted\n"},
-		}
-	})
-	comments, err := PlanInlineComments(context.Background(), g.client(t, 0), testRepo, 42, testHeadSHA, findings)
-	if err != nil {
-		t.Fatalf("PlanInlineComments() error: %v", err)
-	}
-	if len(comments) != 1 || comments[0].Path != "a.go" || comments[0].Line != 2 || comments[0].Side != "RIGHT" ||
-		!strings.Contains(comments[0].Body, "changed line finding") || !strings.Contains(comments[0].Body, "Recommendation: fix it") {
-		t.Fatalf("inline comments = %+v", comments)
-	}
-	g.clearRequests()
-	p := newTestPublisher(t, g, PublisherOptions{})
-	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(),
-		findingResult(review.VerdictChangesRequested, "Summary Review verdict: APPROVE", findings...))
-	if err != nil {
-		t.Fatalf("PublishWithOutcome() error: %v", err)
-	}
-	if !outcome.ReviewSubmitted || outcome.RequestedEvent != EventRequestChanges || outcome.SubmittedEvent != EventRequestChanges {
-		t.Fatalf("outcome = %+v", outcome)
-	}
-	posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
-	if len(posts) != 1 {
-		t.Fatalf("review POSTs = %d, want 1", len(posts))
-	}
-	payload := decodeReviewPayload(t, posts[0].Body)
-	if payload.Event != EventRequestChanges || payload.CommitID != testHeadSHA || len(payload.Comments) != 1 {
-		t.Fatalf("payload = %+v", payload)
-	}
-	if payload.Comments[0].Path != "a.go" || payload.Comments[0].Line != 2 {
-		t.Fatalf("inline payload = %+v", payload.Comments)
-	}
-	if !strings.Contains(payload.Body, "changed line finding") || !strings.Contains(payload.Body, "context line finding") ||
-		!strings.Contains(payload.Body, "unchanged line finding") ||
-		!strings.HasSuffix(payload.Body, "Review verdict: REQUEST_CHANGES") ||
-		strings.Contains(payload.Body, "Review verdict: APPROVE") {
-		t.Fatalf("summary fallback body = %q", payload.Body)
-	}
-
-	t.Run("files failure retains summary fallback", func(t *testing.T) {
-		g := newFakeGitHub(t)
-		g.update(func(g *fakeGitHub) { g.filesStatus = http.StatusInternalServerError })
-		p := newTestPublisher(t, g, PublisherOptions{})
-		outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(),
-			findingResult(review.VerdictChangesRequested, "Summary", findings[0]))
-		if err != nil || !outcome.ReviewSubmitted {
-			t.Fatalf("fallback publish = %+v, %v", outcome, err)
-		}
-		posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
-		if len(posts) != 1 {
-			t.Fatalf("review POSTs = %d, want 1", len(posts))
-		}
-		payload := decodeReviewPayload(t, posts[0].Body)
-		if len(payload.Comments) != 0 || !strings.Contains(payload.Body, "changed line finding") {
-			t.Fatalf("fallback payload = %+v", payload)
-		}
-	})
 }
 
 func TestPublisherRetiresOnlyMinaoOwnedBlockersOnVerifiedApproval(t *testing.T) {
@@ -249,9 +176,6 @@ func TestPublisherStaleHeadWithFindingsMakesNoPostOrFileRead(t *testing.T) {
 		t.Fatalf("stale head submitted review: %+v", outcome)
 	}
 	requests := g.requestSnapshot()
-	if len(filterRequests(requests, http.MethodGet, "/files")) != 0 {
-		t.Fatal("stale head must not read changed files")
-	}
 	if len(filterRequests(requests, http.MethodPost, "/reviews")) != 0 {
 		t.Fatal("stale head must not post a review")
 	}
@@ -288,28 +212,7 @@ func TestPublisherMissingEarlierContextNeverDismisses(t *testing.T) {
 	}
 }
 
-func TestSubmitReviewValidatesInlineCommentsBeforeHTTP(t *testing.T) {
-	g := newFakeGitHub(t)
-	client := g.client(t, 0)
-	cases := [][]InlineComment{
-		{{Path: "../escape.go", Body: "x", Line: 1}},
-		{{Path: "a.go", Body: " ", Line: 1}},
-		{{Path: "a.go", Body: "x", Line: 0}},
-		{{Path: "a.go", Body: "x", Line: 2, StartLine: 3}},
-		{{Path: "a.go", Body: "x", Line: 1, Side: "BOTH"}},
-	}
-	for _, comments := range cases {
-		_, err := SubmitReview(context.Background(), client, SubmitRequest{
-			Repository: testRepo, PRNumber: 42, HeadSHA: testHeadSHA, Body: "body", Event: EventComment, Comments: comments,
-		})
-		if err == nil || !errors.Is(err, ErrInvalidRequest) {
-			t.Errorf("SubmitReview(%+v) error = %v", comments, err)
-		}
-	}
-	if len(g.requestSnapshot()) != 0 {
-		t.Fatalf("invalid comments made requests: %+v", g.requestSnapshot())
-	}
-
+func TestRenderStatusCompletedIncludesLimitations(t *testing.T) {
 	body, err := RenderStatus(StatusReport{Kind: StatusCompleted, Verdict: "COMMENT", SubmittedEvent: "COMMENT", Limitations: []string{"partial evidence"}})
 	if err != nil {
 		t.Fatalf("RenderStatus() error: %v", err)

@@ -86,10 +86,6 @@ func sanitizeCanonicalField(value string) string {
 	return strings.TrimSpace(output.StripVerdictLines(value))
 }
 
-func sanitizeCanonicalSingleLine(value string) string {
-	return strings.Join(strings.Fields(sanitizeCanonicalField(value)), " ")
-}
-
 var canonicalHeadingLines = map[string]bool{
 	"## Summary":           true,
 	"## Findings":          true,

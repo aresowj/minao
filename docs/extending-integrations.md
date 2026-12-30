@@ -168,10 +168,7 @@ The publisher receives the normalized `review.ReviewResult` and must:
 - render the normalized result's verdict, summary, findings, previous
   findings, and limitations through the shared canonical Markdown generator
   (with publication-specific limitations and the effective event verdict),
-  attach validated structured findings only to actual changed lines when
-  possible, bound inline bodies after redaction, retain the canonical
-  review-body summary fallback, and retry a definitive inline rejection once
-  without inline comments;
+  and redact the final rendered body before posting;
 - keep diagnostics and state credential-free and redact untrusted content;
 - return `review.ClassPublish`-classified errors on failure and never report a
   failed or incomplete execution as a successful review;
