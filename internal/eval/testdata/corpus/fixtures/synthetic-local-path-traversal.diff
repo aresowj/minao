@@ -1,0 +1,14 @@
+diff --git a/internal/api/download.go b/internal/api/download.go
+new file mode 100644
+--- /dev/null
++++ b/internal/api/download.go
+@@ -0,0 +1,9 @@
++func download(w http.ResponseWriter, r *http.Request, root string) {
++	name := r.URL.Query().Get("file")
++	data, err := os.ReadFile(filepath.Join(root, name))
++	if err != nil {
++		http.Error(w, "not found", http.StatusNotFound)
++		return
++	}
++	_, _ = w.Write(data)
++}

@@ -363,3 +363,58 @@ func TestCollectSanitizesAttachmentName(t *testing.T) {
 		t.Fatalf("media type = %q", ctx.Attachments[0].MediaType)
 	}
 }
+
+func TestCollectPrivacyFiltersAttachments(t *testing.T) {
+	const secret = "synthetic-attachment-secret-987"
+	root := t.TempDir()
+	t.Chdir(root)
+	pngBytes := encodePNG(t, 1, 1)
+	writeMaterialFile(t, root, "secrets/shot.png", pngBytes)
+	writeMaterialFile(t, root, "credentials/shot.png", pngBytes)
+	writeMaterialFile(t, root, "private/shot.png", pngBytes)
+	writeMaterialFile(t, root, ".env.shot.png", pngBytes)
+	writeMaterialFile(t, root, "API_KEY="+secret+".png", pngBytes)
+	writeMaterialFile(t, root, "safe.png", pngBytes)
+
+	ctx, err := collectMaterial(t, Options{
+		Attachments: []string{
+			"secrets/shot.png",
+			"credentials/shot.png",
+			"private/shot.png",
+			".env.shot.png",
+			"API_KEY=" + secret + ".png",
+			"safe.png",
+		},
+		Exclusions: []string{"private/**"},
+	})
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if len(ctx.Attachments) != 1 || ctx.Attachments[0].Name != "safe.png" {
+		t.Fatalf("attachments = %+v, want only safe.png", ctx.Attachments)
+	}
+	if strings.Contains(ctx.Attachments[0].Path, "API_KEY="+secret) {
+		t.Fatalf("safe attachment leaked filtered path: %q", ctx.Attachments[0].Path)
+	}
+	limitations := strings.Join(ctx.Limitations, "\n")
+	if strings.Contains(limitations, secret) {
+		t.Fatalf("attachment limitations leaked secret: %q", limitations)
+	}
+	for _, want := range []string{
+		`skipped secret directory attachment "secrets/shot.png"`,
+		`skipped secret directory attachment "credentials/shot.png"`,
+		`skipped excluded path attachment "private/shot.png"`,
+		`skipped secret file attachment ".env.shot.png"`,
+		`skipped sensitive-content attachment path "API_KEY=[REDACTED]"`,
+	} {
+		if !strings.Contains(limitations, want) {
+			t.Fatalf("attachment limitations missing %q:\n%s", want, limitations)
+		}
+	}
+
+	_, err = collectMaterial(t, Options{Attachments: []string{"secrets/shot.png"}})
+	assertInvalidError(t, err, "no review material collected")
+	if strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "secrets/shot.png") {
+		t.Fatalf("attachment error leaked filtered path: %v", err)
+	}
+}

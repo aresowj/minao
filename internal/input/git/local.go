@@ -218,9 +218,13 @@ func (r *gitRepo) emptyTreeOID(ctx context.Context) (string, error) {
 
 func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string, opts DiffOptions) (ChangeSet, error) {
 	const op = "git.LocalSource"
-	untracked, err := r.untrackedFiles(ctx, opts)
-	if err != nil {
-		return ChangeSet{}, err
+	var untracked []string
+	if opts.IncludeUntracked == nil || *opts.IncludeUntracked {
+		var err error
+		untracked, err = r.untrackedFiles(ctx, opts)
+		if err != nil {
+			return ChangeSet{}, err
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "minao-git-index-")

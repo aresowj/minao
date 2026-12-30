@@ -5,6 +5,80 @@ without invoking `git` or `gh`. Collection is read-only: it reads the supplied
 paths and never writes or modifies them. The resulting `review.ReviewContext`
 has `Git == nil` and is safe to use outside a repository.
 
+## Input privacy and filtering
+
+All input sources (Git changes, staged index, base/branch and PR diffs, explicit
+files, folder walks, stdin, and image attachments) share one privacy policy in
+`internal/input/privacy` before material is passed to a provider:
+
+- Built-in sensitive paths are always skipped: `.env*` files (except
+  `.env.example`, `.env.sample`, and `.env.template`), credential files such as
+  `.npmrc`, `.netrc`, `.pypirc`, `.git-credentials`, `.htpasswd`, `auth.json`,
+  SSH keys, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `.jks`, `.keystore`,
+  `*.secret`; secret directories `.ssh`, `.aws`, `.gnupg`; and directory
+  components named `secret`, `secrets`, `credentials`, or `.env*` at any depth
+  (for both Git and explicit file inputs). Generated/vendor directories
+  (`build`, `dist`, `vendor`, `node_modules`, etc.) are skipped inside the
+  reviewed root/relative input path, but host ancestor directories above a
+  reviewed root are not treated as part of the project. `.git` is skipped
+  silently.
+- Renames are filtered using both old and new paths, so renaming a sensitive
+  path to a safe name (or vice versa) is skipped as a whole.
+- Collected content is redacted line by line before transport. Sensitive
+  assignments (`API_KEY=...`, JSON/YAML secret fields), bearer/basic
+  credentials, URL userinfo, known token shapes, and private-key blocks
+  (including PGP and incomplete blocks) are replaced with
+  `[REDACTED]`/`[REDACTED PRIVATE KEY]`. Unified diffs are filtered too,
+  including deleted (`-`) lines, so removing a committed secret cannot send the
+  removed value to the provider. Redaction preserves line counts and unified
+  diff line prefixes, including across multiline private-key blocks, so
+  structured finding locations validate against exactly the material the
+  provider received. Git changed-file lists, stats, material labels, and
+  limitation messages are content-redacted as well, and paths whose names
+  match sensitive content are skipped with a secret-free limitation.
+- Image attachments are checked with the same path, trusted-exclusion, and
+  content-redaction rules; sensitive or excluded attachment paths are skipped
+  with secret-free limitations and never placed in provider context. A fully
+  filtered attachment list is skipped without discarding already-collected Git
+  or material text, and empty collection still fails closed.
+- Skipped paths, redacted content, excluded paths, sensitive-content
+  attachment paths, and ignored files encountered by material folder walks are
+  reported in `ReviewContext.Limitations` with secret-free messages. A material
+  collector with no text or attachments after filtering fails with `no review
+  material collected` rather than sending empty or secret material. Git sources
+  keep a valid `(no reviewable changes)` context with the same secret-free
+  limitations when every changed file is filtered, and PR scope resolution
+  turns an empty reviewable range into an explicit skipped review. Built-in Git
+  pathspec exclusions and untracked files omitted by `.gitignore` are not
+  reported individually.
+- Filtered material and its limitations flow through the same structured
+  result pipeline: prompts receive the redacted material and collection
+  limitations, structured finding locations are validated against it with
+  `output.ValidateLocations`, and final results merge privacy limitations with
+  model-reported limitations. `pass` is downgraded to `comment` with approval
+  withheld whenever any limitation or finding exists; trusted profiles with
+  `incompleteReview: "fail"` reject such incomplete evidence as an incomplete
+  error. Findings that cite skipped or withheld paths fail location validation
+  instead of approving or publishing unverifiable results.
+- Trusted exclusions are read only from trusted configuration (`exclusions` in
+  version 2 `config.json`) and a `.minaoignore` file in the trusted
+  configuration root (also `.minao/.minaoignore`). They use the same
+  gitignore-like glob syntax as nested `.gitignore` files, but exclusions can
+  only narrow collection: negation lines are ignored, built-in secret rules
+  always win, and an untrusted repository `.gitignore`, `.minaoignore`, or
+  `.minao/config.json` can never widen the policy. Invalid patterns,
+  symlinks, oversized files, or non-UTF-8 `.minaoignore` files fail closed.
+- `includeUntracked` (trusted version 2 config) and `--no-untracked` /
+  `--include-untracked` control whether `--changes` adds untracked files; the
+  default remains inclusion. `--exclude <glob>` adds trusted CLI exclusions.
+- Dry-run previews omit content by default. `--dry-run --preview-files` opts
+  into a bounded redacted preview of collected text blocks (still no model call
+  or publication), with per-block and total byte limits and control-character
+  escaping.
+- Agent outbound tools (`webfetch`/`websearch` for OpenCode and
+  `WebFetch`/`WebSearch` for Claude) are denied by default in generated
+  permissions while model-provider API transport remains unchanged.
+
 ## Collector API
 
 ```go
@@ -14,6 +88,7 @@ collector := material.New(material.Options{
     Stdin:       os.Stdin,
     StdinLabel:  "stdin", // optional; defaults to "stdin"
     Limits:      material.DefaultLimits(),
+    Exclusions:  []string{"docs/private/**"}, // trusted narrowing globs
 })
 ctx, err := collector.Collect(reqCtx, reviewRequest)
 ```
@@ -50,12 +125,11 @@ ctx, err := collector.Collect(reqCtx, reviewRequest)
 - Excluded output/vendor directories: `build`, `dist`, `vendor`,
   `node_modules`, `target`, `coverage`, `.next`, `.expo`, `.venv`,
   `__pycache__`.
-- Secret files and directories are skipped and reported: `.env*` (except
-  `.env.example`, `.env.sample`, `.env.template`), `.npmrc`, `.netrc`,
-  `.pypirc`, `.git-credentials`, `.htpasswd`, `auth.json`, credential/secret
-  files, SSH keys, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
-  `*.keystore`, `*.secret`. Secret directories include `.ssh`, `.aws`, and
-  `.gnupg`.
+- Secret files and directories are skipped and reported under the shared input
+  privacy policy above, including secret directory components at any depth
+  (`secret`, `secrets`, `credentials`, `.env*`, `.ssh`, `.aws`, `.gnupg`),
+  SSH keys, credential files, and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`,
+  `*.keystore`, `*.secret`.
 - Binary, invalid UTF-8, empty, oversized, and unreadable files are skipped
   with limitations. Binary detection is content-based (NUL byte or invalid
   UTF-8), not extension-based.

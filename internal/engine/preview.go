@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"strings"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/rules"
 )
@@ -68,10 +69,12 @@ type InputPreview struct {
 	WorkspaceGiven bool                `json:"workspace_given"`
 }
 
-// TextPreview describes one labeled material block.
+// TextPreview describes one labeled material block. Preview is populated only
+// when the caller explicitly opts into a bounded, redacted dry-run preview.
 type TextPreview struct {
-	Label string `json:"label"`
-	Bytes int    `json:"bytes"`
+	Label   string `json:"label"`
+	Bytes   int    `json:"bytes"`
+	Preview string `json:"preview,omitempty"`
 }
 
 // AttachmentPreview describes one attachment without its path or bytes.
@@ -112,11 +115,22 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 			WorkspaceGiven: strings.TrimSpace(material.Workspace) != "",
 		},
 	}
+	previewBudget := privacy.MaxTotalPreviewBytes
 	for _, block := range material.Text {
-		preview.Input.Text = append(preview.Input.Text, TextPreview{
+		item := TextPreview{
 			Label: safeLabel(block.Label),
 			Bytes: len(block.Text),
-		})
+		}
+		if opts.PreviewFiles && previewBudget > 0 {
+			limit := privacy.MaxPreviewBytes
+			if previewBudget < limit {
+				limit = previewBudget
+			}
+			previewText, _ := privacy.SanitizePreview(block.Text, limit)
+			item.Preview = previewText
+			previewBudget -= len(previewText)
+		}
+		preview.Input.Text = append(preview.Input.Text, item)
 	}
 	for _, attachment := range material.Attachments {
 		preview.Input.Attachments = append(preview.Input.Attachments, AttachmentPreview{

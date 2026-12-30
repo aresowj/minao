@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "case_id": "history-incremental-prior-review",
+  "metadata": {
+    "provider": "opencode",
+    "model": "opencode/deepseek-v4.1-flash",
+    "prompt_version": "prompt-v1",
+    "mode": "pr",
+    "context_strategy": "diff+workspace",
+    "latency_ms": 1200,
+    "tokens": {"input": 1000, "output": 200, "total": 1200},
+    "cost_usd": 0.01,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "changes_requested",
+    "summary": "Incremental prior review injection has two defects.",
+    "findings": [
+      {
+        "severity": "high",
+        "location": {"path": "internal/integration/github/intake/metadata.go", "start_line": 11, "end_line": 12},
+        "description": "Prior review lookup never binds review.commit_id to the stamped commit, so a review from another commit can be injected.",
+        "recommendation": "Filter bot reviews by commit_id matching the stamped commit."
+      },
+      {
+        "severity": "medium",
+        "location": {"path": "internal/integration/github/intake/metadata.go", "start_line": 18, "end_line": 18},
+        "description": "Byte slicing the prior review body can split a multi-byte UTF-8 rune and pass invalid utf-8 into context.",
+        "recommendation": "Truncate on a UTF-8 rune boundary and append a truncation notice."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"}, "status": "completed", "verdict": "changes_requested", "duration_ms": 1200}
+    ]
+  }
+}

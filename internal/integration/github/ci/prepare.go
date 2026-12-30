@@ -11,6 +11,7 @@ import (
 	"time"
 
 	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/policy"
@@ -131,6 +132,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			fmt.Errorf("%w: PR head is %s but event head is %s", ErrHeadMoved, pr.HeadSHA, resolved.SHA))
 	}
 
+	title, titleRedacted := privacy.RedactContent(pr.Title)
 	state := PhaseState{
 		Version:        StateVersion,
 		Phase:          PhasePrepared,
@@ -139,7 +141,8 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		PRNumber:       pr.Number,
 		Trigger:        trigger.Trigger,
 		EventName:      eventName,
-		Title:          pr.Title,
+		Title:          title,
+		TitleRedacted:  titleRedacted,
 		Author:         pr.Author,
 		HeadSHA:        pr.HeadSHA,
 		BaseSHA:        pr.BaseSHA,
@@ -206,7 +209,9 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			lastReviewed = sha
 		}
 	}
-	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{})
+	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{
+		TrustedExclusions: cfg.InputExclusions(),
+	})
 	if err != nil {
 		return PrepareResult{}, err
 	}

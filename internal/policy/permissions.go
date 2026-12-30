@@ -49,8 +49,6 @@ func OpenCodePermissions(opts OpenCodePermissionOptions) []PermissionRule {
 		{Action: "read", Resource: "*.env.example", Effect: "allow"},
 		{Action: "glob", Resource: "*", Effect: "allow"},
 		{Action: "grep", Resource: "*", Effect: "allow"},
-		{Action: "webfetch", Resource: "*", Effect: "allow"},
-		{Action: "websearch", Resource: "*", Effect: "allow"},
 		{Action: "skill", Resource: "*", Effect: "allow"},
 	}
 	if readOnly {
@@ -112,6 +110,12 @@ func OpenCodePermissions(opts OpenCodePermissionOptions) []PermissionRule {
 			PermissionRule{Action: "shell", Resource: "git *--ext-diff*", Effect: "deny"},
 		)
 	}
+	// Arbitrary outbound agent tools are denied by default in every mode.
+	// Intended provider API transport is unaffected by tool permission rules.
+	rules = append(rules,
+		PermissionRule{Action: "webfetch", Resource: "*", Effect: "deny"},
+		PermissionRule{Action: "websearch", Resource: "*", Effect: "deny"},
+	)
 	rules = append(rules, PermissionRule{Action: "question", Resource: "*", Effect: "deny"})
 	if readOnly {
 		// Keep this deny after every allow rule: OpenCode evaluates last match.
@@ -179,13 +183,11 @@ func ClaudeAllowedRules(opts ClaudePermissionOptions) []string {
 // Denies apply in both modes; the broader mutation/network denies apply to
 // auto-fix runs.
 func ClaudeDisallowedRules(opts ClaudePermissionOptions) []string {
-	rules := []string{"ScheduleWakeup"}
+	rules := []string{"ScheduleWakeup", "WebFetch", "WebSearch"}
 	if !opts.AutoFix {
 		return rules
 	}
 	rules = append(rules,
-		"WebFetch",
-		"WebSearch",
 		"Edit(.git/**)",
 		"Edit(**/.git/**)",
 		"Edit(.claude/**)",

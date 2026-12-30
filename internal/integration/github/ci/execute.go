@@ -146,7 +146,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		}
 	}
 
-	snapshot, source, err := r.buildPhaseSource(ctx, stateDir, &state, client)
+	snapshot, source, err := r.buildPhaseSource(ctx, stateDir, &state, client, cfg)
 	if err != nil {
 		return RunResult{Phase: phase}, err
 	}
