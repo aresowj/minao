@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "case_id": "history-incremental-prior-review",
+  "metadata": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "prompt_version": "prompt-v2",
+    "mode": "pr",
+    "context_strategy": "diff-only",
+    "latency_ms": 2500,
+    "tokens": {"input": 2000, "output": 400, "total": 2400},
+    "cost_usd": 0.02,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "changes_requested",
+    "summary": "Prior review commit binding problem reported twice.",
+    "findings": [
+      {
+        "severity": "high",
+        "location": {"path": "internal/integration/github/intake/metadata.go", "start_line": 11, "end_line": 12},
+        "description": "Prior review commit_id is not checked against the stamped commit."
+      },
+      {
+        "severity": "high",
+        "location": {"path": "internal/integration/github/intake/metadata.go", "start_line": 11, "end_line": 12},
+        "description": "Prior review commit_id is not checked against the stamped commit."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "deepseek", "id": "deepseek-flash"}, "status": "completed", "verdict": "changes_requested", "duration_ms": 2500}
+    ]
+  }
+}

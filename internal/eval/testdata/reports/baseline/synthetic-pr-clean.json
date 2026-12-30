@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "case_id": "synthetic-pr-clean",
+  "metadata": {
+    "provider": "opencode",
+    "model": "opencode/deepseek-v4.1-flash",
+    "prompt_version": "prompt-v1",
+    "mode": "pr",
+    "context_strategy": "diff+workspace",
+    "latency_ms": 1000,
+    "tokens": {"input": 1000, "output": 200, "total": 1200},
+    "cost_usd": 0.01,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "pass",
+    "summary": "Ref validation is bounded and clean.",
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"}, "status": "completed", "verdict": "pass", "duration_ms": 1000}
+    ]
+  }
+}

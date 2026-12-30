@@ -28,9 +28,11 @@ const (
 // trusted material collector limit override; its zero value selects
 // material.DefaultLimits.
 type Options struct {
-	RepoDir    string
-	TempParent string
-	Limits     material.Limits
+	RepoDir          string
+	TempParent       string
+	Limits           material.Limits
+	Exclusions       []string
+	IncludeUntracked *bool
 }
 
 // Preparer implements app.TargetPreparer for local material and Git targets.
@@ -99,6 +101,7 @@ func (p *Preparer) prepareMaterial(target *app.MaterialTarget, opts app.PrepareO
 		Stdin:       target.Stdin,
 		StdinLabel:  target.StdinLabel,
 		Limits:      p.materialLimits(),
+		Exclusions:  append([]string(nil), p.opts.Exclusions...),
 	})
 	request, err := app.BuildReviewRequest(opts, "", "", "supplied review material", map[string]string{
 		"input_mode": "material",
@@ -122,6 +125,10 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
 		RepoDir: p.repoDir(),
 		Mode:    mode,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: append([]string(nil), p.opts.Exclusions...),
+			IncludeUntracked:  cloneBoolPtr(p.opts.IncludeUntracked),
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -156,8 +163,8 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 			return repoctx.ChangeSet{Files: current.Files}, nil
 		}, treeFunc)
 	}
-	wrapped := wrapAttachments(input, target.Attachments, p.materialLimits())
-	return &app.PreparedTarget{Request: request, Source: wrapped, ChangedFiles: append([]string(nil), changes.Files...)}, nil
+	wrapped := wrapAttachments(input, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
+	return &app.PreparedTarget{Request: request, Source: wrapped}, nil
 }
 
 func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts app.PrepareOptions) (*app.PreparedTarget, error) {
@@ -179,6 +186,9 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 		Mode:    gitinput.LocalBranch,
 		Base:    baseOID,
 		Head:    headOID,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: append([]string(nil), p.opts.Exclusions...),
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -216,10 +226,6 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 			_ = snapshot.Close()
 		}
 	}()
-	commitsBase := baseOID
-	if mergeBase, mergeErr := gitinput.MergeBase(ctx, repoDir, baseOID, headOID); mergeErr == nil && mergeBase != "" {
-		commitsBase = mergeBase
-	}
 	var input review.InputSource = source
 	if opts.RepositoryContext && !changes.Empty() {
 		input = repoctx.Wrap(input, func(ctx context.Context) (repoctx.ChangeSet, error) {
@@ -232,15 +238,8 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 			return gitinput.NewCommitTree(ctx, repoDir, headOID)
 		})
 	}
-	input = repoctx.WrapPinned(input, repoctx.PinnedOptions{
-		BaseSHA: commitsBase,
-		HeadSHA: headOID,
-		Commits: func(ctx context.Context) ([]repoctx.Commit, bool, error) {
-			return gitinput.BranchCommits(ctx, repoDir, commitsBase, headOID, 20)
-		},
-	})
 	var wrapped review.InputSource = workspaceSource{base: input, workspace: snapshot.Dir()}
-	wrapped = wrapAttachments(wrapped, target.Attachments, p.materialLimits())
+	wrapped = wrapAttachments(wrapped, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
 	request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 		"input_mode": "base",
 		"base":       baseRef,
@@ -250,10 +249,9 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 	}
 	ok = true
 	return &app.PreparedTarget{
-		Request:      request,
-		Source:       wrapped,
-		Snapshot:     snapshot,
-		ChangedFiles: append([]string(nil), changes.Files...),
+		Request:  request,
+		Source:   wrapped,
+		Snapshot: snapshot,
 	}, nil
 }
 
@@ -262,4 +260,12 @@ func (p *Preparer) repoDir() string {
 		return "."
 	}
 	return p.opts.RepoDir
+}
+
+func cloneBoolPtr(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
 }

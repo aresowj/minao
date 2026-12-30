@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -42,12 +43,20 @@ func DefaultExclusions() []string {
 	}
 }
 
-// DiffOptions controls which paths are excluded from collected changes.
+// DiffOptions controls which paths are excluded from collected changes and
+// how collected content is filtered.
 type DiffOptions struct {
 	// Exclusions are additional Git pathspecs appended after the defaults.
 	Exclusions []string
 	// NoDefaultExclusions omits DefaultExclusions when true.
 	NoDefaultExclusions bool
+	// TrustedExclusions are trusted narrowing glob patterns from configuration
+	// and trusted .minaoignore files. They are applied after Git pathspecs and
+	// can never re-include built-in sensitive paths.
+	TrustedExclusions []string
+	// IncludeUntracked controls whether LocalChanges adds untracked files. Nil
+	// preserves the legacy default (include).
+	IncludeUntracked *bool
 }
 
 // Change is one file entry reported by git diff --name-status.
@@ -62,12 +71,13 @@ type Change struct {
 // for changes collected from the index or working tree. Files lists each
 // changed path using the destination path for renames.
 type ChangeSet struct {
-	Base    string   `json:"base,omitempty"`
-	Head    string   `json:"head,omitempty"`
-	Files   []string `json:"files,omitempty"`
-	Changes []Change `json:"changes,omitempty"`
-	Diff    string   `json:"diff,omitempty"`
-	Stat    string   `json:"stat,omitempty"`
+	Base        string   `json:"base,omitempty"`
+	Head        string   `json:"head,omitempty"`
+	Files       []string `json:"files,omitempty"`
+	Changes     []Change `json:"changes,omitempty"`
+	Diff        string   `json:"diff,omitempty"`
+	Stat        string   `json:"stat,omitempty"`
+	Limitations []string `json:"limitations,omitempty"`
 }
 
 // Empty reports that the range contained no reviewable (non-excluded) files.
@@ -397,15 +407,24 @@ func (r *gitRepo) diffWorktree(ctx context.Context, baseTree string, opts DiffOp
 }
 
 func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head string, opts DiffOptions, env map[string]string) (ChangeSet, error) {
+	policy, err := privacy.NewPolicy(opts.TrustedExclusions)
+	if err != nil {
+		return ChangeSet{}, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("trusted exclusions: %w", err))
+	}
 	pathspecs := exclusionPathspecs(opts)
-	appendTarget := func(args []string) []string {
+	appendTarget := func(args []string, targetPaths []string) []string {
 		switch mode {
 		case diffRange:
 			args = append(args, base, head)
 		case diffIndex, diffWorktree:
 			args = append(args, base)
 		}
-		if len(pathspecs) > 0 {
+		if len(targetPaths) > 0 {
+			args = append(args, "--")
+			for _, targetPath := range targetPaths {
+				args = append(args, ":(literal)"+targetPath)
+			}
+		} else if len(pathspecs) > 0 {
 			args = append(args, "--")
 			args = append(args, pathspecs...)
 		}
@@ -416,7 +435,7 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 	if mode == diffIndex {
 		nameArgs = append(nameArgs, "--cached")
 	}
-	nameArgs = appendTarget(nameArgs)
+	nameArgs = appendTarget(nameArgs, nil)
 	out, err := r.run(ctx, op, nil, env, nameArgs...)
 	if err != nil {
 		return ChangeSet{}, err
@@ -425,40 +444,122 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 	if err != nil {
 		return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
 	}
-	cs := ChangeSet{Base: base, Head: head}
+	cs := ChangeSet{Base: base}
 	if mode == diffRange {
 		cs.Head = head
 	}
 	if len(changes) == 0 {
 		return cs, nil
 	}
-	cs.Changes = changes
-	cs.Files = make([]string, 0, len(changes))
+	var limitations []string
+	addLimitation := func(format string, args ...any) {
+		const maxLimitations = 64
+		if len(limitations) > maxLimitations {
+			return
+		}
+		if len(limitations) == maxLimitations {
+			limitations = append(limitations, fmt.Sprintf("additional skipped material omitted after %d entries", maxLimitations))
+			return
+		}
+		message, _ := privacy.RedactContent(fmt.Sprintf(format, args...))
+		limitations = append(limitations, message)
+	}
+	kept := make([]Change, 0, len(changes))
 	for _, change := range changes {
-		cs.Files = append(cs.Files, change.Path)
+		skipped := false
+		if decision := policy.DecidePath(change.Path, false); decision.Excluded {
+			skipped = true
+			if !decision.Silent {
+				redactedPath, _ := privacy.RedactContent(change.Path)
+				addLimitation("skipped %s Git path %q", decision.Reason, redactedPath)
+			}
+		}
+		if !skipped && change.OldPath != "" {
+			if decision := policy.DecidePath(change.OldPath, false); decision.Excluded {
+				skipped = true
+				if !decision.Silent {
+					redactedPath, _ := privacy.RedactContent(change.OldPath)
+					addLimitation("skipped %s Git path %q", decision.Reason, redactedPath)
+				}
+			}
+		}
+		if !skipped {
+			if redactedPath, changed := privacy.RedactContent(change.Path); changed {
+				skipped = true
+				addLimitation("skipped sensitive-content Git path %q", redactedPath)
+			}
+		}
+		if !skipped && change.OldPath != "" {
+			if redactedPath, changed := privacy.RedactContent(change.OldPath); changed {
+				skipped = true
+				addLimitation("skipped sensitive-content Git path %q", redactedPath)
+			}
+		}
+		if skipped {
+			continue
+		}
+		kept = append(kept, change)
+	}
+	cs.Limitations = limitations
+	if len(kept) == 0 {
+		return cs, nil
+	}
+	cs.Changes = kept
+	cs.Files = make([]string, 0, len(kept))
+	for _, change := range kept {
+		redactedPath, changed := privacy.RedactContent(change.Path)
+		if changed {
+			addLimitation("redacted sensitive content in Git path")
+			redactedPath = "[REDACTED]"
+		}
+		cs.Files = append(cs.Files, redactedPath)
+	}
+	cs.Limitations = limitations
+	var targetPaths []string
+	if len(kept) != len(changes) {
+		seen := make(map[string]bool, len(kept)*2)
+		for _, change := range kept {
+			for _, candidate := range []string{change.OldPath, change.Path} {
+				if candidate == "" || seen[candidate] {
+					continue
+				}
+				seen[candidate] = true
+				targetPaths = append(targetPaths, candidate)
+			}
+		}
 	}
 
 	statArgs := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", "--stat"}
 	if mode == diffIndex {
 		statArgs = append(statArgs, "--cached")
 	}
-	statArgs = appendTarget(statArgs)
+	statArgs = appendTarget(statArgs, targetPaths)
 	statOut, err := r.run(ctx, op, nil, env, statArgs...)
 	if err != nil {
 		return ChangeSet{}, err
 	}
-	cs.Stat = strings.TrimRight(string(statOut), "\r\n")
+	stat, statRedacted := privacy.RedactContent(strings.TrimRight(string(statOut), "\r\n"))
+	if statRedacted {
+		addLimitation("redacted sensitive content in Git stat")
+	}
+	cs.Stat = stat
+	cs.Limitations = limitations
 
 	patchArgs := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M"}
 	if mode == diffIndex {
 		patchArgs = append(patchArgs, "--cached")
 	}
-	patchArgs = appendTarget(patchArgs)
+	patchArgs = appendTarget(patchArgs, targetPaths)
 	patchOut, err := r.run(ctx, op, nil, env, patchArgs...)
 	if err != nil {
 		return ChangeSet{}, err
 	}
-	cs.Diff = strings.TrimRight(string(patchOut), "\r\n")
+	patch, redacted := privacy.RedactDiff(strings.TrimRight(string(patchOut), "\r\n"))
+	if redacted {
+		addLimitation("redacted sensitive content in Git diff")
+		cs.Limitations = limitations
+	}
+	cs.Diff = patch
 	return cs, nil
 }
 
@@ -519,12 +620,20 @@ func validateDiffOptions(op string, opts DiffOptions) error {
 			return review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("exclusions[%d] contains NUL", i))
 		}
 	}
+	if _, err := privacy.NewPolicy(opts.TrustedExclusions); err != nil {
+		return review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("trusted exclusions: %w", err))
+	}
 	return nil
 }
 
 func cloneDiffOptions(opts DiffOptions) DiffOptions {
 	cloned := opts
 	cloned.Exclusions = append([]string(nil), opts.Exclusions...)
+	cloned.TrustedExclusions = append([]string(nil), opts.TrustedExclusions...)
+	if opts.IncludeUntracked != nil {
+		value := *opts.IncludeUntracked
+		cloned.IncludeUntracked = &value
+	}
 	return cloned
 }
 

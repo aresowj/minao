@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/prompt"
@@ -1696,5 +1697,47 @@ func TestEngineBackendForReceivesSelectedRouteModel(t *testing.T) {
 	want := []string{"openrouter:openrouter/deepseek/deepseek-v4.1-flash", "openrouter:openrouter/fallback-model"}
 	if len(models) < 2 || models[0] != want[0] || models[1] != want[1] {
 		t.Fatalf("backend resolver models = %v, want prefix %v", models, want)
+	}
+}
+
+func TestDryRunPreviewFilesIsOptInBoundedAndRedacted(t *testing.T) {
+	const secret = "synthetic-preview-secret-246"
+	contextData := review.ReviewContext{Text: []review.LabeledText{{
+		Label: "notes.txt",
+		Text:  "before\nAPI_KEY=" + secret + "\n" + strings.Repeat("x", 5000),
+	}}}
+	engine := mustEngine(t, Options{
+		Registry:  mustDefaultRegistry(t),
+		Discovery: noAuthDiscovery(t),
+		Source:    &fakeSource{context: contextData},
+		Backends:  map[string]review.Backend{"deepseek": &fakeBackend{id: "opencode"}},
+	})
+	run := func(previewFiles bool) *Preview {
+		outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
+			ExplicitProvider: "deepseek",
+			ExplicitModel:    "deepseek/deepseek-flash",
+			DryRun:           true,
+			PreviewFiles:     previewFiles,
+		}, nil)
+		if err != nil {
+			t.Fatalf("dry-run previewFiles=%v: %v", previewFiles, err)
+		}
+		if outcome.Preview == nil || len(outcome.Preview.Input.Text) != 1 {
+			t.Fatalf("dry-run preview = %+v", outcome.Preview)
+		}
+		return outcome.Preview
+	}
+	if got := run(false).Input.Text[0].Preview; got != "" {
+		t.Fatalf("content preview leaked without opt-in: %q", got)
+	}
+	withPreview := run(true).Input.Text[0].Preview
+	if !strings.Contains(withPreview, "API_KEY=[REDACTED]") || !strings.Contains(withPreview, "before") {
+		t.Fatalf("opt-in preview missing redacted content: %q", withPreview)
+	}
+	if strings.Contains(withPreview, secret) {
+		t.Fatalf("opt-in preview leaked secret: %q", withPreview)
+	}
+	if len(withPreview) > privacy.MaxPreviewBytes+64 || !strings.Contains(withPreview, "[preview truncated]") {
+		t.Fatalf("opt-in preview not bounded: %d bytes", len(withPreview))
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/aresowj/minao/internal/app"
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/engine"
-	"github.com/aresowj/minao/internal/input/evidence"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/material"
 	"github.com/aresowj/minao/internal/input/repoctx"
@@ -34,13 +33,12 @@ type runFix struct {
 }
 
 type preparedReview struct {
-	source       review.InputSource
-	request      review.ReviewRequest
-	publisher    review.Publisher
-	fix          runFix
-	skip         *review.ReviewResult
-	changedFiles []string
-	closeFn      func()
+	source    review.InputSource
+	request   review.ReviewRequest
+	publisher review.Publisher
+	fix       runFix
+	skip      *review.ReviewResult
+	closeFn   func()
 }
 
 func (p *preparedReview) close() {
@@ -83,6 +81,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
+	bs.allowProfileAuth = opts.UseProfileAuth
 	permissions, err := opts.reviewPermissions()
 	if err != nil {
 		app.fail(err)
@@ -157,6 +156,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	}
 	repoProvider, repoModel := cfg.RepoOverride()
 	runOpts := engine.RunOptions{
+		Check:            provider.CheckOptions{FreshOpenCode: bs.freshOpenCode, DisableProfileAuth: !bs.allowProfileAuth},
 		ExplicitProvider: opts.Provider,
 		ExplicitModel:    opts.Model,
 		RepoProvider:     repoProvider,
@@ -164,6 +164,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		Profile:          profile,
 		ProfileName:      profileName,
 		DryRun:           opts.DryRun,
+		PreviewFiles:     opts.PreviewFiles,
 		AuthorizePublish: opts.Publish,
 		AutoFix:          prepared.fix.state.enabled,
 		FixAuthorized:    prepared.fix.state.enabled,
@@ -202,41 +203,27 @@ func runReview(ctx context.Context, app *App, args []string) int {
 }
 
 func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {
-	var (
-		prepared *preparedReview
-		err      error
-	)
 	switch {
 	case opts.PRSet:
-		prepared, err = a.preparePullRequest(ctx, cfg, reg, opts, bs)
+		return a.preparePullRequest(ctx, cfg, reg, opts, bs)
 	case opts.BaseSet:
-		prepared, err = a.prepareBaseReview(ctx, opts)
+		return a.prepareBaseReview(ctx, cfg, opts)
 	case opts.Changes:
-		prepared, err = a.prepareLocalSource(ctx, opts, gitinput.LocalChanges, "local working tree changes")
+		return a.prepareLocalSource(ctx, cfg, opts, gitinput.LocalChanges, "local working tree changes")
 	case opts.Staged:
-		prepared, err = a.prepareLocalSource(ctx, opts, gitinput.LocalStaged, "staged Git changes")
+		return a.prepareLocalSource(ctx, cfg, opts, gitinput.LocalStaged, "staged Git changes")
 	default:
-		prepared, err = a.prepareMaterialReview(ctx, opts)
+		return a.prepareMaterialReview(ctx, cfg, opts)
 	}
-	if err != nil {
-		return nil, err
-	}
-	if prepared != nil && len(opts.Evidence) > 0 {
-		prepared.source = evidence.Wrap(prepared.source, evidence.Options{
-			Paths:        append([]string(nil), opts.Evidence...),
-			ChangedFiles: append([]string(nil), prepared.changedFiles...),
-			Root:         a.WorkDir(),
-		})
-	}
-	return prepared, nil
 }
 
-func (a *App) prepareMaterialReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
+func (a *App) prepareMaterialReview(ctx context.Context, cfg provider.Config, opts ReviewOptions) (*preparedReview, error) {
 	source := material.New(material.Options{
 		Inputs:      append([]string(nil), opts.Inputs...),
 		Attachments: append([]string(nil), opts.Attachments...),
 		Stdin:       a.Stdin(),
 		Limits:      material.DefaultLimits(),
+		Exclusions:  reviewExclusions(cfg, opts),
 	})
 	subject := "supplied review material"
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
@@ -249,10 +236,18 @@ func (a *App) prepareMaterialReview(ctx context.Context, opts ReviewOptions) (*p
 	return &preparedReview{source: source, request: request, closeFn: func() {}}, nil
 }
 
-func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode gitinput.LocalMode, subject string) (*preparedReview, error) {
+func (a *App) prepareLocalSource(ctx context.Context, cfg provider.Config, opts ReviewOptions, mode gitinput.LocalMode, subject string) (*preparedReview, error) {
+	includeUntracked := cfg.IncludeUntrackedEnabled()
+	if opts.IncludeUntracked != nil {
+		includeUntracked = *opts.IncludeUntracked
+	}
 	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
 		RepoDir: a.WorkDir(),
 		Mode:    mode,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: reviewExclusions(cfg, opts),
+			IncludeUntracked:  &includeUntracked,
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -267,7 +262,7 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 	if err != nil {
 		return nil, err
 	}
-	if changes.Empty() && len(opts.Attachments) == 0 {
+	if changes.Empty() && len(changes.Limitations) == 0 && len(opts.Attachments) == 0 {
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
 		return &preparedReview{source: source, request: request, skip: &skip, closeFn: func() {}}, nil
 	}
@@ -288,16 +283,11 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 				return gitinput.NewWorktreeTree(ctx, a.WorkDir())
 			})
 	}
-	input = wrapAttachments(input, opts.Attachments)
-	return &preparedReview{
-		source:       input,
-		request:      request,
-		changedFiles: append([]string(nil), changes.Files...),
-		closeFn:      func() {},
-	}, nil
+	input = wrapAttachments(input, opts.Attachments, reviewExclusions(cfg, opts)...)
+	return &preparedReview{source: input, request: request, closeFn: func() {}}, nil
 }
 
-func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
+func (a *App) prepareBaseReview(ctx context.Context, cfg provider.Config, opts ReviewOptions) (*preparedReview, error) {
 	repoDir := a.WorkDir()
 	headOID, err := gitinput.ResolveCommit(ctx, repoDir, "HEAD")
 	if err != nil {
@@ -312,6 +302,9 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 		Mode:    gitinput.LocalBranch,
 		Base:    baseOID,
 		Head:    headOID,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: reviewExclusions(cfg, opts),
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -328,7 +321,7 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 	if err != nil {
 		return nil, err
 	}
-	if changes.Empty() && len(opts.Attachments) == 0 {
+	if changes.Empty() && len(changes.Limitations) == 0 && len(opts.Attachments) == 0 {
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
 		return &preparedReview{source: source, request: request, skip: &skip, closeFn: func() {}}, nil
 	}
@@ -348,10 +341,6 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 			_ = snapshot.Close()
 		}
 	}()
-	commitsBase := baseOID
-	if mergeBase, mergeErr := gitinput.MergeBase(ctx, repoDir, baseOID, headOID); mergeErr == nil && mergeBase != "" {
-		commitsBase = mergeBase
-	}
 	var input review.InputSource = source
 	if opts.RepoContext && !changes.Empty() {
 		input = repoctx.Wrap(input,
@@ -366,21 +355,13 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 				return gitinput.NewCommitTree(ctx, repoDir, headOID)
 			})
 	}
-	input = repoctx.WrapPinned(input, repoctx.PinnedOptions{
-		BaseSHA: commitsBase,
-		HeadSHA: headOID,
-		Commits: func(ctx context.Context) ([]repoctx.Commit, bool, error) {
-			return gitinput.BranchCommits(ctx, repoDir, commitsBase, headOID, 20)
-		},
-	})
 	var wrapped review.InputSource = workspaceSource{base: input, workspace: snapshot.Dir()}
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
+	wrapped = wrapAttachments(wrapped, opts.Attachments, reviewExclusions(cfg, opts)...)
 	ok = true
 	return &preparedReview{
-		source:       wrapped,
-		request:      request,
-		changedFiles: append([]string(nil), changes.Files...),
-		closeFn:      func() { _ = snapshot.Close() },
+		source:  wrapped,
+		request: request,
+		closeFn: func() { _ = snapshot.Close() },
 	}, nil
 }
 
@@ -401,6 +382,7 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		RepoDir:       a.WorkDir(),
 		TempParent:    a.opts.TempParent,
 		Environ:       a.environ(),
+		Exclusions:    append([]string(nil), opts.Exclusions...),
 		Now:           a.now,
 	})
 	repository, err := preparer.ResolveRepository(ctx, opts.Repo)
@@ -434,13 +416,12 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		fix.state = fixState{enabled: true, grant: prepared.FixGrant}
 	}
 	return &preparedReview{
-		source:       prepared.Source,
-		request:      prepared.Request,
-		publisher:    prepared.Publisher,
-		fix:          fix,
-		skip:         prepared.Skip,
-		changedFiles: append([]string(nil), prepared.ChangedFiles...),
-		closeFn:      func() { _ = prepared.Close() },
+		source:    prepared.Source,
+		request:   prepared.Request,
+		publisher: prepared.Publisher,
+		fix:       fix,
+		skip:      prepared.Skip,
+		closeFn:   func() { _ = prepared.Close() },
 	}, nil
 }
 
@@ -480,6 +461,23 @@ func (a *App) buildRequest(opts ReviewOptions, repository, title, subject string
 		return review.ReviewRequest{}, review.WrapError(review.ClassInvalidRequest, "cli.request", err)
 	}
 	return request, nil
+}
+
+func reviewExclusions(cfg provider.Config, opts ReviewOptions) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(values []string) {
+		for _, value := range values {
+			if seen[value] {
+				continue
+			}
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	add(cfg.InputExclusions())
+	add(opts.Exclusions)
+	return out
 }
 
 func combinePromptFocus(profile *provider.ResolvedProfile, cliFocus string) string {
@@ -546,13 +544,17 @@ type attachmentSource struct {
 	collector *material.Collector
 }
 
-func wrapAttachments(base review.InputSource, attachments []string) review.InputSource {
+func wrapAttachments(base review.InputSource, attachments []string, exclusions ...string) review.InputSource {
 	if len(attachments) == 0 {
 		return base
 	}
 	return attachmentSource{
-		base:      base,
-		collector: material.New(material.Options{Attachments: append([]string(nil), attachments...), Limits: material.DefaultLimits()}),
+		base: base,
+		collector: material.New(material.Options{
+			Attachments: append([]string(nil), attachments...),
+			Limits:      material.DefaultLimits(),
+			Exclusions:  append([]string(nil), exclusions...),
+		}),
 	}
 }
 
@@ -561,7 +563,7 @@ func (s attachmentSource) Collect(ctx context.Context, request review.ReviewRequ
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
-	extra, err := s.collector.Collect(ctx, request)
+	extra, err := s.collector.CollectAllowEmpty(ctx, request)
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
@@ -636,6 +638,13 @@ func renderPreview(w io.Writer, preview engine.Preview, format output.Format) er
 	b.WriteString("\n## Input\n\n")
 	for _, block := range preview.Input.Text {
 		fmt.Fprintf(&b, "- `%s` (%d bytes)\n", markdownCell(block.Label), block.Bytes)
+		if block.Preview != "" {
+			b.WriteString("\n  Redacted preview:\n\n")
+			for _, line := range strings.Split(block.Preview, "\n") {
+				fmt.Fprintf(&b, "      %s\n", line)
+			}
+			b.WriteString("\n")
+		}
 	}
 	for _, attachment := range preview.Input.Attachments {
 		fmt.Fprintf(&b, "- attachment `%s` (%s, %d bytes)\n", markdownCell(attachment.Name), attachment.MediaType, attachment.SizeBytes)

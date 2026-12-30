@@ -29,7 +29,7 @@ func TestBuildClaudePromptAndArgsReadOnlyMatchesFrozenContract(t *testing.T) {
 	if got.ClaudePrompt != wantPrompt {
 		t.Fatalf("read-only prompt mismatch:\n got: %q\nwant: %q", got.ClaudePrompt, wantPrompt)
 	}
-	wantArgs := `--disallowedTools 'ScheduleWakeup' --model opus --effort high --max-turns 12 --settings '{"disableAllHooks":true}'`
+	wantArgs := `--disallowedTools 'ScheduleWakeup' 'WebFetch' 'WebSearch' --model opus --effort high --max-turns 12 --settings '{"disableAllHooks":true}'`
 	if got.ClaudeArgs != wantArgs {
 		t.Fatalf("read-only args mismatch:\n got: %q\nwant: %q", got.ClaudeArgs, wantArgs)
 	}

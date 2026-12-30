@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/aresowj/minao/internal/input/material"
@@ -106,5 +107,31 @@ func TestWrapAttachmentsNoopAndBaseErrors(t *testing.T) {
 	failing := wrapAttachments(&stubInputSource{err: sentinel}, []string{"ignored.png"}, material.DefaultLimits())
 	if _, err := failing.Collect(context.Background(), sourceRequest()); !errors.Is(err, sentinel) {
 		t.Fatalf("base error = %v, want sentinel", err)
+	}
+}
+
+func TestWrapAttachmentsAllFilteredPreservesBaseContextAndLimitations(t *testing.T) {
+	root := t.TempDir()
+	secretImage := filepath.Join(root, "secrets", "shot.png")
+	writeLocalPNG(t, secretImage)
+
+	base := &stubInputSource{collected: review.ReviewContext{
+		Text: []review.LabeledText{{Label: "a.txt", Text: "body"}},
+	}}
+	wrapped := wrapAttachments(base, []string{secretImage}, material.DefaultLimits())
+	collected, err := wrapped.Collect(context.Background(), sourceRequest())
+	if err != nil {
+		t.Fatalf("Collect with all-filtered attachments: %v", err)
+	}
+	if len(collected.Text) != 1 || len(collected.Attachments) != 0 {
+		t.Fatalf("combined collection = %+v", collected)
+	}
+	limitations := strings.Join(collected.Limitations, "\n")
+	if strings.Contains(limitations, "synthetic") ||
+		!strings.Contains(limitations, "skipped secret directory attachment") {
+		t.Fatalf("limitations = %q", limitations)
+	}
+	if err := collected.Validate(); err != nil {
+		t.Fatalf("combined collection invalid: %v", err)
 	}
 }

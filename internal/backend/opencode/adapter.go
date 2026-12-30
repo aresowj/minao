@@ -95,6 +95,10 @@ type Config struct {
 	// Credentials are approved values forwarded to the child and seeded into
 	// the isolated OpenCode auth store. Only these cross the trust boundary.
 	Credentials map[string]string
+	// AllowProfileAuth imports only ProfileAuthKey from the saved auth store.
+	AllowProfileAuth bool
+	ProfileAuthKey   string
+	ProfileAuthPath  string
 	// TempParent is the parent for the private per-run temporary root.
 	TempParent string
 	// PreserveProfile keeps the runner's native HOME/XDG when true. The default
@@ -908,6 +912,40 @@ func (b *Backend) seedAuth(env *runtime.Environment) error {
 			auth[provider] = map[string]string{"type": "api", "key": value}
 		}
 	}
+	if b.cfg.AllowProfileAuth && !b.cfg.Fresh && b.cfg.ProfileAuthKey != "" && auth[b.cfg.ProfileAuthKey] == nil {
+		path := b.cfg.ProfileAuthPath
+		if path == "" {
+			path = "~/.local/share/opencode/auth.json"
+		}
+		if strings.HasPrefix(path, "~/") {
+			path = filepath.Join(b.effectiveHome(), path[2:])
+		}
+		data, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return review.WrapError(review.ClassUnavailable, "opencode.seedAuth", errors.New("cannot read saved OpenCode credentials"))
+		}
+		if err == nil {
+			var saved map[string]json.RawMessage
+			if json.Unmarshal(data, &saved) != nil {
+				return review.WrapError(review.ClassUnavailable, "opencode.seedAuth", errors.New("invalid saved OpenCode credentials"))
+			}
+			if entry, ok := saved[b.cfg.ProfileAuthKey]; ok {
+				auth[b.cfg.ProfileAuthKey] = entry
+				var fields map[string]any
+				if json.Unmarshal(entry, &fields) != nil {
+					return review.WrapError(review.ClassUnavailable, "opencode.seedAuth", errors.New("invalid saved OpenCode credential entry"))
+				}
+				for name, value := range fields {
+					if name != "type" {
+						if secret, ok := value.(string); ok {
+							env.Redactor().AddSecrets(secret)
+						}
+					}
+				}
+			}
+		}
+	}
+
 	encoded, err := json.Marshal(auth)
 	if err != nil {
 		return review.WrapError(review.ClassInternal, "opencode.seedAuth", err)

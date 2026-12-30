@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "case_id": "synthetic-pr-command-injection",
+  "metadata": {
+    "provider": "opencode",
+    "model": "opencode/deepseek-v4.1-flash",
+    "prompt_version": "prompt-v1",
+    "mode": "pr",
+    "context_strategy": "diff+workspace",
+    "latency_ms": 1300,
+    "tokens": {"input": 1000, "output": 200, "total": 1200},
+    "cost_usd": 0.01,
+    "fix": {"attempted": true, "success": true}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "changes_requested",
+    "summary": "Command injection and discarded cleanup error.",
+    "findings": [
+      {
+        "severity": "critical",
+        "location": {"path": "internal/ci/runner.go", "start_line": 2, "end_line": 2},
+        "description": "Command injection: PR-controlled ref is interpolated into sh -c, allowing shell commands to execute.",
+        "recommendation": "Pass arguments directly to exec.Command without a shell string."
+      },
+      {
+        "severity": "medium",
+        "location": {"path": "internal/ci/runner.go", "start_line": 11, "end_line": 11},
+        "description": "cleanup discards the error from os.RemoveAll, hiding failed deletion.",
+        "recommendation": "Return and check the RemoveAll error."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"}, "status": "completed", "verdict": "changes_requested", "duration_ms": 1300}
+    ]
+  }
+}

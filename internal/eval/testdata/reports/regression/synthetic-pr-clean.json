@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "case_id": "synthetic-pr-clean",
+  "metadata": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "prompt_version": "prompt-v2",
+    "mode": "pr",
+    "context_strategy": "diff-only",
+    "latency_ms": 700,
+    "tokens": {"input": 800, "output": 100, "total": 900},
+    "cost_usd": 0.005,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "comment",
+    "summary": "Clean helper but suggests more tests.",
+    "findings": [
+      {
+        "severity": "low",
+        "location": {"path": "internal/ci/validate.go", "start_line": 5, "end_line": 5},
+        "description": "Consider adding more tests for ref validation edge cases."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "deepseek", "id": "deepseek-flash"}, "status": "completed", "verdict": "comment", "duration_ms": 700}
+    ]
+  }
+}

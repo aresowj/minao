@@ -11,80 +11,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
-var excludedDirectoryNames = map[string]bool{
-	".git":         true,
-	".expo":        true,
-	".next":        true,
-	".venv":        true,
-	"__pycache__":  true,
-	"build":        true,
-	"coverage":     true,
-	"dist":         true,
-	"node_modules": true,
-	"target":       true,
-	"vendor":       true,
-}
-
-var secretDirectoryNames = map[string]bool{
-	".aws":   true,
-	".gnupg": true,
-	".ssh":   true,
-}
-
-var secretFileNames = map[string]bool{
-	".git-credentials": true,
-	".htpasswd":        true,
-	".netrc":           true,
-	".npmrc":           true,
-	".pypirc":          true,
-	"auth.json":        true,
-	"credentials":      true,
-	"credentials.json": true,
-	"id_dsa":           true,
-	"id_ecdsa":         true,
-	"id_ed25519":       true,
-	"id_rsa":           true,
-	"secret":           true,
-	"secrets":          true,
-}
-
-var secretFileSuffixes = []string{
-	".jks",
-	".key",
-	".keystore",
-	".p12",
-	".pem",
-	".pfx",
-	".secret",
-}
-
-var allowedEnvTemplates = map[string]bool{
-	".env.example":  true,
-	".env.sample":   true,
-	".env.template": true,
-}
-
-func isSecretFile(name string) bool {
-	lower := strings.ToLower(name)
-	if secretFileNames[lower] {
-		return true
-	}
-	if strings.HasPrefix(lower, ".env") && !allowedEnvTemplates[lower] {
-		return true
-	}
-	if strings.HasPrefix(lower, "secret.") || strings.HasPrefix(lower, "secrets.") {
-		return true
-	}
-	for _, suffix := range secretFileSuffixes {
-		if strings.HasSuffix(lower, suffix) {
-			return true
-		}
-	}
-	return false
-}
+// Path classification is shared with Git and PR collection in internal/input/privacy.
 
 func (s *collectState) collectDirectory(ctx context.Context, rootArg, op string) error {
 	if err := ctx.Err(); err != nil {
@@ -98,7 +29,199 @@ func (s *collectState) collectDirectory(ctx context.Context, rootArg, op string)
 	if err != nil {
 		return invalidError(op, "input directory %q: %v", rootArg, err)
 	}
+	if decision := s.checkExplicitDirectory(rootArg, canonical); decision.Excluded {
+		if !decision.Silent {
+			label := sanitizeLabel(filepath.ToSlash(filepath.Clean(rootArg)))
+			s.addLimitation("skipped %s %q", decision.Reason, label)
+		}
+		return nil
+	}
+	rootLabel := sanitizeLabel(filepath.ToSlash(filepath.Clean(rootArg)))
+	if redactedLabel, changed := privacy.RedactContent(rootLabel); changed {
+		s.addLimitation("skipped sensitive-content path %q", redactedLabel)
+		return nil
+	}
 	return s.walkDirectory(ctx, canonical, canonical, "", rootArg, nil, op)
+}
+
+func cleanPolicyPath(value string) string {
+	value = filepath.ToSlash(filepath.Clean(value))
+	if value == "." || value == "/" {
+		return ""
+	}
+	return value
+}
+
+func appendUniqueValues(base []string, values ...string) []string {
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		found := false
+		for _, existing := range base {
+			if existing == value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			base = append(base, value)
+		}
+	}
+	return base
+}
+
+func relativePolicyCandidates(arg, canonical string) []string {
+	var candidates []string
+	cleanedArg := cleanPolicyPath(arg)
+	if cleanedArg != "" {
+		if filepath.IsAbs(arg) {
+			candidates = appendUniqueValues(candidates, path.Base(cleanedArg))
+		} else {
+			candidates = appendUniqueValues(candidates, cleanedArg)
+		}
+	}
+	cleanedCanonical := cleanPolicyPath(canonical)
+	if cleanedCanonical != "" {
+		candidates = appendUniqueValues(candidates, path.Base(cleanedCanonical))
+	}
+	if wd, err := os.Getwd(); err == nil && canonical != "" {
+		if rel, relErr := filepath.Rel(wd, canonical); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			candidates = appendUniqueValues(candidates, filepath.ToSlash(rel))
+		}
+	}
+	return candidates
+}
+
+func (s *collectState) checkExplicitDirectory(arg, canonical string) privacy.PathDecision {
+	abs, absErr := filepath.Abs(arg)
+	if absErr != nil {
+		abs = arg
+	}
+	// Secret directory/file names are checked across every component of the
+	// absolute argument and resolved symlink target, even when those ancestors
+	// are above cwd. Generated/vendor directory names are excluded from these
+	// host-path checks and applied only to the selected root basename below.
+	secretChecks := []string{
+		filepath.ToSlash(abs),
+		cleanPolicyPath(canonical),
+		cleanPolicyPath(arg),
+	}
+	for _, candidate := range secretChecks {
+		if candidate == "" {
+			continue
+		}
+		if decision := privacy.ClassifySensitivePath(candidate, true); decision.Excluded {
+			return decision
+		}
+	}
+	var roots []string
+	if cleanedArg := cleanPolicyPath(arg); cleanedArg != "" && !filepath.IsAbs(arg) && cleanedArg != "." {
+		roots = appendUniqueValues(roots, path.Base(cleanedArg))
+	}
+	if cleanedAbs := cleanPolicyPath(abs); cleanedAbs != "" {
+		roots = appendUniqueValues(roots, path.Base(cleanedAbs))
+	}
+	if cleanedCanonical := cleanPolicyPath(canonical); cleanedCanonical != "" {
+		roots = appendUniqueValues(roots, path.Base(cleanedCanonical))
+	}
+	for _, root := range roots {
+		if decision := privacy.ClassifyPath(root, true); decision.Excluded {
+			return decision
+		}
+	}
+	for _, candidate := range relativePolicyCandidates(arg, canonical) {
+		if s.policy.Excluded(candidate, true) {
+			return privacy.PathDecision{Excluded: true, Reason: "excluded path"}
+		}
+	}
+	return privacy.PathDecision{}
+}
+
+func (s *collectState) checkExplicitFile(arg, resolved string) privacy.PathDecision {
+	cleanedArg := cleanPolicyPath(arg)
+	abs, absErr := filepath.Abs(arg)
+	if absErr != nil {
+		abs = arg
+	}
+	// Generated/vendor directory names apply only to the argument-visible
+	// relative path for relative inputs or the basename for absolute inputs.
+	// Never classify cwd-relative ancestors for an absolute argument.
+	var builtinCandidates []string
+	if cleanedArg != "" {
+		if filepath.IsAbs(arg) {
+			builtinCandidates = appendUniqueValues(builtinCandidates, path.Base(cleanedArg))
+		} else {
+			builtinCandidates = appendUniqueValues(builtinCandidates, cleanedArg)
+		}
+	}
+	if resolved != "" {
+		builtinCandidates = appendUniqueValues(builtinCandidates, path.Base(filepath.ToSlash(filepath.Clean(resolved))))
+	}
+	for _, candidate := range builtinCandidates {
+		if decision := privacy.ClassifyPath(candidate, false); decision.Excluded {
+			return decision
+		}
+	}
+	// Secret directory/file names apply consistently to every component,
+	// including absolute paths and resolved symlink targets outside cwd.
+	for _, candidate := range []string{cleanedArg, cleanPolicyPath(resolved), filepath.ToSlash(abs)} {
+		if candidate == "" {
+			continue
+		}
+		if decision := privacy.ClassifySensitivePath(candidate, false); decision.Excluded {
+			return decision
+		}
+	}
+	// Trusted exclusions may use argument-visible or cwd-relative paths.
+	var trustedCandidates []string
+	if cleanedArg != "" {
+		if filepath.IsAbs(arg) {
+			trustedCandidates = appendUniqueValues(trustedCandidates, path.Base(cleanedArg))
+		} else {
+			trustedCandidates = appendUniqueValues(trustedCandidates, cleanedArg)
+		}
+	}
+	if resolved != "" {
+		trustedCandidates = appendUniqueValues(trustedCandidates, path.Base(filepath.ToSlash(filepath.Clean(resolved))))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		for _, target := range []string{resolved, abs} {
+			if target == "" {
+				continue
+			}
+			if rel, relErr := filepath.Rel(wd, target); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				trustedCandidates = appendUniqueValues(trustedCandidates, filepath.ToSlash(rel))
+			}
+		}
+	}
+	for _, candidate := range trustedCandidates {
+		if s.policy.Excluded(candidate, false) {
+			return privacy.PathDecision{Excluded: true, Reason: "excluded path"}
+		}
+	}
+	return privacy.PathDecision{}
+}
+
+func (s *collectState) decideWalkPath(rootArg, absPath, rel string, isDir bool) privacy.PathDecision {
+	if decision := privacy.ClassifyPath(rel, isDir); decision.Excluded {
+		return decision
+	}
+	candidates := []string{rel}
+	if rootArg != "" && rootArg != "." && !filepath.IsAbs(rootArg) {
+		candidates = appendUniqueValues(candidates, filepath.ToSlash(filepath.Clean(filepath.Join(rootArg, filepath.FromSlash(rel)))))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		if relCwd, relErr := filepath.Rel(wd, absPath); relErr == nil && relCwd != ".." && !strings.HasPrefix(relCwd, ".."+string(filepath.Separator)) {
+			candidates = appendUniqueValues(candidates, filepath.ToSlash(relCwd))
+		}
+	}
+	for _, candidate := range candidates {
+		if s.policy.Excluded(candidate, isDir) {
+			return privacy.PathDecision{Excluded: true, Reason: "excluded path"}
+		}
+	}
+	return privacy.PathDecision{}
 }
 
 func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, relDir, rootArg string, inherited []ignoreRule, op string) error {
@@ -179,6 +302,10 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 		}
 		rel := joinRel(relDir, name)
 		label := sourceLabel(rootArg, rel)
+		if redactedLabel, changed := privacy.RedactContent(label); changed {
+			s.addLimitation("skipped sensitive-content path %q", redactedLabel)
+			continue
+		}
 		absEntry := filepath.Join(dirAbs, name)
 
 		info, lstatErr := os.Lstat(absEntry)
@@ -213,10 +340,11 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 				continue
 			}
 			targetRel = filepath.ToSlash(targetRel)
-			if reason, silent := protectedResolvedPath(targetRel); silent {
-				continue
-			} else if reason != "" {
-				s.addLimitation("skipped symlink %q to %s %q", label, reason, targetRel)
+			if decision := s.decideWalkPath(rootArg, resolved, targetRel, targetInfo.IsDir()); decision.Excluded {
+				if decision.Silent {
+					continue
+				}
+				s.addLimitation("skipped symlink %q to %s %q", label, decision.Reason, targetRel)
 				continue
 			}
 			if ignoreDecision(rules, targetRel, false) {
@@ -228,22 +356,14 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 		}
 
 		isDir := effectiveInfo.IsDir()
-		if isDir {
-			if excludedDirectoryNames[name] {
-				s.addLimitation("skipped excluded directory %q", label)
-				continue
-			}
-			if secretDirectoryNames[name] {
-				s.addLimitation("skipped secret directory %q", label)
-				continue
-			}
-		} else if effectiveInfo.Mode().IsRegular() {
-			if isSecretFile(name) {
-				s.addLimitation("skipped secret file %q", label)
-				continue
-			}
-		} else {
+		if !isDir && !effectiveInfo.Mode().IsRegular() {
 			s.addLimitation("skipped non-regular entry %q", label)
+			continue
+		}
+		if decision := s.decideWalkPath(rootArg, effectivePath, rel, isDir); decision.Excluded {
+			if !decision.Silent {
+				s.addLimitation("skipped %s %q", decision.Reason, label)
+			}
 			continue
 		}
 
@@ -319,9 +439,13 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		}
 		return nil
 	}
-	s.text = append(s.text, review.LabeledText{Label: label, Text: string(data)})
+	text, changed := privacy.RedactContent(string(data))
+	if changed {
+		s.addLimitation("redacted sensitive content in %q", label)
+	}
+	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
 	s.fileCount++
-	s.textBytes += int64(len(data))
+	s.textBytes += int64(len(text))
 	return nil
 }
 
@@ -347,32 +471,6 @@ func joinRel(dir, name string) string {
 		return dir
 	}
 	return path.Join(dir, name)
-}
-
-// protectedResolvedPath checks every component of a symlink target's path
-// relative to the walk root so in-scope links cannot bypass secret, .git, or
-// excluded-directory filtering. A silent result means the target is inside
-// .git and should be skipped without a limitation.
-func protectedResolvedPath(rel string) (reason string, silent bool) {
-	if rel == "" || rel == "." {
-		return "", false
-	}
-	parts := strings.Split(rel, "/")
-	for i, part := range parts {
-		if part == ".git" {
-			return "", true
-		}
-		if excludedDirectoryNames[part] {
-			return "excluded directory", false
-		}
-		if secretDirectoryNames[part] {
-			return "secret directory", false
-		}
-		if i == len(parts)-1 && isSecretFile(part) {
-			return "secret file", false
-		}
-	}
-	return "", false
 }
 
 func withinRoot(root, candidate string) bool {

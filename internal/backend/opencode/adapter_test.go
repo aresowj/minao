@@ -1715,3 +1715,58 @@ func TestReviewErrorLinesSuccessfulRun(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileAuthIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		allow  bool
+		envKey string
+		want   string
+	}{
+		{name: "default"},
+		{name: "opt-in", allow: true, want: "saved-test-key"},
+		{name: "environment", envKey: "environment-test-key", want: "environment-test-key"},
+		{name: "environment-wins", allow: true, envKey: "environment-test-key", want: "environment-test-key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, ".local", "share", "opencode", "auth.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(`{"opencode-go":{"type":"api","key":"saved-test-key"},"unrelated":{"type":"api","key":"unrelated-test-key"}}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			b, err := New(Config{Home: home, Source: []string{}, TempParent: t.TempDir(), AllowProfileAuth: tc.allow, ProfileAuthKey: "opencode-go", Credentials: map[string]string{"OPENCODE_API_KEY": tc.envKey}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, err := b.buildEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer env.Close()
+			childHome, _ := env.Lookup("HOME")
+			if childHome == home {
+				t.Fatal("profile environment was not isolated")
+			}
+			data, err := os.ReadFile(filepath.Join(childHome, ".local", "share", "opencode", "auth.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var auth map[string]map[string]string
+			if err := json.Unmarshal(data, &auth); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && strings.Contains(env.Redactor().Redact(tc.want), tc.want) {
+				t.Fatal("credential not redacted")
+			}
+			if auth["opencode-go"]["key"] != tc.want {
+				t.Fatal("wrong selected credentials")
+			}
+			if _, ok := auth["unrelated"]; ok {
+				t.Fatal("unrelated credentials copied")
+			}
+		})
+	}
+}

@@ -163,7 +163,10 @@ func (s *LocalSource) Collect(ctx context.Context, _ review.ReviewRequest) (revi
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
-	context := review.ReviewContext{Git: collected.git}
+	context := review.ReviewContext{
+		Git:         collected.git,
+		Limitations: append([]string(nil), collected.changes.Limitations...),
+	}
 	filesText := "(no reviewable changes)"
 	if len(collected.changes.Files) > 0 {
 		filesText = strings.Join(collected.changes.Files, "\n")
@@ -213,9 +216,13 @@ func (r *gitRepo) emptyTreeOID(ctx context.Context) (string, error) {
 
 func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string, opts DiffOptions) (ChangeSet, error) {
 	const op = "git.LocalSource"
-	untracked, err := r.untrackedFiles(ctx, opts)
-	if err != nil {
-		return ChangeSet{}, err
+	var untracked []string
+	if opts.IncludeUntracked == nil || *opts.IncludeUntracked {
+		var err error
+		untracked, err = r.untrackedFiles(ctx, opts)
+		if err != nil {
+			return ChangeSet{}, err
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "minao-git-index-")

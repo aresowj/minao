@@ -24,6 +24,10 @@ minao --help
 minao help <command>
 ```
 
+Maintainer-only review quality evaluation is not part of the public `minao`
+CLI; run `go run ./cmd/minao-eval` from a checkout as described in
+[quality evaluation](evaluation.md).
+
 Flags may appear before or after positional inputs; `--` ends flag parsing and
 `-` reads stdin as review material.
 
@@ -42,10 +46,18 @@ Input modes are mutually exclusive:
 Review flags:
 
 - `--attach <path>` (repeatable): attach validated PNG, JPEG, or WebP images.
+- `--exclude <glob>` (repeatable): trusted additional narrowing path exclusion
+  pattern. Untrusted repository files never add exclusions.
+- `--no-untracked` / `--include-untracked`: override trusted
+  `includeUntracked` configuration for `--changes` (default includes untracked
+  files, matching `git status --untracked-files=all`).
 - `--instructions <text>`: trusted subject-specific review intent.
 - `--focus <text>`: trusted review emphasis layered separately from material.
 - `--profile <name>`: select a trusted named review profile from configuration.
   Explicit `--provider`, `--model`, and `--effort` settings retain precedence.
+- `--use-profile-auth`: opt in to saved provider credentials in the isolated
+  environment. By default only API keys supplied through environment variables
+  are used. Environment keys take precedence over saved OpenCode credentials.
 - `--provider <name>`: explicit provider (no fallback on failure).
 - `--backend <id>`: require a specific backend adapter (`claude`, `opencode`,
   `codex`, or `http`).
@@ -61,22 +73,9 @@ Review flags:
 - `--format json|markdown`: output format (default `markdown`).
 - `--dry-run`: render a content-free preview and stop before any model call,
   authentication requirement, target setup, or publication. Cannot be combined
-  with `--publish` or `--fix`. Preview input lists every labeled block
-  (including `repo:*`, `pr:*`, `evidence:*`, and `repo:coverage`/`pr:coverage`)
-  and all collection limitations without exposing block contents, so expanded
-  local sharing is visible before any backend runs.
-- `--repo-context`: explicitly opt in to bounded related repository context for
-  `--changes`, `--staged`, `--base`, and `--pr` (also enabled by the trusted
-  environment variable `MINAO_REPO_CONTEXT=true`). The context includes
-  nearby test files and matching config/schema excerpts as untrusted labeled
-  text so text-only backends receive the same context. `--staged` context is
-  read from the Git index only and never from the dirty checkout; `--base` and
-  `--pr` context is pinned to resolved commit IDs. Default is off to avoid
-  expanding local file sharing.
-- `--evidence <path>` (repeatable): include an explicit lint, test, or SARIF
-  JSON report as bounded untrusted context. Results are filtered to changed
-  files when available; malformed, missing, secret, binary, oversized, or
-  truncated evidence is reported through context limitations.
+  with `--publish` or `--fix`.
+- `--preview-files`: with `--dry-run`, opt into bounded, escaped, redacted
+  previews of collected text blocks. Without it previews remain content-free.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
 - `--publish`: explicitly publish a PR review and separate status comment.
@@ -107,24 +106,28 @@ are not fix-capable fail with an unavailable-capability exit.
 Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use
 private snapshots with hook isolation, scrubbed OpenCode project config, and
-cleanup on success, failure, timeout, or cancellation. Clean local Git scopes
-(`--changes`, `--staged`, `--base`) return an explicit skipped result without
-invoking a backend or creating a snapshot. Clean PR scopes with no reviewable
-files also skip without invoking a backend; PR and CI preparation create an
-isolated snapshot to resolve scope and close it on the skip path. GitHub PR
-reviews also receive pinned PR description/linked requirement context and
-pinned branch commit summaries when available. See
-[inputs and repository context](inputs.md#repository-context-and-evidence) for
-collection bounds, privacy, and coverage reporting.
+cleanup on success, failure, timeout, or cancellation. All input modes apply
+the same sensitive path/content filtering before material reaches a provider;
+trusted `exclusions` and `.minaoignore` policy are read only from trusted
+configuration roots. Filtered material keeps line structure for structured
+location validation, and privacy limitations enter the same final verdict
+gates, so withheld or redacted evidence cannot yield an approval.
 
 ### doctor
 
 `minao doctor` checks every configured provider by default or one provider
 with `--provider`. Local checks validate binaries, model/effort settings,
 capabilities, and credentials without logging secret values. `--discovery-only`
-skips live connectivity probes. `--json` / `--format json` emits the stable
+skips live connectivity probes. Saved credentials are ignored unless
+`--use-profile-auth` is passed; the flag also enables their use in isolated probes.
+`--json` / `--format json` emits the stable
 `engine.DoctorReport` structure; markdown is the default. Options include
 `--model`, `--effort`, `--timeout`, and `--project-root`.
+
+For `review` and `doctor`, use `--use-profile-auth` to import saved credentials;
+`MINAO_ALLOW_PROFILE_AUTH` remains a legacy CI setting and does not enable
+profile authentication for these commands. Fresh OpenCode runs continue to
+exclude saved OpenCode credentials.
 
 ### providers
 
@@ -179,16 +182,10 @@ content):
   Minao names are unset. Provider/model form a pair layer; an explicit CLI
   provider or model is not mixed with a lower-precedence model or provider.
 - Backends: `MINAO_FRESH_OPENCODE` (legacy `PR_REVIEW_FRESH_OPENCODE`),
-  `MINAO_ALLOW_PROFILE_AUTH`, `MINAO_INSTALL_SKILLS`, and binary
+  `MINAO_INSTALL_SKILLS`, and binary
   overrides `MINAO_CLAUDE_BINARY`, `MINAO_OPENCODE_BINARY`,
   `MINAO_CODEX_BINARY`. Fresh OpenCode installs use the pinned versions in
   the trusted registry and isolated per-run prefixes.
-- Repository context: `MINAO_REPO_CONTEXT=true` is the trusted opt-in used by
-  CLI review and `ci prepare` (equivalent to `--repo-context`); it shares
-  bounded nearby tests and related config/schema context beyond the diff. The reference workflow
-  passes `vars.MINAO_REPO_CONTEXT` only as this explicit opt-in. CI
-  execute/resume accepts repeatable `--evidence <path>` for explicit bounded
-  lint/test/SARIF evidence.
 - Credentials: only environment variable **names** declared by the selected
   trusted provider entry (for example `OPENCODE_API_KEY`,
   `COMMANDCODE_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`,
@@ -245,4 +242,5 @@ and attachment review outside Git with fake backends, invalid-combination
 rejection before I/O, exit-code mapping, local temporary Git repository modes
 (`--changes`, `--staged`, `--base`), PR metadata/scope/publication over a local
 HTTP test transport, skip handling, guarded fix snapshot cleanup, doctor,
-providers, redacted config, and explicit command registration.
+providers, redacted config, and explicit command registration. The maintainer
+eval tool is tested separately under `cmd/minao-eval` and `internal/eval`.

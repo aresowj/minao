@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aresowj/minao/internal/backend"
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/output"
@@ -76,6 +77,7 @@ type Options struct {
 
 // ReviewOptions is the parsed review invocation.
 type ReviewOptions struct {
+	UseProfileAuth  bool
 	Inputs          []string
 	Changes         bool
 	Staged          bool
@@ -102,12 +104,15 @@ type ReviewOptions struct {
 	Fix             bool
 	DryRun          bool
 	Repo            string
+	// Exclusions are trusted narrowing path patterns from --exclude.
+	Exclusions []string
+	// IncludeUntracked overrides trusted configuration for --changes when set.
+	IncludeUntracked *bool
+	// PreviewFiles opts a dry run into a bounded, redacted material preview.
+	PreviewFiles bool
 	// RepoContext explicitly opts in to bounded related repository context.
 	RepoContext    bool
 	RepoContextSet bool
-	// Evidence lists explicit lint/test/SARIF report paths to include as
-	// bounded untrusted context.
-	Evidence []string
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -154,14 +159,6 @@ func (o *ReviewOptions) Validate() error {
 			return fmt.Errorf("--attach[%d] is empty or contains NUL", i)
 		}
 	}
-	for i, evidencePath := range o.Evidence {
-		if strings.TrimSpace(evidencePath) == "" || strings.ContainsRune(evidencePath, '\x00') {
-			return fmt.Errorf("--evidence[%d] is empty or contains NUL", i)
-		}
-	}
-	if o.RepoContext && !(o.Changes || o.Staged || o.BaseSet || o.PRSet) {
-		return errors.New("--repo-context requires --changes, --staged, --base, or --pr")
-	}
 	if o.InstructionsSet && strings.TrimSpace(o.Instructions) == "" {
 		return errors.New("--instructions requires non-empty text")
 	}
@@ -173,6 +170,15 @@ func (o *ReviewOptions) Validate() error {
 	}
 	if o.DryRun && o.Fix {
 		return errors.New("--dry-run cannot be combined with --fix")
+	}
+	if o.PreviewFiles && !o.DryRun {
+		return errors.New("--preview-files requires --dry-run")
+	}
+	if o.RepoContext && !(o.Changes || o.Staged || o.BaseSet || o.PRSet) {
+		return errors.New("--repo-context requires --changes, --staged, --base, or --pr")
+	}
+	if _, err := privacy.NormalizeExclusions(o.Exclusions); err != nil {
+		return fmt.Errorf("invalid --exclude: %w", err)
 	}
 	if o.Publish && !o.PRSet {
 		return errors.New("--publish requires --pr from a validated GitHub pull request")
@@ -224,13 +230,14 @@ func (o ReviewOptions) reviewPermissions() (provider.ReviewPermissions, error) {
 
 // DoctorOptions is the parsed doctor invocation.
 type DoctorOptions struct {
-	Provider      string
-	Model         string
-	Effort        string
-	DiscoveryOnly bool
-	Format        output.Format
-	Timeout       time.Duration
-	ProjectRoot   string
+	UseProfileAuth bool
+	Provider       string
+	Model          string
+	Effort         string
+	DiscoveryOnly  bool
+	Format         output.Format
+	Timeout        time.Duration
+	ProjectRoot    string
 }
 
 // ProvidersOptions is the parsed providers invocation.
@@ -264,6 +271,12 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 		}
 		name, inline, hasEq := splitFlag(arg)
 		switch name {
+		case "use-profile-auth":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.UseProfileAuth = v
 		case "help":
 			if _, err := boolValue(name, inline, hasEq); err != nil {
 				return ReviewOptions{}, err
@@ -370,6 +383,31 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.AllowShell = append(opts.AllowShell, value)
+		case "exclude":
+			value, err := flagValue(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.Exclusions = append(opts.Exclusions, value)
+		case "untracked", "include-untracked":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.IncludeUntracked = &v
+		case "no-untracked":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			included := !v
+			opts.IncludeUntracked = &included
+		case "preview-files":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.PreviewFiles = v
 		case "format":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {
@@ -417,12 +455,6 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 			}
 			opts.RepoContext = v
 			opts.RepoContextSet = true
-		case "evidence":
-			value, err := flagValue(args, &i, name, inline, hasEq)
-			if err != nil {
-				return ReviewOptions{}, err
-			}
-			opts.Evidence = append(opts.Evidence, value)
 		default:
 			return ReviewOptions{}, fmt.Errorf("unknown flag --%s", name)
 		}
@@ -459,6 +491,12 @@ func parseDoctorArgs(args []string) (DoctorOptions, error) {
 		}
 		name, inline, hasEq := splitFlag(arg)
 		switch name {
+		case "use-profile-auth":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return DoctorOptions{}, err
+			}
+			opts.UseProfileAuth = v
 		case "help":
 			if _, err := boolValue(name, inline, hasEq); err != nil {
 				return DoctorOptions{}, err

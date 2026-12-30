@@ -468,6 +468,7 @@ func runDoctor(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
+	bs.allowProfileAuth = opts.UseProfileAuth
 	cfg, err := app.loadConfig(provider.Settings{})
 	if err != nil {
 		app.fail(err)
@@ -497,7 +498,7 @@ func runDoctor(ctx context.Context, app *App, args []string) int {
 		ProjectRoot:    opts.ProjectRoot,
 		Home:           app.home(),
 		PathEnv:        app.pathEnv(),
-		Check:          provider.CheckOptions{FreshOpenCode: bs.freshOpenCode},
+		Check:          provider.CheckOptions{FreshOpenCode: bs.freshOpenCode, DisableProfileAuth: !bs.allowProfileAuth},
 	})
 	if err != nil {
 		app.fail(err)
@@ -744,6 +745,10 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 			"effort":       cfg.Settings.Effort,
 			"modelOptions": toPlainValue(cfg.Settings.ModelOptions),
 		},
+		"input": map[string]any{
+			"exclusions":       append([]string(nil), cfg.Exclusions...),
+			"includeUntracked": cfg.IncludeUntrackedEnabled(),
+		},
 		"profile": profileView,
 		"routing": routing,
 		"limits":  limits,
@@ -772,6 +777,8 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 	fmt.Fprintf(app.Stdout(), "- Provider: %s\n", nonEmptyOr(cfg.Settings.Provider, "(default routing)"))
 	fmt.Fprintf(app.Stdout(), "- Model: %s\n", nonEmptyOr(cfg.Settings.Model, "(provider default)"))
 	fmt.Fprintf(app.Stdout(), "- Effort: %s\n", nonEmptyOr(cfg.Settings.Effort, "(provider default)"))
+	fmt.Fprintf(app.Stdout(), "- Include untracked: %t\n", cfg.IncludeUntrackedEnabled())
+	fmt.Fprintf(app.Stdout(), "- Trusted exclusions: %d\n", len(cfg.Exclusions))
 	fmt.Fprintf(app.Stdout(), "\n## Effective Routing\n\n")
 	if len(routing) == 0 {
 		fmt.Fprintln(app.Stdout(), "- (none)")
@@ -905,12 +912,16 @@ Input flags:
   --base <rev>         Review changes from the merge-base with <rev> to HEAD.
   --pr <number>        Review a trusted same-repository GitHub PR head.
   --attach <path>      Attach an image (PNG/JPEG/WebP); repeatable.
+  --exclude <glob>     Trusted additional path exclusion; repeatable.
+  --no-untracked       Exclude untracked files from --changes (default includes).
+  --include-untracked  Include untracked files from --changes.
   -                    Read review material from stdin (positional).
 
 Review flags:
   --instructions <text>  Trusted subject-specific review intent.
   --focus <text>         Trusted emphasis for the review.
   --profile <name>       Trusted named review profile from configuration.
+  --use-profile-auth     Import saved credentials into the isolated environment.
   --provider <name>      Explicit provider selection (no fallback).
   --backend <id>         Require a specific backend adapter.
   --model <id>           Explicit model selection (no fallback).
@@ -919,6 +930,7 @@ Review flags:
   --allow-shell <pattern> Allow one shell command pattern; repeatable; implies allowlist.
   --format json|markdown Output format (default markdown).
   --dry-run              Print a safe preview; no model call, auth, or setup.
+  --preview-files        With --dry-run, include bounded redacted material previews.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
   --repo-context         Opt in to bounded related repository context for Git/GitHub reviews.
   --evidence <path>      Include a lint/test/SARIF evidence file; repeatable.
@@ -941,6 +953,7 @@ Without --provider all configured providers are reported. Output contains no
 credential values and performs no review or publication.
 
 Flags:
+  --use-profile-auth   Include saved credentials in discovery and isolated probes.
   --discovery-only     Skip live probe calls after local validation.
   --provider <name>    Check one provider instead of all.
   --model <id>         Override the checked model for --provider.
