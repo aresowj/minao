@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -409,5 +410,68 @@ func TestRegisterCommandsExplicitCompositionAndCustomCommand(t *testing.T) {
 	}
 	if code := app.Run(context.Background(), []string{"bridge", "ok"}); code != ExitSuccess || stdout.String() != "bridge:ok\n" {
 		t.Fatalf("custom command = %d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestDoctorProfileAuthOptIn(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			opts := isolatedOptions(t)
+			opts.PathEnv = stageDoctorBinaries(t)
+			d := newTestDiscovery(t)
+			d.profileAuth[filepath.Join(d.home, ".local", "share", "opencode", "auth.json")+"|opencode-go"] = true
+			opts.Discovery = d
+			opts.Backends = map[string]review.Backend{"opencode": &testBackend{id: "opencode"}}
+			args := []string{"doctor", "--provider", "opencode-go", "--discovery-only", "--json"}
+			if enabled {
+				args = append(args, "--use-profile-auth")
+			}
+			_, stdout, stderr := runCLIWithOptions(t, opts, args...)
+			var report struct {
+				Providers []struct {
+					AuthStatus string `json:"authStatus"`
+				} `json:"providers"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+				t.Fatalf("invalid report: %v, %s", err, stderr)
+			}
+			want := "MISSING"
+			if enabled {
+				want = "FOUND"
+			}
+			if len(report.Providers) != 1 || report.Providers[0].AuthStatus != want {
+				t.Fatalf("expected auth %s", want)
+			}
+		})
+	}
+}
+
+func TestReviewProfileAuthOptIn(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
+			opts := isolatedOptions(t, "MINAO_ALLOW_PROFILE_AUTH=true")
+			d := newTestDiscovery(t)
+			d.profileAuth[filepath.Join(d.home, ".local", "share", "opencode", "auth.json")+"|opencode-go"] = true
+			opts.Discovery = d
+			b := &testBackend{id: "opencode"}
+			opts.Backends = map[string]review.Backend{"opencode": b}
+			path := filepath.Join(opts.WorkDir, "sample.go")
+			writeCLIFile(t, path, "package sample\n")
+			args := []string{"review", path, "--provider", "opencode-go"}
+			if enabled {
+				args = append(args, "--use-profile-auth")
+			}
+			code, _, stderr := runCLIWithOptions(t, opts, args...)
+			want := ExitUnavailable
+			if enabled {
+				want = ExitSuccess
+			}
+			if code != want {
+				t.Fatalf("exit %d, want %d: %s", code, want, stderr)
+			}
+			if !enabled && b.callCount() != 0 {
+				t.Fatal("review called backend without credentials")
+			}
+		})
 	}
 }

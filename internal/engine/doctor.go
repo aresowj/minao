@@ -203,7 +203,9 @@ func (e *Engine) Doctor(ctx context.Context, opts DoctorOptions) (DoctorReport, 
 
 		// Credential/profile discovery uses the injected Discovery port only.
 		entry.AuthEnvFound = doctorAuthEnvs(e.discovery, rp.Provider)
-		entry.ProfilesFound = doctorProfiles(e.discovery, rp.Provider)
+		if !opts.Check.DisableProfileAuth {
+			entry.ProfilesFound = doctorProfiles(e.discovery, rp.Provider)
+		}
 		authOK, authReason := provider.CheckCandidateUsability(ctx, e.registry, rp.Name, entry.Model, e.discovery, opts.Check)
 		if err := ctx.Err(); err != nil {
 			return report, wrapContextError("engine.Doctor", err)
