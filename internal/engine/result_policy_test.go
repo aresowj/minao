@@ -417,3 +417,60 @@ func TestStructuredPreviousFindingsPolicyAndLegacyProseGate(t *testing.T) {
 		}
 	})
 }
+
+func TestPreviousFindingExpandedInIncrementalDiff(t *testing.T) {
+	material := review.ReviewContext{Text: []review.LabeledText{
+		{Label: "pr:previous-review", Text: "- **[LOW]** `docs/evaluation.md:46-48` — Incorrect binary."},
+		{Label: "git:changed-files", Text: "docs/evaluation.md"},
+		{Label: "git:diff", Text: `diff --git a/docs/evaluation.md b/docs/evaluation.md
+--- a/docs/evaluation.md
++++ b/docs/evaluation.md
+@@ -44,8 +44,9 @@
+   expect pass with no findings.
+ Context
+ A corpus is a cases.json file plus its fixture files. Fixtures and labels
+-are inputs and ground truth, not report files, and they are embedded in the
+-minao binary rather than downloaded at runtime.
++are inputs and ground truth, not report files, and they are embedded in
++internal/eval and compiled into the maintainer-only minao-eval tool rather
++than downloaded at runtime.
+ Context
+ The evaluation tool uses the embedded corpus.
+ A custom directory can be supplied.`},
+	}}
+	previous := review.PreviousFinding{
+		Severity:    review.SeverityLow,
+		Location:    review.Location{Path: "docs/evaluation.md", StartLine: 46, EndLine: 49},
+		Description: "Incorrect binary.",
+		Status:      review.PreviousFindingAddressed,
+		Evidence:    "Lines 46-49 now name minao-eval.",
+	}
+	response := review.ExecutionResult{
+		Status: review.StatusCompleted, ResponseFormat: review.ResponseFormatStructured,
+		Verdict: review.VerdictPass, Summary: "Documentation corrected.",
+		PreviousFindings: []review.PreviousFinding{previous},
+	}
+	result, err := runPolicyBackend(t, material, response, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous.Location.EndLine = 48
+	if !result.Approved() || len(result.PreviousFindings) != 1 || result.PreviousFindings[0] != previous ||
+		!strings.Contains(result.Markdown, "docs/evaluation.md:46-48") {
+		t.Fatalf("expected original location and current evidence, got %+v", result)
+	}
+	for _, loc := range []review.Location{
+		{Path: "docs/evaluation.md", StartLine: 47, EndLine: 49},
+		{Path: "docs/evaluation.md", StartLine: 46, EndLine: 50},
+	} {
+		response.PreviousFindings[0].Location = loc
+		if _, err := runPolicyBackend(t, material, response, nil); review.ErrorClassOf(err) != review.ClassIncomplete {
+			t.Errorf("location %v: expected incomplete review, got %v", loc, err)
+		}
+	}
+	response.PreviousFindings[0].Location = review.Location{Path: "docs/evaluation.md", StartLine: 46, EndLine: 49}
+	material.Text[0].Text += "\n- **[LOW]** `docs/evaluation.md:46-47` — Another issue."
+	if _, err := runPolicyBackend(t, material, response, nil); review.ErrorClassOf(err) != review.ClassIncomplete {
+		t.Fatalf("ambiguous prior ranges: expected incomplete review, got %v", err)
+	}
+}

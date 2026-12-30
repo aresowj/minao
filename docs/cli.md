@@ -55,6 +55,9 @@ Review flags:
 - `--focus <text>`: trusted review emphasis layered separately from material.
 - `--profile <name>`: select a trusted named review profile from configuration.
   Explicit `--provider`, `--model`, and `--effort` settings retain precedence.
+- `--use-profile-auth`: opt in to saved provider credentials in the isolated
+  environment. By default only API keys supplied through environment variables
+  are used. Environment keys take precedence over saved OpenCode credentials.
 - `--provider <name>`: explicit provider (no fallback on failure).
 - `--backend <id>`: require a specific backend adapter (`claude`, `opencode`,
   `codex`, or `http`).
@@ -124,9 +127,16 @@ blocks; multi-request batching is not yet enabled. See
 `minao doctor` checks every configured provider by default or one provider
 with `--provider`. Local checks validate binaries, model/effort settings,
 capabilities, and credentials without logging secret values. `--discovery-only`
-skips live connectivity probes. `--json` / `--format json` emits the stable
+skips live connectivity probes. Saved credentials are ignored unless
+`--use-profile-auth` is passed; the flag also enables their use in isolated probes.
+`--json` / `--format json` emits the stable
 `engine.DoctorReport` structure; markdown is the default. Options include
 `--model`, `--effort`, `--timeout`, and `--project-root`.
+
+For `review` and `doctor`, use `--use-profile-auth` to import saved credentials;
+`MINAO_ALLOW_PROFILE_AUTH` remains a legacy CI setting and does not enable
+profile authentication for these commands. Fresh OpenCode runs continue to
+exclude saved OpenCode credentials.
 
 ### providers
 
@@ -181,7 +191,7 @@ content):
   Minao names are unset. Provider/model form a pair layer; an explicit CLI
   provider or model is not mixed with a lower-precedence model or provider.
 - Backends: `MINAO_FRESH_OPENCODE` (legacy `PR_REVIEW_FRESH_OPENCODE`),
-  `MINAO_ALLOW_PROFILE_AUTH`, `MINAO_INSTALL_SKILLS`, and binary
+  `MINAO_INSTALL_SKILLS`, and binary
   overrides `MINAO_CLAUDE_BINARY`, `MINAO_OPENCODE_BINARY`,
   `MINAO_CODEX_BINARY`. Fresh OpenCode installs use the pinned versions in
   the trusted registry and isolated per-run prefixes.

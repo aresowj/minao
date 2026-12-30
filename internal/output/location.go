@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,13 @@ import (
 // ranges for deleted files). Previous-review findings are validated separately
 // against the previous review context text rather than the current diff scope.
 func ValidateLocations(result review.ExecutionResult, material review.ReviewContext) error {
+	result.PreviousFindings = slices.Clone(result.PreviousFindings)
+	return NormalizeAndValidateLocations(&result, material)
+}
+
+// NormalizeAndValidateLocations also restores the original range when a
+// previous finding cites an expanded range in the current diff.
+func NormalizeAndValidateLocations(result *review.ExecutionResult, material review.ReviewContext) error {
 	scope := buildLocationScope(material)
 	for i, finding := range result.Findings {
 		if err := validateFindingLocation(finding, scope); err != nil {
@@ -31,7 +39,11 @@ func ValidateLocations(result review.ExecutionResult, material review.ReviewCont
 			return malformed("previous_findings[%d]: previous review context is unavailable", i)
 		}
 		if err := validatePreviousFindingLocation(finding, previousScope); err != nil {
-			return malformed("previous_findings[%d]: %v", i, err)
+			original, ok := originalExpandedRange(finding.Location, previousScope, scope)
+			if !ok {
+				return malformed("previous_findings[%d]: %v", i, err)
+			}
+			result.PreviousFindings[i].Location = original
 		}
 	}
 	return nil
@@ -633,4 +645,36 @@ func validatePreviousFindingLocation(finding review.PreviousFinding, scope previ
 		}
 	}
 	return firstErr
+}
+
+// A reviewer may cite the updated text when reporting a previous finding.
+// Require an unambiguous original anchor and matching growth in the same
+// diff hunk. A current diff location alone cannot identify a prior finding.
+func originalExpandedRange(loc review.Location, previous previousScope, current locationScope) (review.Location, bool) {
+	file := current.files[loc.Path]
+	if loc.StartLine <= 0 || file.deleted || !file.hasDiff {
+		return loc, false
+	}
+	end := 0
+	for _, anchor := range previous.ranges[loc.Path] {
+		if anchor.start != loc.StartLine {
+			continue
+		}
+		if end != 0 && end != anchor.end() {
+			return loc, false
+		}
+		end = anchor.end()
+	}
+	if end == 0 || loc.EndLine <= end {
+		return loc, false
+	}
+	for i, updated := range file.hunks {
+		old := file.oldHunks[i]
+		if old.count > 0 && old.start == updated.start && loc.StartLine >= old.start && end <= old.end() &&
+			loc.EndLine <= updated.end() && loc.EndLine-end == updated.count-old.count {
+			loc.EndLine = end
+			return loc, true
+		}
+	}
+	return loc, false
 }

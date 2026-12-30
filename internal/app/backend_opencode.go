@@ -19,6 +19,9 @@ func opencodeConfig(rp provider.ResolvedProvider, opts backend.BuildOptions) (op
 	permissions := opts.Config.Settings.Permissions
 	cfg := opencode.Config{
 		ID:                   rp.HarnessName,
+		AllowProfileAuth:     opts.AllowProfileAuth,
+		ProfileAuthKey:       rp.Provider.ProfileAuthKey,
+		ProfileAuthPath:      rp.Provider.ProfileAuthPath,
 		Binary:               binaryFor(opts, rp),
 		Home:                 opts.Home,
 		PathEnv:              opts.PathEnv,

@@ -293,15 +293,14 @@ func TestCLIDoctorProfileAuthAndBinaryOverride(t *testing.T) {
 	if code != ExitUnavailable {
 		t.Fatalf("doctor without profile auth = %d stderr=%q stdout=%q", code, stderr, stdout)
 	}
-	if !strings.Contains(stdout, `"probeStatus": "UNAUTHENTICATED"`) {
-		t.Fatalf("doctor without profile auth did not report UNAUTHENTICATED: %s", stdout)
+	if !strings.Contains(stdout, `"probeStatus": "MISSING_AUTH"`) {
+		t.Fatalf("doctor without profile auth did not report MISSING_AUTH: %s", stdout)
 	}
 
-	// MINAO_ALLOW_PROFILE_AUTH opts in to profile auth.
+	// --use-profile-auth opts in to profile auth.
 	allowOpts := baseOpts
-	allowOpts.Environ = append(append([]string(nil), baseOpts.Environ...), "MINAO_ALLOW_PROFILE_AUTH=true")
 	code, stdout, stderr = runCLIWithOptions(t, allowOpts,
-		"doctor", "--provider", "anthropic", "--discovery-only", "--json")
+		"doctor", "--use-profile-auth", "--provider", "anthropic", "--discovery-only", "--json")
 	if code != ExitSuccess {
 		t.Fatalf("doctor with profile auth = %d stderr=%q stdout=%q", code, stderr, stdout)
 	}
@@ -314,7 +313,7 @@ func TestCLIDoctorProfileAuthAndBinaryOverride(t *testing.T) {
 	badOverride := allowOpts
 	badOverride.Environ = append(append([]string(nil), allowOpts.Environ...), "MINAO_CLAUDE_BINARY="+filepath.Join(t.TempDir(), "missing-claude"))
 	code, stdout, stderr = runCLIWithOptions(t, badOverride,
-		"doctor", "--provider", "anthropic", "--discovery-only", "--json")
+		"doctor", "--use-profile-auth", "--provider", "anthropic", "--discovery-only", "--json")
 	if code != ExitUnavailable {
 		t.Fatalf("doctor with missing binary override = %d stderr=%q stdout=%q", code, stderr, stdout)
 	}
@@ -323,7 +322,7 @@ func TestCLIDoctorProfileAuthAndBinaryOverride(t *testing.T) {
 	goodOverride := allowOpts
 	goodOverride.Environ = append(append([]string(nil), allowOpts.Environ...), "MINAO_CLAUDE_BINARY="+overrideBinary)
 	code, stdout, stderr = runCLIWithOptions(t, goodOverride,
-		"doctor", "--provider", "anthropic", "--discovery-only", "--json")
+		"doctor", "--use-profile-auth", "--provider", "anthropic", "--discovery-only", "--json")
 	if code != ExitSuccess {
 		t.Fatalf("doctor with binary override = %d stderr=%q stdout=%q", code, stderr, stdout)
 	}
