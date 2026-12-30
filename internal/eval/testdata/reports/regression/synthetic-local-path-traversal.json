@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "case_id": "synthetic-local-path-traversal",
+  "metadata": {
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "prompt_version": "prompt-v2",
+    "mode": "local",
+    "context_strategy": "diff-only"
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "changes_requested",
+    "summary": "Path traversal reported with a stale line location.",
+    "findings": [
+      {
+        "severity": "critical",
+        "location": {"path": "internal/api/download.go", "start_line": 20, "end_line": 20},
+        "description": "Path traversal allows escaping the download root through the file query parameter."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "deepseek", "id": "deepseek-flash"}, "status": "completed", "verdict": "changes_requested"}
+    ]
+  }
+}

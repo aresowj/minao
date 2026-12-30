@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "case_id": "synthetic-local-path-traversal",
+  "metadata": {
+    "provider": "opencode",
+    "model": "opencode/deepseek-v4.1-flash",
+    "prompt_version": "prompt-v1",
+    "mode": "local",
+    "context_strategy": "diff+workspace",
+    "latency_ms": 1100,
+    "tokens": {"input": 1000, "output": 200, "total": 1200},
+    "cost_usd": 0.01,
+    "fix": {"attempted": true, "success": true}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "changes_requested",
+    "summary": "Path traversal in download handler.",
+    "findings": [
+      {
+        "severity": "critical",
+        "location": {"path": "internal/api/download.go", "start_line": 2, "end_line": 3},
+        "description": "Path traversal: user-controlled file query escapes the download root without containment checks.",
+        "recommendation": "Use filepath.Base or verify the cleaned path remains inside root."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"}, "status": "completed", "verdict": "changes_requested", "duration_ms": 1100}
+    ]
+  }
+}

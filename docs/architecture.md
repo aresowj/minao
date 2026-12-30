@@ -1,5 +1,7 @@
 # Minao architecture
 
+See the [decision index](adr/README.md) for background and trade-offs.
+
 Minao is a standalone review CLI and review engine plus a GitHub Actions host.
 Its design keeps **trigger origin**, **review target**, **model backend/provider**,
 **review policy**, and **result publication** independent: a change to one does
@@ -54,6 +56,10 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   never reported as a successful review; `pass` requires a complete,
   unqualified structured result. Trusted profile gates deterministically
   escalate blocking findings by severity and can fail incomplete reviews.
+  Input collection applies the shared privacy policy before prompt composition;
+  redaction preserves line and diff structure so location validation applies to
+  the provider-visible material, and privacy limitations flow through the same
+  structured result and approval gates.
 - **Explicit side effects.** Collection and model execution never publish.
   Publication and fixes require explicit caller gates and adapter-owned
   credential checks. Diagnostics and phase state are credential-free and

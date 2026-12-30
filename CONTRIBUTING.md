@@ -24,6 +24,10 @@ transports/clients, and explicit test environment variables.
 
 ## Architecture and extension rules
 
+Search the [decision index](docs/adr/README.md) before design changes. Record
+significant choices and their rationale in the same PR following the ADR rules.
+Link the ADR in the PR description or briefly explain why none is needed.
+
 Read [docs/architecture.md](docs/architecture.md) before changing composition
 or package boundaries. Key rules:
 

@@ -50,9 +50,27 @@ func TestBuildConfigReadOnlyPolicy(t *testing.T) {
 	if !hasRule(build.Permissions, "question", "*", "deny") {
 		t.Fatalf("build agent must deny questions: %+v", build.Permissions)
 	}
-	for _, action := range []string{"read", "glob", "grep", "webfetch", "websearch", "skill"} {
+	for _, action := range []string{"read", "glob", "grep", "skill"} {
 		if !hasRule(config.Permissions, action, "*", "allow") {
 			t.Errorf("missing allow rule for %s", action)
+		}
+	}
+	for _, action := range []string{"webfetch", "websearch"} {
+		if hasRule(config.Permissions, action, "*", "allow") {
+			t.Errorf("outbound tool %s must not be allowed by default", action)
+		}
+		if !hasRule(config.Permissions, action, "*", "deny") {
+			t.Errorf("missing deny rule for outbound tool %s", action)
+		}
+		deny := ruleIndex(config.Permissions, action, "*", "deny")
+		lastAllow := -1
+		for i, rule := range config.Permissions {
+			if rule.Effect == "allow" {
+				lastAllow = i
+			}
+		}
+		if deny <= lastAllow {
+			t.Errorf("%s deny index %d must follow last allow %d", action, deny, lastAllow)
 		}
 	}
 	if !hasRule(config.Permissions, "external_directory", "*", "deny") {
@@ -128,6 +146,14 @@ func TestBuildConfigAutoFixPolicy(t *testing.T) {
 		}
 		if rule.Action == "shell" && rule.Effect == "deny" {
 			t.Errorf("auto-fix must not deny shell: %+v", rule)
+		}
+	}
+	for _, action := range []string{"webfetch", "websearch"} {
+		if !hasRule(config.Permissions, action, "*", "deny") {
+			t.Errorf("auto-fix must deny outbound tool %s", action)
+		}
+		if hasRule(config.Permissions, action, "*", "allow") {
+			t.Errorf("auto-fix must not allow outbound tool %s", action)
 		}
 	}
 	if config.Agents["build"].Steps != DefaultMaxSteps {

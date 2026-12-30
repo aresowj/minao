@@ -25,7 +25,8 @@ it names. Higher-precedence trusted layers replace `permissions` as a whole
 when specified.
 
 Version 2 config documents also accept named `profiles`, a selected `profile`,
-trusted review shell `permissions`, and trusted publication policy. Profile definitions merge by name as **whole records**: a
+trusted review shell `permissions`, trusted input exclusions, and trusted
+publication policy. Profile definitions merge by name as **whole records**: a
 higher-precedence profile with the same name replaces the lower record without
 field inheritance. When a layer selects a profile, the profile supplies its
 selection fields for that layer before that layer's own explicit fields; the
@@ -254,9 +255,10 @@ by personal `providers.json`) are described by `schemas/config.schema.json`.
 The embedded `internal/provider/assets/providers.json` file is a full registry
 document described in the Registry schema section above; it is not validated
 by the config schema. Config version 1 keeps its original fields and semantics.
-Version 2 explicitly adds `profile`, `profiles`, and `permissions`; any
-`profile`, `profiles`, or `permissions` field in a version 1 (or unversioned)
-document is rejected, even when empty.
+Version 2 explicitly adds `profile`, `profiles`, `permissions`, `exclusions`,
+and `includeUntracked`; any `profile`, `profiles`, `permissions`, `exclusions`,
+or `includeUntracked` field in a version 1 (or unversioned) document is
+rejected, even when empty.
 
 `config.json` version 1 (personal or trusted project `.minao/config.json`):
 
@@ -383,8 +385,11 @@ review agents. The default is strictly read-only:
   shell can still read files such as `.env`, those tool-level denies are
   defense in depth, not a sandbox boundary. For Claude native review and the
   Claude action path, `full` adds `Bash`, lifts the git read denies, and keeps
-  `ScheduleWakeup`, `WebFetch`, and `WebSearch` denied. Standalone Claude
-  material review stays locked down without shell/file tools.
+  `ScheduleWakeup`, `WebFetch`, and `WebSearch` denied in every mode. Standalone
+  Claude material review stays locked down without shell/file tools.
+  OpenCode read-only and auto-fix permissions deny `webfetch` and `websearch`
+  by default; disabling arbitrary outbound agent tools does not change the
+  intended provider/model API transport.
 
 Permissions merge with normal trusted-configuration precedence (explicit CLI
 flags, trusted project `.minao/config.json`, personal `config.json`, then the
@@ -429,6 +434,48 @@ publication. The default is advisory:
   are never dismissed. `COMMENT`, fallback, stale heads, incomplete evidence,
   and listing/context failures never clear prior blockers.
 
+### Input privacy and trusted exclusions (version 2)
+
+Trusted version 2 configuration may narrow collected review material and choose
+whether local working-tree collection includes untracked files:
+
+```json
+{
+  "version": 2,
+  "exclusions": ["docs/private/**", "*.generated.md"],
+  "includeUntracked": false
+}
+```
+
+- `exclusions` is a list of gitignore-like glob patterns (up to 256 entries,
+  each up to 512 characters, no control characters or NUL). Patterns support
+  comments only in `.minaoignore`; brace/extglob/negation widening is not
+  supported, and leading `!` lines are ignored so exclusions can only narrow.
+  Invalid patterns fail configuration loading.
+- A trusted `.minaoignore` file may live at the trusted configuration root
+  (`<TrustedRoot>/.minaoignore` in CI or `MINAO_TRUSTED_ROOT`, or the project
+  root only when `MINAO_TRUST_PROJECT_CONFIG=true` locally), plus
+  `<TrustedRoot>/.minao/.minaoignore`. It must be a regular UTF-8 file without
+  NUL bytes or symlinks, at most 128 KiB. Untrusted repository `.minaoignore`
+  files are never read as policy, and repository `.gitignore` negation cannot
+  override built-in sensitive-path filtering or trusted exclusions.
+- `includeUntracked` defaults to `true` and controls whether `--changes`
+  collects untracked files. Higher-precedence trusted layers override lower
+  ones; the explicit `--include-untracked`/`--no-untracked` flags override
+  configuration.
+- `--exclude <glob>` adds explicit trusted CLI exclusions on top of trusted
+  config and `.minaoignore` patterns for every input mode.
+
+The same built-in path and content filtering applies to every input source
+(including renames and deleted diff lines); see
+[inputs](inputs.md#input-privacy-and-filtering). Skipped paths and redacted
+content are reported as secret-free limitations. Filtered material preserves
+line and diff structure for structured location validation, and privacy
+limitations participate in the final verdict gates: they withhold `pass`,
+downgrading it to `comment`, or reject an incomplete review when
+`incompleteReview` is `"fail"`.
+
+
 ### Profile opt-in and compatibility
 
 Profiles are opt-in: defining `profiles` in a version 2 document is validated
@@ -444,11 +491,12 @@ project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
 semantics; version 2 adds profiles (including the trusted `blockingSeverity`
-and `incompleteReview` result gates), review shell permissions, and publication
-approval policy. Both versions are parsed strictly, reject unknown fields and
-unsupported versions, and are documented by `schemas/config.schema.json`.
-Additive configuration fields may appear in a compatible way, while breaking
-changes require explicit versioning and documentation.
+and `incompleteReview` result gates), review shell permissions, input privacy
+and exclusions, and publication approval policy. Both versions are parsed
+strictly, reject unknown fields and unsupported versions, and are documented by
+`schemas/config.schema.json`. Additive configuration fields may appear in a
+compatible way, while breaking changes require explicit versioning and
+documentation.
 
 `providers.json` (personal only, schema version 1 or 2) accepts `providers`
 and `aliases` only. Unknown fields and unsupported versions are errors.

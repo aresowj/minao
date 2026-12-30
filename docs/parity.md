@@ -101,6 +101,8 @@ FA-18 joins the frozen baseline to the completed implementation and CI adapter w
 
 CI requires the synthetic parity suite explicitly in both the test matrix and Linux race jobs. Evidence is reproducible and redacted: tests never call live models or GitHub endpoints, never inject runner secrets, and never log raw credentials, prompts, image bytes, or model traces. Git-dependent scope fixtures skip only when `git` is unavailable; the synthetic CI and go commands remain self-contained.
 
+Quality regression evaluation complements this behavioral parity baseline: `internal/eval` and the maintainer-only `cmd/minao-eval` tool (`go run ./cmd/minao-eval`) replay saved reports against labeled repository-history and synthetic local/PR fixtures, detect duplicates and false approvals, report quality/latency/usage metrics with honest missing data, and apply regression thresholds. See [review quality evaluation](evaluation.md).
+
 ## Intentional differences
 
 - **Legacy `review-event` CLI (`PR-002`, `PR-003`)** — S exposes `scripts/pr-review.sh review-event --file` and its workflow calls it from finalize. Minao has no such CLI subcommand; executable equivalence is `output.ParseVerdict`/`output.ParseResponse`, `publish.EventForVerdict`/`NormalizeReviewEvent`, and the Go `ci finalize` phase. Invalid CLI requests still exit `2`, and warning/default/conflict inputs never approve. `output.ParseVerdict` retains the legacy standalone-line extractor for compatibility, while `output.ParseResponse` requires the canonical structured envelope to approve: legacy prose `Review verdict: APPROVE` maps to `COMMENT` with a warning and a deterministic generated Markdown body. The exact S consumer-only assertions are recorded in `coverage_test.go`.

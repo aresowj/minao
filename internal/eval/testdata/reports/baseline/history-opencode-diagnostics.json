@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "case_id": "history-opencode-diagnostics",
+  "metadata": {
+    "provider": "opencode",
+    "model": "opencode/deepseek-v4.1-flash",
+    "prompt_version": "prompt-v1",
+    "mode": "local",
+    "context_strategy": "diff+workspace",
+    "latency_ms": 900,
+    "tokens": {"input": 1000, "output": 200, "total": 1200},
+    "cost_usd": 0.01,
+    "fix": {"attempted": false}
+  },
+  "result": {
+    "status": "completed",
+    "verdict": "changes_requested",
+    "summary": "Diagnostic extraction duplicates labels and accepts non-error logs.",
+    "findings": [
+      {
+        "severity": "medium",
+        "location": {"path": "internal/backend/opencode/adapter.go", "start_line": 3, "end_line": 6},
+        "description": "Diagnostics iterate signals outside lines and never deduplicate, so a single stderr line can emit duplicate labels.",
+        "recommendation": "Track seen signals and classify each line once."
+      },
+      {
+        "severity": "medium",
+        "location": {"path": "internal/backend/opencode/adapter.go", "start_line": 5, "end_line": 5},
+        "description": "When failed is true the condition accepts INFO and DEBUG lines instead of filtering to error severity.",
+        "recommendation": "Parse the log severity and ignore non-error levels."
+      }
+    ],
+    "attempts": [
+      {"backend": "opencode", "model": {"provider": "opencode", "id": "opencode/deepseek-v4.1-flash"}, "status": "completed", "verdict": "changes_requested", "duration_ms": 900}
+    ]
+  }
+}

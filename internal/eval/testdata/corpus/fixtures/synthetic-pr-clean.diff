@@ -1,0 +1,14 @@
+diff --git a/internal/ci/validate.go b/internal/ci/validate.go
+new file mode 100644
+--- /dev/null
++++ b/internal/ci/validate.go
+@@ -0,0 +1,9 @@
++func validateRef(ref string) error {
++	if ref == "" {
++		return errors.New("empty ref")
++	}
++	if strings.HasPrefix(ref, "-") {
++		return errors.New("ref must not start with a dash")
++	}
++	return nil
++}

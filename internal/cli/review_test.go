@@ -20,6 +20,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
 )
@@ -230,6 +231,8 @@ func TestReviewInvalidCombinationsRejectedBeforeIO(t *testing.T) {
 		{"review", "--pr", "42", "--publish", "--approval-policy", "always"},
 		{"review", "--base", "   "},
 		{"review", "--attach"},
+		{"review", inputPath, "--preview-files"},
+		{"review", inputPath, "--exclude", "{a,b}"},
 	}
 	for _, args := range cases {
 		code, stdout, stderr := runCLIWithOptions(t, opts, args...)
@@ -319,6 +322,187 @@ func TestReviewExitCodesDryRunAndDefaultReadOnly(t *testing.T) {
 	}
 }
 
+func TestReviewDryRunPreviewFilesIsRedactedAndOptIn(t *testing.T) {
+	const secret = "synthetic-cli-preview-secret-864"
+	opts := isolatedOptions(t)
+	opts.Discovery = allAuthDiscovery(t)
+	opts.Stdin = strings.NewReader("")
+	inputPath := filepath.Join(opts.WorkDir, "notes.txt")
+	writeCLIFile(t, inputPath, "before\nAPI_KEY="+secret+"\n")
+	opts.Backends = map[string]review.Backend{"commandcode": &testBackend{id: "opencode"}}
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--dry-run", "--preview-files", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("dry-run preview-files = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, secret) {
+		t.Fatalf("preview leaked secret: %s", stdout)
+	}
+	if !strings.Contains(stdout, "API_KEY=[REDACTED]") || !strings.Contains(stdout, `"preview"`) {
+		t.Fatalf("preview missing redacted content: %s", stdout)
+	}
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath, "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--dry-run", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("dry-run without preview-files = %d stderr=%q", code, stderr)
+	}
+	if strings.Contains(stdout, "API_KEY") || strings.Contains(stdout, secret) {
+		t.Fatalf("dry-run previewed content without opt-in: %s", stdout)
+	}
+}
+
+func TestReviewPrivacyLimitationsWithholdStructuredApproval(t *testing.T) {
+	repo := newCLIRepoFixture(t)
+	opts := isolatedOptions(t)
+	opts.WorkDir = repo.dir
+	opts.Discovery = allAuthDiscovery(t)
+	const secret = "synthetic-cli-privacy-approval-secret-753"
+	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "before\nAPI_KEY="+secret+"\nafter\n")
+	writeCLIFile(t, filepath.Join(repo.dir, ".env.local"), "TOKEN="+secret+"\n")
+	backend := &testBackend{
+		id: "opencode",
+		execute: func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Looks clean.",
+			}, nil
+		},
+	}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", "--changes", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review --changes = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+		t.Fatalf("privacy secret leaked in output: stdout=%q stderr=%q", stdout, stderr)
+	}
+	result := parseReviewJSON(t, stdout)
+	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictComment || result.Approved() {
+		t.Fatalf("privacy limitations must withhold approval: %+v", result)
+	}
+	limitations := strings.Join(result.Limitations, "\n")
+	for _, want := range []string{
+		`skipped secret file Git path ".env.local"`,
+		"redacted sensitive content in Git diff",
+		"approval withheld because findings or limitations were reported",
+	} {
+		if !strings.Contains(limitations, want) {
+			t.Fatalf("limitations missing %q: %q", want, limitations)
+		}
+	}
+	wantMarkdown := output.CanonicalReviewMarkdown(result.Verdict, result.Summary, result.Findings, result.PreviousFindings, result.Limitations)
+	if result.Markdown != wantMarkdown ||
+		strings.Count(result.Markdown, "Review verdict:") != 1 ||
+		!strings.Contains(result.Markdown, "Review verdict: COMMENT") {
+		t.Fatalf("markdown is not canonical: %q", result.Markdown)
+	}
+	captured := backend.captured()
+	if len(captured) != 1 {
+		t.Fatalf("backend calls = %d, want 1", len(captured))
+	}
+	for _, block := range captured[0].Context.Text {
+		if strings.Contains(block.Text, secret) || strings.Contains(block.Text, ".env.local") {
+			t.Fatalf("backend block %q leaked privacy data: %q", block.Label, block.Text)
+		}
+	}
+	if strings.Contains(strings.Join(captured[0].Context.Limitations, "\n"), secret) {
+		t.Fatalf("backend limitations leaked secret: %v", captured[0].Context.Limitations)
+	}
+}
+
+func TestReviewAttachmentPrivacyAndTrustedExclusions(t *testing.T) {
+	const secret = "synthetic-cli-attachment-secret-864"
+	opts := isolatedOptions(t)
+	opts.Discovery = allAuthDiscovery(t)
+	opts.Stdin = strings.NewReader("")
+	t.Chdir(opts.WorkDir)
+	inputPath := filepath.Join(opts.WorkDir, "notes.txt")
+	writeCLIFile(t, inputPath, "safe text\n")
+	safeImage := filepath.Join(opts.WorkDir, "safe.png")
+	writeTestPNG(t, safeImage)
+	secretDirImage := filepath.Join(opts.WorkDir, "secrets", "shot.png")
+	if err := os.MkdirAll(filepath.Dir(secretDirImage), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, secretDirImage)
+	excludedImage := filepath.Join(opts.WorkDir, "private", "shot.png")
+	if err := os.MkdirAll(filepath.Dir(excludedImage), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestPNG(t, excludedImage)
+	sensitiveNameImage := filepath.Join(opts.WorkDir, "API_KEY="+secret+".png")
+	writeTestPNG(t, sensitiveNameImage)
+	backend := &testBackend{id: "opencode"}
+	opts.Backends = map[string]review.Backend{"commandcode": backend}
+
+	code, stdout, stderr := runCLIWithOptions(t, opts,
+		"review", inputPath,
+		"--attach", safeImage,
+		"--attach", secretDirImage,
+		"--attach", excludedImage,
+		"--attach", sensitiveNameImage,
+		"--exclude", "private/**",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review attachments = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	if strings.Contains(stdout, secret) || strings.Contains(stderr, secret) {
+		t.Fatalf("attachment secret leaked: stdout=%q stderr=%q", stdout, stderr)
+	}
+	captured := backend.captured()
+	if len(captured) != 1 {
+		t.Fatalf("backend calls = %d, want 1", len(captured))
+	}
+	attachments := captured[0].Context.Attachments
+	if len(attachments) != 1 || attachments[0].Name != "safe.png" {
+		t.Fatalf("attachments = %+v, want only safe.png", attachments)
+	}
+	limitations := strings.Join(captured[0].Context.Limitations, "\n")
+	if strings.Contains(limitations, secret) {
+		t.Fatalf("limitations leaked secret: %q", limitations)
+	}
+	for _, want := range []string{
+		`skipped secret directory attachment`,
+		`skipped excluded path attachment`,
+		`skipped sensitive-content attachment path`,
+	} {
+		if !strings.Contains(limitations, want) {
+			t.Fatalf("limitations missing %q: %q", want, limitations)
+		}
+	}
+
+	// An all-filtered attachment list must not abort a valid base review.
+	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", inputPath,
+		"--attach", secretDirImage,
+		"--attach", excludedImage,
+		"--attach", sensitiveNameImage,
+		"--exclude", "private/**",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess {
+		t.Fatalf("review all-filtered attachments = %d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+	captured = backend.captured()
+	if len(captured) != 2 {
+		t.Fatalf("backend calls = %d, want 2", len(captured))
+	}
+	if len(captured[1].Context.Attachments) != 0 {
+		t.Fatalf("filtered attachments reached context: %+v", captured[1].Context.Attachments)
+	}
+	limitations = strings.Join(captured[1].Context.Limitations, "\n")
+	if strings.Contains(limitations, secret) ||
+		!strings.Contains(limitations, "skipped secret directory attachment") ||
+		!strings.Contains(limitations, "skipped excluded path attachment") ||
+		!strings.Contains(limitations, "skipped sensitive-content attachment path") {
+		t.Fatalf("all-filtered attachment limitations = %q", limitations)
+	}
+}
+
 func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	repo := newCLIRepoFixture(t)
 	opts := isolatedOptions(t)
@@ -327,8 +511,12 @@ func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	backend := &testBackend{id: "opencode"}
 	opts.Backends = map[string]review.Backend{"commandcode": backend}
 
+	const secret = "synthetic-cli-git-secret-135"
 	writeCLIFile(t, filepath.Join(repo.dir, "f.txt"), "dirty change\n")
 	writeCLIFile(t, filepath.Join(repo.dir, "untracked.txt"), "new file\n")
+	writeCLIFile(t, filepath.Join(repo.dir, ".env.local"), "DEEPSEEK_API_KEY="+secret+"\n")
+	writeCLIFile(t, filepath.Join(repo.dir, ".env.untracked"), "TOKEN="+secret+"\n")
+	gitCLI(t, repo.dir, "add", ".env.local")
 	code, stdout, stderr := runCLIWithOptions(t, opts,
 		"review", "--changes", "--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
 	if code != ExitSuccess {
@@ -351,6 +539,16 @@ func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	if !strings.Contains(joinText(req.Context.Text, "git:changed-files"), "untracked.txt") {
 		t.Fatalf("--changes files = %+v", req.Context.Text)
 	}
+	for _, leaked := range []string{secret, ".env.local", ".env.untracked"} {
+		for _, block := range req.Context.Text {
+			if strings.Contains(block.Text, leaked) {
+				t.Fatalf("--changes material leaked %q: %+v", leaked, req.Context.Text)
+			}
+		}
+	}
+	if joined := strings.Join(req.Context.Limitations, "\n"); strings.Contains(joined, secret) || !strings.Contains(joined, "skipped secret file Git path") {
+		t.Fatalf("--changes limitations = %q", joined)
+	}
 
 	// Stage a change for --staged.
 	gitCLI(t, repo.dir, "add", "f.txt")
@@ -366,6 +564,11 @@ func TestReviewLocalGitChangesStagedAndBase(t *testing.T) {
 	}
 	if !strings.Contains(joinText(last.Context.Text, "git:diff"), "+dirty change") {
 		t.Fatalf("--staged diff = %+v", last.Context.Text)
+	}
+	for _, block := range last.Context.Text {
+		if strings.Contains(block.Text, secret) || strings.Contains(block.Text, ".env.local") {
+			t.Fatalf("--staged material leaked secret path/value: %+v", last.Context.Text)
+		}
 	}
 
 	// Use a clean checkout for --base review.

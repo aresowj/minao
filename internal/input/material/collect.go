@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -28,6 +29,10 @@ type Options struct {
 	Stdin       io.Reader
 	StdinLabel  string
 	Limits      Limits
+	// Exclusions are trusted narrowing glob patterns from configuration and
+	// trusted .minaoignore files. Untrusted repository files are never read as
+	// policy.
+	Exclusions []string
 }
 
 // Collector gathers untrusted review material without Git or GitHub access.
@@ -39,6 +44,7 @@ type Collector struct {
 func New(opts Options) *Collector {
 	opts.Inputs = append([]string(nil), opts.Inputs...)
 	opts.Attachments = append([]string(nil), opts.Attachments...)
+	opts.Exclusions = append([]string(nil), opts.Exclusions...)
 	return &Collector{opts: opts}
 }
 
@@ -46,6 +52,18 @@ func New(opts Options) *Collector {
 // explicit inputs, malformed or oversized attachments, and reports skipped
 // directory entries as limitations. On error it returns a zero ReviewContext.
 func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
+	return c.collect(ctx, request, false)
+}
+
+// CollectAllowEmpty collects material like Collect but returns collected skip
+// limitations and any accepted attachments even when every input was filtered.
+// Wrapper sources merge the result into a base context and validate the
+// combined material.
+func (c *Collector) CollectAllowEmpty(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
+	return c.collect(ctx, request, true)
+}
+
+func (c *Collector) collect(ctx context.Context, request review.ReviewRequest, allowEmpty bool) (review.ReviewContext, error) {
 	const op = "material.Collect"
 	if ctx == nil {
 		ctx = context.Background()
@@ -67,7 +85,11 @@ func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (
 		return review.ReviewContext{}, invalidError(op, "too many attachments: %d provided, maximum is %d", len(c.opts.Attachments), limits.MaxAttachments)
 	}
 
-	state := &collectState{limits: limits}
+	policy, err := privacy.NewPolicy(c.opts.Exclusions)
+	if err != nil {
+		return review.ReviewContext{}, invalidError(op, "invalid exclusions: %v", err)
+	}
+	state := &collectState{limits: limits, policy: policy}
 	stdinUsed := false
 	for _, input := range c.opts.Inputs {
 		if err := ctx.Err(); err != nil {
@@ -117,6 +139,9 @@ func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (
 	}
 
 	if len(state.text) == 0 && len(state.attachments) == 0 {
+		if allowEmpty {
+			return review.ReviewContext{Limitations: append([]string(nil), state.limitations...)}, nil
+		}
 		return review.ReviewContext{}, invalidError(op, "no review material collected: provide at least one UTF-8 file, directory file, stdin, or valid image attachment")
 	}
 	result := review.ReviewContext{
@@ -132,6 +157,7 @@ func (c *Collector) Collect(ctx context.Context, request review.ReviewRequest) (
 
 type collectState struct {
 	limits      Limits
+	policy      *privacy.Policy
 	text        []review.LabeledText
 	attachments []review.Attachment
 	limitations []string
@@ -151,12 +177,33 @@ func (s *collectState) addLimitation(format string, args ...any) {
 		s.limitationsTruncated = true
 		return
 	}
-	s.limitations = append(s.limitations, fmt.Sprintf(format, args...))
+	message, _ := privacy.RedactContent(fmt.Sprintf(format, args...))
+	s.limitations = append(s.limitations, message)
 }
 
 func (s *collectState) collectExplicitFile(ctx context.Context, path string, info os.FileInfo, op string) error {
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
+	}
+	abs, absErr := filepath.Abs(path)
+	if absErr != nil {
+		abs = path
+	}
+	resolved := abs
+	if evaluated, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+		resolved = evaluated
+	}
+	if decision := s.checkExplicitFile(path, resolved); decision.Excluded {
+		if !decision.Silent {
+			label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
+			s.addLimitation("skipped %s %q", decision.Reason, label)
+		}
+		return nil
+	}
+	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
+	if redactedLabel, changed := privacy.RedactContent(label); changed {
+		s.addLimitation("skipped sensitive-content path %q", redactedLabel)
+		return nil
 	}
 	if s.fileCount >= s.limits.MaxFiles {
 		return invalidError(op, "input %q: maximum of %d text inputs exceeded", path, s.limits.MaxFiles)
@@ -188,10 +235,13 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if err := validateTextBytes(data); err != nil {
 		return invalidError(op, "input %q %v", path, err)
 	}
-	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
-	s.text = append(s.text, review.LabeledText{Label: label, Text: string(data)})
+	text, changed := privacy.RedactContent(string(data))
+	if changed {
+		s.addLimitation("redacted sensitive content in %q", label)
+	}
+	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
 	s.fileCount++
-	s.textBytes += int64(len(data))
+	s.textBytes += int64(len(text))
 	return nil
 }
 
@@ -233,9 +283,17 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 		label = "stdin"
 	}
 	label = sanitizeLabel(label)
-	s.text = append(s.text, review.LabeledText{Label: label, Text: string(data)})
+	if redactedLabel, labelChanged := privacy.RedactContent(label); labelChanged {
+		label = redactedLabel
+		s.addLimitation("redacted sensitive content in the stdin label")
+	}
+	text, changed := privacy.RedactContent(string(data))
+	if changed {
+		s.addLimitation("redacted sensitive content in %q", label)
+	}
+	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
 	s.fileCount++
-	s.textBytes += int64(len(data))
+	s.textBytes += int64(len(text))
 	return nil
 }
 
