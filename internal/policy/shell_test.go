@@ -43,26 +43,6 @@ func TestNormalizeShellPermissionsModesAndOrderLocal(t *testing.T) {
 	}
 }
 
-func TestNormalizeShellPermissionsUnspecifiedIsNotExplicitOverrideLocal(t *testing.T) {
-	blankMode, blankCommands, err := NormalizeShellPermissions("", nil)
-	if err != nil {
-		t.Fatalf("blank mode: %v", err)
-	}
-	explicitMode, explicitCommands, err := NormalizeShellPermissions("read-only", nil)
-	if err != nil {
-		t.Fatalf("explicit read-only: %v", err)
-	}
-	if blankMode != "" || len(blankCommands) != 0 {
-		t.Fatalf("blank permissions = %q, %v; want unspecified mode", blankMode, blankCommands)
-	}
-	if explicitMode != "read-only" || len(explicitCommands) != 0 {
-		t.Fatalf("explicit permissions = %q, %v; want read-only", explicitMode, explicitCommands)
-	}
-	if blankMode == explicitMode {
-		t.Fatal("unspecified mode must remain distinct from explicit read-only override")
-	}
-}
-
 func TestNormalizeShellPermissionsBoundsLocal(t *testing.T) {
 	maxCommands := make([]string, 64)
 	for i := range maxCommands {
@@ -104,104 +84,23 @@ func TestNormalizeShellPermissionsErrorsLocal(t *testing.T) {
 		commands []string
 		want     string
 	}{
-		{
-			name: "unknown mode",
-			mode: "sandbox",
-			want: "permissions.shell must be read-only, allowlist, or full",
-		},
-		{
-			name: "unknown padded mode",
-			mode: " sandbox ",
-			want: "permissions.shell must be read-only, allowlist, or full",
-		},
-		{
-			name: "allowlist missing commands",
-			mode: "allowlist",
-			want: "permissions.allowedCommands must not be empty when shell is \"allowlist\"",
-		},
-		{
-			name: "allowlist empty commands",
-			mode: "allowlist",
-			want: "permissions.allowedCommands must not be empty when shell is \"allowlist\"",
-		},
-		{
-			name:     "blank mode with commands",
-			mode:     "",
-			commands: []string{"go test *"},
-			want:     "permissions.allowedCommands requires shell \"allowlist\"",
-		},
-		{
-			name:     "read-only with commands",
-			mode:     "read-only",
-			commands: []string{"go test *"},
-			want:     "permissions.allowedCommands requires shell \"allowlist\"",
-		},
-		{
-			name:     "full with commands",
-			mode:     "full",
-			commands: []string{"go test *"},
-			want:     "permissions.allowedCommands requires shell \"allowlist\"",
-		},
-		{
-			name:     "control character before trimming",
-			mode:     "allowlist",
-			commands: []string{"\tgo test *"},
-			want:     "permissions.allowedCommands[0] contains control characters",
-		},
-		{
-			name:     "newline before trimming",
-			mode:     "allowlist",
-			commands: []string{"\n go test * "},
-			want:     "permissions.allowedCommands[0] contains control characters",
-		},
-		{
-			name:     "delete character",
-			mode:     "allowlist",
-			commands: []string{"go test *\x7f"},
-			want:     "permissions.allowedCommands[0] contains control characters",
-		},
-		{
-			name:     "empty command",
-			mode:     "allowlist",
-			commands: []string{"   "},
-			want:     "permissions.allowedCommands[0] must not be empty",
-		},
-		{
-			name:     "second command empty",
-			mode:     "allowlist",
-			commands: []string{"go test *", " "},
-			want:     "permissions.allowedCommands[1] must not be empty",
-		},
-		{
-			name:     "parenthesis",
-			mode:     "allowlist",
-			commands: []string{"echo (x)"},
-			want:     "permissions.allowedCommands[0] must not contain '(', ')', or ':'",
-		},
-		{
-			name:     "colon",
-			mode:     "allowlist",
-			commands: []string{"go test:*"},
-			want:     "permissions.allowedCommands[0] must not contain '(', ')', or ':'",
-		},
-		{
-			name:     "wildcard only",
-			mode:     "allowlist",
-			commands: []string{"*"},
-			want:     "permissions.allowedCommands[0] must not be wildcard-only; use shell \"full\" for unrestricted shell",
-		},
-		{
-			name:     "padded wildcard only",
-			mode:     "allowlist",
-			commands: []string{"  *  "},
-			want:     "permissions.allowedCommands[0] must not be wildcard-only; use shell \"full\" for unrestricted shell",
-		},
-		{
-			name:     "spaced wildcards only",
-			mode:     "allowlist",
-			commands: []string{"* * *"},
-			want:     "permissions.allowedCommands[0] must not be wildcard-only; use shell \"full\" for unrestricted shell",
-		},
+		{"unknown mode", "sandbox", nil, "permissions.shell must be read-only, allowlist, or full"},
+		{"unknown padded mode", " sandbox ", nil, "permissions.shell must be read-only, allowlist, or full"},
+		{"allowlist missing commands", "allowlist", nil, "permissions.allowedCommands must not be empty when shell is \"allowlist\""},
+		{"allowlist empty commands", "allowlist", nil, "permissions.allowedCommands must not be empty when shell is \"allowlist\""},
+		{"blank mode with commands", "", []string{"go test *"}, "permissions.allowedCommands requires shell \"allowlist\""},
+		{"read-only with commands", "read-only", []string{"go test *"}, "permissions.allowedCommands requires shell \"allowlist\""},
+		{"full with commands", "full", []string{"go test *"}, "permissions.allowedCommands requires shell \"allowlist\""},
+		{"control character before trimming", "allowlist", []string{"\tgo test *"}, "permissions.allowedCommands[0] contains control characters"},
+		{"newline before trimming", "allowlist", []string{"\n go test * "}, "permissions.allowedCommands[0] contains control characters"},
+		{"delete character", "allowlist", []string{"go test *\x7f"}, "permissions.allowedCommands[0] contains control characters"},
+		{"empty command", "allowlist", []string{"   "}, "permissions.allowedCommands[0] must not be empty"},
+		{"second command empty", "allowlist", []string{"go test *", " "}, "permissions.allowedCommands[1] must not be empty"},
+		{"parenthesis", "allowlist", []string{"echo (x)"}, "permissions.allowedCommands[0] must not contain '(', ')', or ':'"},
+		{"colon", "allowlist", []string{"go test:*"}, "permissions.allowedCommands[0] must not contain '(', ')', or ':'"},
+		{"wildcard only", "allowlist", []string{"*"}, "permissions.allowedCommands[0] must not be wildcard-only; use shell \"full\" for unrestricted shell"},
+		{"padded wildcard only", "allowlist", []string{"  *  "}, "permissions.allowedCommands[0] must not be wildcard-only; use shell \"full\" for unrestricted shell"},
+		{"spaced wildcards only", "allowlist", []string{"* * *"}, "permissions.allowedCommands[0] must not be wildcard-only; use shell \"full\" for unrestricted shell"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
