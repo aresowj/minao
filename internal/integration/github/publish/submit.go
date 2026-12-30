@@ -489,6 +489,11 @@ func renderReviewMarkdown(result review.ReviewResult) string {
 	if b.Len() == 0 {
 		b.WriteString("_Review completed with no findings or output._\n")
 	}
+	if result.Coverage != nil && (result.Coverage.HasGaps() || result.Coverage.Excluded > 0) {
+		fmt.Fprintf(&b, "\nCoverage: selected %d, reviewed %d, excluded %d, failed %d, truncated %d.\n",
+			result.Coverage.Selected, result.Coverage.Reviewed, result.Coverage.Excluded,
+			result.Coverage.Failed, result.Coverage.Truncated)
+	}
 	return b.String()
 }
 

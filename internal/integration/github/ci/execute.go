@@ -308,6 +308,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		SubmittedEvent: string(wrappedPub.outcome.SubmittedEvent),
 		Fallback:       wrappedPub.outcome.Fallback,
 		Dismissed:      wrappedPub.outcome.Dismissed,
+		Coverage:       cloneCoverage(outcome.Result.Coverage),
 	}
 	if runErr == nil && outcome.Result.Status == review.StatusCompleted {
 		if !actionMode && state.AutoFix && snapshot.FixEnabled() {
@@ -334,6 +335,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			SubmittedEvent: runResult.SubmittedEvent,
 			Fallback:       runResult.Fallback,
 			Dismissed:      runResult.Dismissed,
+			Coverage:       cloneCoverage(outcome.Result.Coverage),
 		}
 		state.FixGrant = fixAuth.Grant
 		if err := r.saveCheckedState(stateDir, &state, client); err != nil {
@@ -436,4 +438,12 @@ func actionCompletion(req RunRequest) (engine.ActionCompletion, error) {
 		return completion, invalid("ci.resume", "unsupported action outcome %q", req.ActionOutcome)
 	}
 	return completion, nil
+}
+
+func cloneCoverage(c *review.Coverage) *review.Coverage {
+	if c == nil {
+		return nil
+	}
+	copy := *c
+	return &copy
 }

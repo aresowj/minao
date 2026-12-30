@@ -29,6 +29,7 @@ type Preview struct {
 	InstructionsBytes int                 `json:"instructions_bytes"`
 	Excluded          []string            `json:"excluded,omitempty"`
 	Input             InputPreview        `json:"input"`
+	Coverage          *review.Coverage    `json:"coverage,omitempty"`
 	Capabilities      review.Capabilities `json:"capabilities"`
 	Limitations       []string            `json:"limitations,omitempty"`
 }
@@ -54,6 +55,7 @@ type PreviewLimits struct {
 type InputPreview struct {
 	Text           []TextPreview       `json:"text,omitempty"`
 	Attachments    []AttachmentPreview `json:"attachments,omitempty"`
+	Units          int                 `json:"units,omitempty"`
 	Git            *review.GitScope    `json:"git,omitempty"`
 	Limitations    []string            `json:"limitations,omitempty"`
 	WorkspaceGiven bool                `json:"workspace_given"`
@@ -78,6 +80,11 @@ type AttachmentPreview struct {
 func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile) Preview {
 	digest := sha256.Sum256([]byte(composed))
 	timeout := previewTimeoutSeconds(route.TimeoutSeconds, profile)
+	coverage := deriveSingleCoverage(material, true)
+	limitations := append([]string(nil), material.Limitations...)
+	if coverage.HasGaps() {
+		limitations = appendUniqueString(limitations, "approval withheld because review coverage is incomplete")
+	}
 	preview := Preview{
 		Provider:          route.Selection.Provider,
 		Harness:           route.Selection.Harness,
@@ -97,11 +104,13 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 		InstructionsBytes: len(instructions),
 		Excluded:          normalizeExcludes(opts.Excludes),
 		Capabilities:      route.Capabilities,
-		Limitations:       append([]string(nil), material.Limitations...),
+		Limitations:       limitations,
+		Coverage:          &coverage,
 		Input: InputPreview{
 			Git:            cloneGitScope(material.Git),
 			Limitations:    append([]string(nil), material.Limitations...),
 			WorkspaceGiven: strings.TrimSpace(material.Workspace) != "",
+			Units:          len(material.Units),
 		},
 	}
 	previewBudget := privacy.MaxTotalPreviewBytes

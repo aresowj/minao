@@ -92,7 +92,11 @@ func (e *Engine) parseResponse(result review.ExecutionResult, material review.Re
 }
 
 func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review.Attempt, material review.ReviewContext, profile *effectiveProfile) (review.ReviewResult, error) {
+	coverage := deriveSingleCoverage(material, true)
 	limitations := mergeUniqueStrings(parsed.Limitations, material.Limitations)
+	if coverage.HasGaps() {
+		limitations = appendUniqueString(limitations, "approval withheld because review coverage is incomplete")
+	}
 	findings := output.SortFindings(parsed.Findings)
 	previous := output.SortPreviousFindings(parsed.PreviousFindings)
 	verdict := parsed.Verdict
@@ -131,6 +135,7 @@ func (e *Engine) completeResult(parsed review.ExecutionResult, attempts []review
 		PreviousFindings: previous,
 		Limitations:      limitations,
 		Attempts:         append([]review.Attempt(nil), attempts...),
+		Coverage:         &coverage,
 	}.Normalize()
 	final.Markdown = output.CanonicalReviewMarkdown(final.Verdict, final.Summary, final.Findings, final.PreviousFindings, final.Limitations)
 	if err := final.Validate(); err != nil {
@@ -255,8 +260,15 @@ func failedReviewResult(attempts []review.Attempt, material *review.ReviewContex
 		Status:   review.StatusFailed,
 		Attempts: append([]review.Attempt(nil), attempts...),
 	}
-	if material != nil && len(material.Limitations) > 0 {
-		result.Limitations = append([]string(nil), material.Limitations...)
+	if material != nil {
+		if len(material.Limitations) > 0 {
+			result.Limitations = append([]string(nil), material.Limitations...)
+		}
+		coverage := deriveSingleCoverage(*material, false)
+		result.Coverage = &coverage
+		if coverage.HasGaps() {
+			result.Limitations = appendUniqueString(result.Limitations, "approval withheld because review coverage is incomplete")
+		}
 	}
 	return result.Normalize()
 }

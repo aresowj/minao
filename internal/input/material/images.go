@@ -140,5 +140,6 @@ func (s *collectState) collectAttachment(ctx context.Context, rawPath, op string
 		SizeBytes: int64(len(data)),
 		SHA256:    hex.EncodeToString(digest[:]),
 	})
+	s.coverage.Selected++
 	return nil
 }

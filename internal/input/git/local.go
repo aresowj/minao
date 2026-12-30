@@ -165,8 +165,11 @@ func (s *LocalSource) Collect(ctx context.Context, _ review.ReviewRequest) (revi
 	}
 	context := review.ReviewContext{
 		Git:         collected.git,
+		Units:       append([]review.ReviewUnit(nil), collected.changes.Units...),
+		Coverage:    cloneCoverage(collected.changes.Coverage),
 		Limitations: append([]string(nil), collected.changes.Limitations...),
 	}
+
 	filesText := "(no reviewable changes)"
 	if len(collected.changes.Files) > 0 {
 		filesText = strings.Join(collected.changes.Files, "\n")
@@ -299,4 +302,12 @@ func parseNulPaths(data []byte) []string {
 		paths = append(paths, string(part))
 	}
 	return paths
+}
+
+func cloneCoverage(c *review.Coverage) *review.Coverage {
+	if c == nil {
+		return nil
+	}
+	copy := *c
+	return &copy
 }

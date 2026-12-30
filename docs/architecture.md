@@ -44,7 +44,13 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
 - **Pinned revisions and bounded execution.** Git targets use immutable commit
   IDs and isolated snapshots. Process execution, output capture, input size,
   attachments, temporary roots, and retries are bounded; cancellation and
-  timeouts propagate and clean up temporary resources.
+  timeouts propagate and clean up temporary resources. Git and material
+  collectors stream into bounded units rather than buffering whole patches and
+  record explicit coverage accounting. Unit-only evidence is rendered into the
+  single prompt request when the legacy joined diff is omitted for size;
+  multi-request batching is deferred. Deliberate exclusions are reported
+  separately from failed or truncated in-scope evidence, and incomplete coverage
+  prevents approval.
 - **Central normalization and structured results.** Backends return
   `review.ExecutionResult`; the engine normalizes results once. Default prompts
   require one versioned, fenced `minao-review` JSON result with validated

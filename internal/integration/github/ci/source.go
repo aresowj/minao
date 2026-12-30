@@ -114,12 +114,17 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 		files = strings.Join(s.scope.Changes.Files, "\n")
 	}
 	collected := review.ReviewContext{
-		Workspace:   s.workspace,
-		Limitations: append([]string(nil), s.scope.Changes.Limitations...),
+		Workspace: s.workspace,
 		Git: &review.GitScope{
 			BaseSHA: s.scope.BaseSHA,
 			HeadSHA: s.scope.HeadSHA,
 		},
+		Units:       append([]review.ReviewUnit(nil), s.scope.Changes.Units...),
+		Limitations: append([]string(nil), s.scope.Changes.Limitations...),
+	}
+	if s.scope.Changes.Coverage != nil {
+		coverage := *s.scope.Changes.Coverage
+		collected.Coverage = &coverage
 	}
 	collected.Text = append(collected.Text, review.LabeledText{Label: "git:changed-files", Text: files})
 	if s.scope.Changes.Stat != "" {

@@ -104,6 +104,70 @@ type LabeledText struct {
 	Text  string `json:"text"`
 }
 
+// ReviewUnit is one bounded piece of review evidence collected for a review.
+// A file may be represented by several hunk units; units of the same file share
+// Path and remain ordered by Index. Text is untrusted target material.
+type ReviewUnit struct {
+	ID          string `json:"id,omitempty"`
+	Label       string `json:"label"`
+	SourceLabel string `json:"source_label,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Text        string `json:"text"`
+	Index       int    `json:"index,omitempty"`
+	Count       int    `json:"count,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
+}
+
+// Validate checks one unit before it is sent to a backend.
+func (u ReviewUnit) Validate() error {
+	const op = "ReviewUnit.Validate"
+	if strings.TrimSpace(u.Label) == "" {
+		return invalid(op, "label is required")
+	}
+	if strings.TrimSpace(u.Text) == "" {
+		return invalid(op, "text is required")
+	}
+	if u.Index < 0 || u.Count < 0 {
+		return invalid(op, "index and count must not be negative")
+	}
+	return nil
+}
+
+// Coverage accounts for selected review items across a run. Selected counts
+// in-scope items chosen for review; Reviewed counts selected items whose
+// evidence was fully reviewed; Excluded counts deliberate policy exclusions
+// that are not coverage gaps; Failed and Truncated count in-scope items with
+// missing evidence.
+type Coverage struct {
+	Selected  int `json:"selected"`
+	Reviewed  int `json:"reviewed"`
+	Excluded  int `json:"excluded"`
+	Failed    int `json:"failed"`
+	Truncated int `json:"truncated"`
+}
+
+// Validate checks that coverage counters are non-negative.
+func (c Coverage) Validate() error {
+	const op = "Coverage.Validate"
+	if c.Selected < 0 || c.Reviewed < 0 || c.Excluded < 0 || c.Failed < 0 || c.Truncated < 0 {
+		return invalid(op, "coverage counters must not be negative")
+	}
+	return nil
+}
+
+// Complete reports whether all selected in-scope items were fully reviewed
+// with no failed or truncated evidence. Excluded items are deliberate policy
+// exclusions and do not make coverage incomplete.
+func (c Coverage) Complete() bool {
+	return c.Failed == 0 && c.Truncated == 0 && c.Reviewed >= c.Selected
+}
+
+// HasGaps reports whether in-scope evidence is missing.
+func (c Coverage) HasGaps() bool {
+	return c.Failed > 0 || c.Truncated > 0 || c.Reviewed < c.Selected
+}
+
 // Attachment references a file in the review workspace without embedding its
 // bytes in the contract.
 type Attachment struct {
@@ -143,6 +207,8 @@ func (g GitScope) Validate() error {
 type ReviewContext struct {
 	Text        []LabeledText `json:"text,omitempty"`
 	Attachments []Attachment  `json:"attachments,omitempty"`
+	Units       []ReviewUnit  `json:"units,omitempty"`
+	Coverage    *Coverage     `json:"coverage,omitempty"`
 	Workspace   string        `json:"workspace,omitempty"`
 	Git         *GitScope     `json:"git,omitempty"`
 	Limitations []string      `json:"limitations,omitempty"`
@@ -151,8 +217,8 @@ type ReviewContext struct {
 // Validate checks the collected material before it is sent to a backend.
 func (c ReviewContext) Validate() error {
 	const op = "ReviewContext.Validate"
-	if len(c.Text) == 0 && len(c.Attachments) == 0 {
-		return invalid(op, "at least one text block or attachment is required")
+	if len(c.Text) == 0 && len(c.Attachments) == 0 && len(c.Units) == 0 {
+		return invalid(op, "at least one text block, unit, or attachment is required")
 	}
 	for i, block := range c.Text {
 		if strings.TrimSpace(block.Label) == "" {
@@ -160,6 +226,16 @@ func (c ReviewContext) Validate() error {
 		}
 		if strings.TrimSpace(block.Text) == "" {
 			return invalid(op, "text[%d].text is required", i)
+		}
+	}
+	for i, unit := range c.Units {
+		if err := unit.Validate(); err != nil {
+			return fmt.Errorf("units[%d]: %w", i, err)
+		}
+	}
+	if c.Coverage != nil {
+		if err := c.Coverage.Validate(); err != nil {
+			return err
 		}
 	}
 	for i, attachment := range c.Attachments {
@@ -436,6 +512,7 @@ type ReviewResult struct {
 	Limitations      []string          `json:"limitations,omitempty"`
 	Attempts         []Attempt         `json:"attempts,omitempty"`
 	Markdown         string            `json:"markdown,omitempty"`
+	Coverage         *Coverage         `json:"coverage,omitempty"`
 }
 
 // Approved reports whether the result is a complete, unqualified pass. A
@@ -446,6 +523,9 @@ func (r ReviewResult) Approved() bool {
 		return false
 	}
 	if len(r.Findings) > 0 || len(r.Limitations) > 0 || len(r.Attempts) == 0 {
+		return false
+	}
+	if r.Coverage != nil && !r.Coverage.Complete() {
 		return false
 	}
 	for _, previous := range r.PreviousFindings {
@@ -476,6 +556,10 @@ func (r ReviewResult) Normalize() ReviewResult {
 	n.Limitations = append([]string(nil), r.Limitations...)
 	n.Attempts = make([]Attempt, len(r.Attempts))
 	copy(n.Attempts, r.Attempts)
+	if r.Coverage != nil {
+		coverage := *r.Coverage
+		n.Coverage = &coverage
+	}
 
 	for i := range n.Attempts {
 		attempt := &n.Attempts[i]
@@ -549,6 +633,11 @@ func (r ReviewResult) Validate() error {
 			if attempt.Status != StatusCompleted {
 				return invalid(op, "attempts[%d].verdict must be empty when status is %s", i, attempt.Status)
 			}
+		}
+	}
+	if r.Coverage != nil {
+		if err := r.Coverage.Validate(); err != nil {
+			return err
 		}
 	}
 	if r.Verdict == VerdictPass && !r.Approved() {

@@ -96,6 +96,9 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(wrapped)}, wrapped
 	}
 	material = cloneReviewContext(material)
+	if len(material.Units) > 0 {
+		material = materialForUnbatchedExecution(material)
+	}
 
 	composed, err := e.composePromptFor(request, material, profile)
 	if err != nil {
