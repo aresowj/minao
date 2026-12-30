@@ -95,57 +95,6 @@ func TestValidateListRejectsDuplicatesAndTooMany(t *testing.T) {
 	}
 }
 
-func TestMergeOverridesInPlaceAndAppendsDeterministically(t *testing.T) {
-	base := []Rule{
-		validRule("module", "modules/a/**"),
-		validRule("tests", "**/*_test.go"),
-	}
-	overlay := []Rule{
-		{ID: "module", Paths: []string{"modules/b/**"}, Instructions: "profile module override"},
-		validRule("sensitive", ".github/workflows/**"),
-	}
-	merged, err := Merge(base, overlay)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(merged) != 3 {
-		t.Fatalf("merged len = %d, want 3: %+v", len(merged), merged)
-	}
-	if merged[0].ID != "module" || merged[0].Paths[0] != "modules/b/**" || merged[0].Instructions != "profile module override" {
-		t.Fatalf("override did not replace in place: %+v", merged[0])
-	}
-	if merged[1].ID != "tests" || merged[2].ID != "sensitive" {
-		t.Fatalf("order = %s, %s", merged[1].ID, merged[2].ID)
-	}
-	// Mutating the result or overlay must not affect the base.
-	merged[1].Paths[0] = "mutated/**"
-	overlay[1].Paths[0] = "mutated/**"
-	if base[1].Paths[0] != "**/*_test.go" || merged[2].Paths[0] != ".github/workflows/**" {
-		t.Fatal("Merge did not defensively clone slices")
-	}
-}
-
-func TestMergeBoundsEffectiveRules(t *testing.T) {
-	base := make([]Rule, MaxRulesPerList)
-	for i := range base {
-		base[i] = validRule(fmt.Sprintf("base%d", i), fmt.Sprintf("base%d/**", i))
-	}
-	first := make([]Rule, MaxRulesPerList)
-	for i := range first {
-		first[i] = validRule(fmt.Sprintf("first%d", i), fmt.Sprintf("first%d/**", i))
-	}
-	merged, err := Merge(base, first)
-	if err != nil {
-		t.Fatalf("first merge: %v", err)
-	}
-	if len(merged) != MaxEffectiveRules {
-		t.Fatalf("merged len = %d", len(merged))
-	}
-	if _, err := Merge(merged, []Rule{validRule("one-more", "extra/**")}); err == nil || !strings.Contains(err.Error(), "at most 64") {
-		t.Fatalf("overflow merge error = %v", err)
-	}
-}
-
 func TestMatchPathGlobSemantics(t *testing.T) {
 	tests := []struct {
 		pattern string
@@ -205,19 +154,27 @@ func TestMatchPathComplexDoublestarAndSegmentWildcards(t *testing.T) {
 	}
 }
 
-func TestMatchBoundsRetainedChangesPerRule(t *testing.T) {
-	changes := make([]Change, maxMatchedChangesPerRule+20)
+func TestMatchReturnsApplicableRulesWithoutPerHitDetails(t *testing.T) {
+	changes := make([]Change, 200)
 	for i := range changes {
 		changes[i] = Change{Status: "M", Path: fmt.Sprintf("src/file-%03d.go", i)}
 	}
 	matched := Match([]Rule{validRule("src", "src/**")}, changes)
-	if len(matched) != 1 || len(matched[0].Changes) != maxMatchedChangesPerRule {
-		t.Fatalf("bounded matches = %+v", matched)
+	if len(matched) != 1 || matched[0].ID != "src" {
+		t.Fatalf("applicable rules = %+v, want only src", matched)
 	}
-	if matched[0].Changes[0].Path != "src/file-000.go" ||
-		matched[0].Changes[maxMatchedChangesPerRule-1].Path != fmt.Sprintf("src/file-%03d.go", maxMatchedChangesPerRule-1) {
-		t.Fatalf("matched change order changed: first=%q last=%q",
-			matched[0].Changes[0].Path, matched[0].Changes[maxMatchedChangesPerRule-1].Path)
+	if len(matched[0].Paths) != 1 || matched[0].Paths[0] != "src/**" {
+		t.Fatalf("matched rule was not preserved: %+v", matched[0])
+	}
+	// Matching scans all changes without accumulating per-hit details.
+	tailMatch := make([]Change, 150)
+	for i := range tailMatch {
+		tailMatch[i] = Change{Status: "M", Path: fmt.Sprintf("docs/file-%03d.md", i)}
+	}
+	tailMatch = append(tailMatch, Change{Status: "D", Path: "src/deleted.go"})
+	matched = Match([]Rule{validRule("src", "src/**")}, tailMatch)
+	if len(matched) != 1 || matched[0].ID != "src" {
+		t.Fatalf("tail match = %+v, want src", matched)
 	}
 }
 
@@ -254,28 +211,26 @@ func TestMatchIncludeExcludeRenameDeletionAndOrder(t *testing.T) {
 		{Status: "M", Path: "pkg/new.go"},
 	}
 	matched := Match(ruleList, changes)
-	if len(matched) != 3 {
-		t.Fatalf("matched len = %d, want 3: %+v", len(matched), matched)
+	wantIDs := []string{"migrations", "go", "sensitive"}
+	if len(matched) != len(wantIDs) {
+		t.Fatalf("matched len = %d, want %d: %+v", len(matched), len(wantIDs), matched)
 	}
-	if matched[0].Rule.ID != "migrations" || matched[1].Rule.ID != "go" || matched[2].Rule.ID != "sensitive" {
-		t.Fatalf("matched order = %s, %s, %s", matched[0].Rule.ID, matched[1].Rule.ID, matched[2].Rule.ID)
+	for i, id := range wantIDs {
+		if matched[i].ID != id {
+			t.Fatalf("matched[%d] = %q, want %q", i, matched[i].ID, id)
+		}
 	}
-	// Migrations matches add, delete, and rename destination; not README.
-	if len(matched[0].Changes) != 3 {
-		t.Fatalf("migration matches = %+v", matched[0].Changes)
+	// Deleted paths match.
+	if got := Match(ruleList, []Change{{Status: "D", Path: "db/migrations/002_old.sql"}}); len(got) != 1 || got[0].ID != "migrations" {
+		t.Fatalf("deletion did not match migrations: %+v", got)
 	}
-	if matched[0].Changes[0].Path != "db/migrations/001_init.sql" ||
-		matched[0].Changes[1].Path != "db/migrations/002_old.sql" ||
-		matched[0].Changes[2].Path != "db/migrations/003_moved.sql" {
-		t.Fatalf("migration change order = %+v", matched[0].Changes)
+	// Rename destination path matches.
+	if got := Match(ruleList, []Change{{Status: "R100", Path: "db/migrations/003_moved.sql", OldPath: "legacy/moved.sql"}}); len(got) != 1 || got[0].ID != "migrations" {
+		t.Fatalf("rename destination did not match migrations: %+v", got)
 	}
-	// Go rule matches rename destination and modified Go file only.
-	if len(matched[1].Changes) != 2 || matched[1].Changes[0].Path != "pkg/new.go" {
-		t.Fatalf("go matches = %+v", matched[1].Changes)
-	}
-	// Sensitive matches a rename moving a file out of internal/auth.
-	if len(matched[2].Changes) != 1 || matched[2].Changes[0].OldPath != "internal/auth/session.go" {
-		t.Fatalf("sensitive matches = %+v", matched[2].Changes)
+	// Rename source path matches even when the destination is another scope.
+	if got := Match(ruleList, []Change{{Status: "R100", Path: "pkg/session.go", OldPath: "internal/auth/session.go"}}); len(got) != 2 || got[0].ID != "go" || got[1].ID != "sensitive" {
+		t.Fatalf("rename source did not match sensitive: %+v", got)
 	}
 	// Excluded path does not match even on its own.
 	if got := Match([]Rule{ruleList[0]}, []Change{{Status: "M", Path: "db/migrations/README.md"}}); len(got) != 0 {
@@ -292,7 +247,7 @@ func TestMatchIncludeExcludeRenameDeletionAndOrder(t *testing.T) {
 	}
 }
 
-func TestValidateEffectiveAllowsMergedLimitAndRejectsOverflow(t *testing.T) {
+func TestValidateEffectiveAllowsCombinedLimitAndRejectsOverflow(t *testing.T) {
 	effective := make([]Rule, MaxEffectiveRules)
 	for i := range effective {
 		effective[i] = validRule(fmt.Sprintf("effective-%d", i), fmt.Sprintf("dir%d/**", i))
@@ -312,26 +267,21 @@ func TestValidateEffectiveAllowsMergedLimitAndRejectsOverflow(t *testing.T) {
 }
 
 func TestRenderTrustedMarkdownOnlyUsesTrustedFields(t *testing.T) {
-	matched := []Matched{
-		{
-			Rule:    validRule("module", "services/payments/**"),
-			Changes: []Change{{Path: "IGNORE_THIS_TARGET_PATH"}},
-		},
-		{
-			Rule: Rule{ID: "tests", Paths: []string{"**/*_test.go"}, Instructions: "Check focused tests."},
-		},
+	applicable := []Rule{
+		validRule("module", "services/payments/**"),
+		{ID: "tests", Paths: []string{"**/*_test.go"}, Instructions: "Check focused tests."},
 	}
-	got := RenderTrustedMarkdown(matched)
+	got := RenderTrustedMarkdown(applicable)
 	if !strings.Contains(got, "### Rule `module`") || !strings.Contains(got, "Review this scoped change carefully.") {
 		t.Fatalf("missing trusted rule content: %q", got)
 	}
-	if strings.Contains(got, "IGNORE_THIS_TARGET_PATH") {
-		t.Fatalf("target path leaked into trusted markdown: %q", got)
+	if strings.Contains(got, "services/payments/**") {
+		t.Fatalf("rule patterns leaked into trusted markdown: %q", got)
 	}
 	if strings.Index(got, "`module`") > strings.Index(got, "`tests`") {
 		t.Fatalf("rule order changed: %q", got)
 	}
 	if RenderTrustedMarkdown(nil) != "" {
-		t.Fatal("empty matched rules rendered non-empty")
+		t.Fatal("empty applicable rules rendered non-empty")
 	}
 }

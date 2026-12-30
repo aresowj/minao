@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/integration/github/intake"
@@ -441,13 +442,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		if r.opts.ActionPlanner == nil {
 			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.action", errors.New("Claude action planner is not configured"))
 		}
-		applicableRules, rulesErr := applicablePathRules(cfg, profile, reviewChanges)
-		if rulesErr != nil {
-			if restoreHooksOnError {
-				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
-			}
-			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.path_rules", rulesErr)
-		}
+		applicableRules := engine.MatchPathRules(cfg.PathRules, reviewChanges)
 		planInput := ActionPlanInput{
 			ProjectInstructions:  cfg.ProjectInstructions,
 			PathRules:            rules.RenderTrustedMarkdown(applicableRules),
@@ -535,22 +530,6 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	}
 	prepareResult.CommentID = handle.CommentID
 	return prepareResult, nil
-}
-
-func applicablePathRules(cfg provider.Config, profile *provider.ResolvedProfile, changes []review.ChangedFile) ([]rules.Matched, error) {
-	effective := rules.Clone(cfg.PathRules)
-	if profile != nil && len(profile.PathRules) > 0 {
-		merged, err := rules.Merge(effective, profile.PathRules)
-		if err != nil {
-			return nil, err
-		}
-		effective = merged
-	}
-	converted := make([]rules.Change, 0, len(changes))
-	for _, change := range changes {
-		converted = append(converted, rules.Change{Status: change.Status, Path: change.Path, OldPath: change.OldPath})
-	}
-	return rules.Match(effective, converted), nil
 }
 
 func defaultReviewInstructions(prNumber int) string {

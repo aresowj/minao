@@ -71,9 +71,9 @@ Review flags:
 - `--dry-run`: render a content-free preview and stop before any model call,
   authentication requirement, target setup, or publication. Cannot be combined
   with `--publish` or `--fix`. The preview identifies applicable trusted
-  path-specific review rules by id and matched changed path (`path_rules` in
-  JSON, an Applicable Path Rules section in Markdown) without exposing rule
-  instructions.
+  path-specific review rules by id only (`path_rules` in JSON, an Applicable
+  Path Rules section in Markdown) without exposing rule instructions or
+  matched changed paths.
 - `--preview-files`: with `--dry-run`, opt into bounded, escaped, redacted
   previews of collected text blocks. Without it previews remain content-free.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
@@ -137,7 +137,7 @@ Untrusted project configuration is not loaded.
 `minao config show` prints the merged effective configuration with
 credential-shaped and secret-named values redacted. JSON is the default;
 `--format markdown` prints a short summary. Sources and registry metadata are
-shown without credential values. Effective path rule ids, patterns, and
+shown without credential values. Configured path rule ids, patterns, and
 instruction byte counts are shown without rule instruction text.
 
 ### version and help
@@ -168,14 +168,15 @@ when trust is enabled), personal `os.UserConfigDir()/minao/{config,providers}.js
 then embedded defaults. `MINAO_CONFIG_DIR` overrides the personal config
 directory. Project config is ignored by default; trust it explicitly with
 `MINAO_TRUST_PROJECT_CONFIG=true` or `MINAO_TRUSTED_ROOT=<dir>`.
-`MINAO_CI=true` requires a separate trusted root. Trusted version 2
-`pathRules` and profile `pathRules` define inherited declarative path-specific
-review standards (for modules, languages, sensitive directories, tests,
-migrations, and similar scopes). They are matched against changed paths for
-local Git and PR reviews, including rename source and destination paths and
-deletions, and are included only from trusted project/policy configuration.
-See [configuration.md](configuration.md#path-specific-review-rules-version-2)
-for matching semantics, precedence, bounds, and trust rules.
+`MINAO_CI=true` requires a separate trusted root. Top-level trusted version 2
+`pathRules` define declarative path-specific review standards (for modules,
+languages, sensitive directories, tests, migrations, and similar scopes);
+named profiles cannot declare path rules. They are matched against changed
+paths for local Git and PR reviews, including rename source and destination
+paths and deletions, and are included only from trusted project/policy
+configuration. See
+[configuration.md](configuration.md#path-specific-review-rules-version-2)
+for matching semantics, ordering, bounds, and trust rules.
 
 Environment inputs (all trusted operator environment, never review-target
 content):

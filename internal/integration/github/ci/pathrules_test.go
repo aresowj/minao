@@ -65,19 +65,16 @@ const ciPolicyPathRulesConfig = `{
   "version": 2,
   "profile": "security",
   "pathRules": [
-    {"id": "module", "paths": ["services/payments/**"], "instructions": "CI BASE MODULE RULE"},
+    {"id": "module", "paths": ["services/payments/**"], "instructions": "CI MODULE RULE"},
     {"id": "migrations", "paths": ["db/migrations/**"], "instructions": "CI MIGRATION RULE"},
-    {"id": "tests", "paths": ["**/*_test.go"], "instructions": "CI TEST RULE"}
+    {"id": "tests", "paths": ["**/*_test.go"], "instructions": "CI TEST RULE"},
+    {"id": "sensitive", "paths": ["internal/auth/**"], "instructions": "CI SENSITIVE RULE"}
   ],
   "profiles": {
     "security": {
       "provider": "deepseek",
       "model": "deepseek/deepseek-flash",
-      "fallbackList": [],
-      "pathRules": [
-        {"id": "module", "paths": ["services/payments/**"], "instructions": "CI PROFILE MODULE RULE"},
-        {"id": "sensitive", "paths": ["internal/auth/**"], "instructions": "CI SENSITIVE RULE"}
-      ]
+      "fallbackList": []
     }
   }
 }`
@@ -99,14 +96,10 @@ func TestCIPRPathRulesLocalExecuteRenameDeletionAndTrustedPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadState: %v", err)
 	}
-	if state.ProfileSnapshot == nil || len(state.ProfileSnapshot.PathRules) != 2 ||
-		state.ProfileSnapshot.PathRules[0].Instructions != "CI PROFILE MODULE RULE" {
-		t.Fatalf("profile snapshot missing path rules: %+v", state.ProfileSnapshot)
+	if state.ProfileSnapshot == nil || state.ProfileSnapshot.Name != "security" {
+		t.Fatalf("profile snapshot missing: %+v", state.ProfileSnapshot)
 	}
 	scanDirFor(t, h.stateDir, "ghp_ci_secret_canary_123456")
-
-	// Profile path rules must remain pinned to the prepared snapshot.
-	writeCIFile(t, filepath.Join(h.policyRoot, ".minao", "config.json"), strings.Replace(ciPolicyPathRulesConfig, "CI PROFILE MODULE RULE", "CHANGED PROFILE RULE", 1))
 
 	var captured review.ExecutionRequest
 	h.backend.execute = func(_ context.Context, request review.ExecutionRequest, _ review.Observer) (review.ExecutionResult, error) {
@@ -133,9 +126,9 @@ func TestCIPRPathRulesLocalExecuteRenameDeletionAndTrustedPolicy(t *testing.T) {
 	instructions := captured.Instructions
 	for _, want := range []string{
 		"## Scope-Specific Review Rules",
-		"### Rule `module`", "CI PROFILE MODULE RULE",
-		"### Rule `sensitive`", "CI SENSITIVE RULE",
+		"### Rule `module`", "CI MODULE RULE",
 		"### Rule `migrations`", "CI MIGRATION RULE",
+		"### Rule `sensitive`", "CI SENSITIVE RULE",
 		"## Output Contract", "minao-review",
 	} {
 		if !strings.Contains(instructions, want) {
@@ -143,7 +136,7 @@ func TestCIPRPathRulesLocalExecuteRenameDeletionAndTrustedPolicy(t *testing.T) {
 		}
 	}
 	for _, unwanted := range []string{
-		"CI BASE MODULE RULE", "CI TEST RULE", "CHANGED PROFILE RULE", "WORKSPACE RULE LEAK",
+		"CI TEST RULE", "WORKSPACE RULE LEAK",
 		"services/payments/charge.go", "internal/auth/session.go",
 	} {
 		if strings.Contains(instructions, unwanted) {
@@ -194,11 +187,8 @@ func TestCIPathRulesPrepareAndResumeUseBoundedChangeMetadata(t *testing.T) {
 		!strings.Contains(limitations[1], "truncated") {
 		t.Fatalf("change limitations = %v", limitations)
 	}
-	prepareMatched, err := applicablePathRules(cfg, nil, reviewChanges)
-	if err != nil {
-		t.Fatalf("prepare path rules: %v", err)
-	}
-	if len(prepareMatched) != 1 || prepareMatched[0].Rule.ID != "payments" {
+	prepareMatched := engine.MatchPathRules(cfg.PathRules, reviewChanges)
+	if len(prepareMatched) != 1 || prepareMatched[0].ID != "payments" {
 		t.Fatalf("prepare matched rules = %+v, want only payments", prepareMatched)
 	}
 
@@ -229,11 +219,8 @@ func TestCIPathRulesPrepareAndResumeUseBoundedChangeMetadata(t *testing.T) {
 			t.Fatalf("resume limitation[%d] = %q, want %q", i, collected.Limitations[i], limitations[i])
 		}
 	}
-	resumeMatched, err := applicablePathRules(cfg, nil, collected.Changes)
-	if err != nil {
-		t.Fatalf("resume path rules: %v", err)
-	}
-	if len(resumeMatched) != 1 || resumeMatched[0].Rule.ID != prepareMatched[0].Rule.ID {
+	resumeMatched := engine.MatchPathRules(cfg.PathRules, collected.Changes)
+	if len(resumeMatched) != 1 || resumeMatched[0].ID != prepareMatched[0].ID {
 		t.Fatalf("prepare matched %+v, resume matched %+v", prepareMatched, resumeMatched)
 	}
 }
@@ -291,7 +278,7 @@ func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 		t.Fatalf("prepare auth mode = %q, want action mode", prepared.AuthMode)
 	}
 	for _, want := range []string{
-		"### Rule `module`", "CI PROFILE MODULE RULE",
+		"### Rule `module`", "CI MODULE RULE",
 		"### Rule `migrations`", "CI MIGRATION RULE",
 		"### Rule `sensitive`", "CI SENSITIVE RULE",
 	} {
@@ -301,7 +288,7 @@ func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## Scope-Specific Review Rules",
-		"### Rule `module`", "CI PROFILE MODULE RULE",
+		"### Rule `module`", "CI MODULE RULE",
 		"### Rule `migrations`", "CI MIGRATION RULE",
 		"### Rule `sensitive`", "CI SENSITIVE RULE",
 		"## Output Contract", "minao-review",
@@ -310,7 +297,7 @@ func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 			t.Fatalf("Claude action prompt missing %q: %s", want, prepared.ClaudePrompt)
 		}
 	}
-	for _, unwanted := range []string{"CI BASE MODULE RULE", "CI TEST RULE", "WORKSPACE RULE LEAK"} {
+	for _, unwanted := range []string{"CI TEST RULE", "WORKSPACE RULE LEAK"} {
 		if strings.Contains(plannerInput.PathRules, unwanted) || strings.Contains(prepared.ClaudePrompt, unwanted) {
 			t.Fatalf("action prompt included unexpected rule %q", unwanted)
 		}
@@ -338,12 +325,12 @@ func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 		t.Fatalf("resume result = %+v", result)
 	}
 	for _, instructions := range []string{prepareReq.Instructions, resumeReq.Instructions} {
-		for _, want := range []string{"### Rule `module`", "CI PROFILE MODULE RULE", "### Rule `migrations`", "CI MIGRATION RULE", "### Rule `sensitive`", "CI SENSITIVE RULE"} {
+		for _, want := range []string{"### Rule `module`", "CI MODULE RULE", "### Rule `migrations`", "CI MIGRATION RULE", "### Rule `sensitive`", "CI SENSITIVE RULE"} {
 			if !strings.Contains(instructions, want) {
 				t.Fatalf("resumed engine instructions missing %q: %s", want, instructions)
 			}
 		}
-		for _, unwanted := range []string{"CI BASE MODULE RULE", "CI TEST RULE", "WORKSPACE RULE LEAK"} {
+		for _, unwanted := range []string{"CI TEST RULE", "WORKSPACE RULE LEAK"} {
 			if strings.Contains(instructions, unwanted) {
 				t.Fatalf("resumed engine instructions included %q", unwanted)
 			}

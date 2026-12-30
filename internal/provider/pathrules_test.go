@@ -13,7 +13,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
-func TestLoadPathRulesTrustLayersAndProfileInheritanceData(t *testing.T) {
+func TestLoadPathRulesTrustLayers(t *testing.T) {
 	temp := t.TempDir()
 	personalDir := filepath.Join(temp, "personal")
 	projectRoot := filepath.Join(temp, "project")
@@ -27,7 +27,6 @@ func TestLoadPathRulesTrustLayersAndProfileInheritanceData(t *testing.T) {
 	writeTestFile(t, projectConfigPath(projectRoot), `{
 	  "version": 2,
 	  "pathRules": [
-	    {"id": "shared", "paths": ["project/**"], "instructions": "project shared rule"},
 	    {"id": "migrations", "paths": ["db/migrations/**"], "instructions": "Check forward-only migrations."}
 	  ]
 	}`)
@@ -43,23 +42,19 @@ func TestLoadPathRulesTrustLayersAndProfileInheritanceData(t *testing.T) {
 	if len(trusted.PathRules) != 3 {
 		t.Fatalf("trusted path rules = %+v", trusted.PathRules)
 	}
-	// Personal order is inherited; the project layer replaces "shared" in
-	// place and appends "migrations".
+	// Personal rules retain order; the project layer appends its own rules.
 	wantIDs := []string{"shared", "tests", "migrations"}
 	for i, id := range wantIDs {
 		if trusted.PathRules[i].ID != id {
 			t.Fatalf("rule[%d] = %q, want %q (%+v)", i, trusted.PathRules[i].ID, id, trusted.PathRules)
 		}
 	}
-	if trusted.PathRules[0].Paths[0] != "project/**" || trusted.PathRules[0].Instructions != "project shared rule" {
-		t.Fatalf("project layer did not replace shared rule: %+v", trusted.PathRules[0])
-	}
 
 	untrusted, err := Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot})
 	if err != nil {
 		t.Fatalf("Load untrusted project: %v", err)
 	}
-	if len(untrusted.PathRules) != 2 || untrusted.PathRules[0].ID != "shared" || untrusted.PathRules[0].Paths[0] != "personal/**" {
+	if len(untrusted.PathRules) != 2 || untrusted.PathRules[0].ID != "shared" || untrusted.PathRules[1].ID != "tests" {
 		t.Fatalf("untrusted project path rules leaked: %+v", untrusted.PathRules)
 	}
 
@@ -98,6 +93,32 @@ func TestLoadPathRulesTrustLayersAndProfileInheritanceData(t *testing.T) {
 	}
 }
 
+func TestLoadPathRulesRejectsDuplicateIDAcrossLayers(t *testing.T) {
+	temp := t.TempDir()
+	personalDir := filepath.Join(temp, "personal")
+	projectRoot := filepath.Join(temp, "project")
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{
+	  "version": 2,
+	  "pathRules": [
+	    {"id": "shared", "paths": ["personal/**"], "instructions": "personal shared rule"}
+	  ]
+	}`)
+	writeTestFile(t, projectConfigPath(projectRoot), `{
+	  "version": 2,
+	  "pathRules": [
+	    {"id": "shared", "paths": ["project/**"], "instructions": "project shared rule"}
+	  ]
+	}`)
+	_, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        projectRoot,
+		TrustProjectConfig: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), `duplicate rule id "shared"`) {
+		t.Fatalf("duplicate rule id across layers error = %v", err)
+	}
+}
+
 func pathRuleJSON(prefix string, count int) string {
 	var b strings.Builder
 	b.WriteString(`{"version":2,"pathRules":[`)
@@ -111,7 +132,7 @@ func pathRuleJSON(prefix string, count int) string {
 	return b.String()
 }
 
-func TestLoadMergedPathRulesAllowsEffective64AndBoundsLayers(t *testing.T) {
+func TestLoadCombinedPathRulesAllowsEffective64AndBoundsLayers(t *testing.T) {
 	temp := t.TempDir()
 	personalDir := filepath.Join(temp, "personal")
 	projectRoot := filepath.Join(temp, "project")
@@ -119,64 +140,25 @@ func TestLoadMergedPathRulesAllowsEffective64AndBoundsLayers(t *testing.T) {
 	writeTestFile(t, projectConfigPath(projectRoot), pathRuleJSON("project", 20))
 	cfg, err := Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot, TrustProjectConfig: true})
 	if err != nil {
-		t.Fatalf("Load 40 merged rules: %v", err)
+		t.Fatalf("Load 40 combined rules: %v", err)
 	}
 	if len(cfg.PathRules) != 40 {
-		t.Fatalf("merged 40 rules len = %d", len(cfg.PathRules))
+		t.Fatalf("combined 40 rules len = %d", len(cfg.PathRules))
 	}
 
 	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), pathRuleJSON("personal", 32))
 	writeTestFile(t, projectConfigPath(projectRoot), pathRuleJSON("project", 32))
 	cfg, err = Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot, TrustProjectConfig: true})
 	if err != nil {
-		t.Fatalf("Load 64 merged rules: %v", err)
+		t.Fatalf("Load 64 combined rules: %v", err)
 	}
 	if len(cfg.PathRules) != rules.MaxEffectiveRules {
-		t.Fatalf("merged 64 rules len = %d", len(cfg.PathRules))
+		t.Fatalf("combined 64 rules len = %d", len(cfg.PathRules))
 	}
 
 	writeTestFile(t, filepath.Join(projectRoot, ".minao", "config.json"), pathRuleJSON("project", 33))
 	if _, err := Load(LoadOptions{ConfigDir: personalDir, ProjectRoot: projectRoot, TrustProjectConfig: true}); err == nil || !strings.Contains(err.Error(), "at most 32") {
 		t.Fatalf("per-layer 33 rules error = %v", err)
-	}
-}
-
-func TestLoadRejectsSelectedProfileInheritingBeyondEffectivePathRuleLimit(t *testing.T) {
-	temp := t.TempDir()
-	personalDir := filepath.Join(temp, "personal")
-	projectRoot := filepath.Join(temp, "project")
-	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), pathRuleJSON("personal", 32))
-	profileField := `"profiles":{"overflow":{"pathRules":[{"id":"overflow","paths":["extra/**"],"instructions":"extra rule"}]}}`
-	selectedDoc := strings.TrimSuffix(pathRuleJSON("project", 32), "}") +
-		`,"profile":"overflow",` + profileField + `}`
-	writeTestFile(t, projectConfigPath(projectRoot), selectedDoc)
-	if _, err := Load(LoadOptions{
-		ConfigDir:          personalDir,
-		ProjectRoot:        projectRoot,
-		TrustProjectConfig: true,
-	}); err == nil || !strings.Contains(err.Error(), `selected profile "overflow"`) ||
-		!strings.Contains(err.Error(), "at most 64") {
-		t.Fatalf("Load overflowing selected profile error = %v, want effective limit", err)
-	}
-
-	unselectedDoc := strings.TrimSuffix(pathRuleJSON("project", 32), "}") + `,` + profileField + `}`
-	writeTestFile(t, projectConfigPath(projectRoot), unselectedDoc)
-	cfg, err := Load(LoadOptions{
-		ConfigDir:          personalDir,
-		ProjectRoot:        projectRoot,
-		TrustProjectConfig: true,
-	})
-	if err != nil {
-		t.Fatalf("Load unselected overflowing profile: %v", err)
-	}
-	if _, err := cfg.ApplyExplicit(Settings{Profile: "overflow"}); err == nil ||
-		!strings.Contains(err.Error(), "at most 64") {
-		t.Fatalf("ApplyExplicit overflowing profile error = %v, want effective limit", err)
-	}
-	cfg.Settings.Profile = "overflow"
-	if _, ok, err := cfg.SelectedProfile(); err == nil || ok ||
-		!strings.Contains(err.Error(), "at most 64") {
-		t.Fatalf("SelectedProfile overflowing profile error = %v, ok=%v", err, ok)
 	}
 }
 
@@ -227,13 +209,8 @@ func TestPathRulesStrictValidationErrors(t *testing.T) {
 			want: "at most 32",
 		},
 		{
-			name: "profile invalid rule",
-			doc:  `{"version":2,"profiles":{"secure":{"pathRules":[{"id":"secure","paths":["/abs/**"],"instructions":"x"}]}}}`,
-			want: "without leading or trailing",
-		},
-		{
-			name: "profile unknown rule field",
-			doc:  `{"version":2,"profiles":{"secure":{"pathRules":[{"id":"secure","paths":["a/**"],"instructions":"x","hook":"x"}]}}}`,
+			name: "profile pathRules rejected",
+			doc:  `{"version":2,"profiles":{"secure":{"pathRules":[{"id":"secure","paths":["a/**"],"instructions":"x"}]}}}`,
 			want: "unknown field",
 		},
 	}
@@ -250,40 +227,6 @@ func TestPathRulesStrictValidationErrors(t *testing.T) {
 				t.Fatalf("Load error = %v, want substring %q", err, tc.want)
 			}
 		})
-	}
-}
-
-func TestProfileResolveClonesAndValidatesPathRules(t *testing.T) {
-	reg, err := DefaultRegistry()
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile := ReviewProfile{
-		PathRules: []rules.Rule{
-			{ID: "go", Paths: []string{"**/*.go"}, ExcludePaths: []string{"**/*_test.go"}, Instructions: "Check Go code."},
-		},
-	}
-	resolved, err := ResolveProfile(reg, profile)
-	if err != nil {
-		t.Fatalf("ResolveProfile: %v", err)
-	}
-	if len(resolved.PathRules) != 1 || resolved.PathRules[0].ID != "go" {
-		t.Fatalf("resolved path rules = %+v", resolved.PathRules)
-	}
-	resolved.PathRules[0].Paths[0] = "mutated/**"
-	if profile.PathRules[0].Paths[0] != "**/*.go" {
-		t.Fatal("ResolveProfile aliased input path rules")
-	}
-	cloned := resolved.Clone()
-	cloned.PathRules[0].Instructions = "changed"
-	if resolved.PathRules[0].Instructions != "Check Go code." {
-		t.Fatal("ResolvedProfile.Clone aliased path rules")
-	}
-
-	invalid := profile
-	invalid.PathRules = []rules.Rule{{ID: "go", Paths: []string{"a/../b"}, Instructions: "x"}}
-	if _, err := ResolveProfile(reg, invalid); err == nil || !strings.Contains(err.Error(), "pathRules[0]") {
-		t.Fatalf("ResolveProfile invalid rules = %v", err)
 	}
 }
 
@@ -310,7 +253,6 @@ func TestPathRulesSchemaValidation(t *testing.T) {
 	}
 	valid := []string{
 		`{"version":2,"pathRules":[{"id":"go-module","paths":["services/payments/**","**/*.go"],"excludePaths":["**/*_test.go"],"instructions":"Check module boundaries."}]}`,
-		`{"version":2,"profiles":{"security":{"pathRules":[{"id":"auth","paths":["internal/auth/**"],"instructions":"Check authorization."}]}}}`,
 	}
 	for _, doc := range valid {
 		if err := validate(doc); err != nil {
@@ -326,6 +268,7 @@ func TestPathRulesSchemaValidation(t *testing.T) {
 		`{"version":2,"pathRules":[{"id":"x","paths":["a"],"instructions":""}]}`,
 		`{"version":2,"pathRules":[{"id":"x","paths":["` + strings.Repeat("a", 257) + `"],"instructions":"b"}]}`,
 		`{"version":2,"pathRules":[{"id":"Bad","paths":["a"],"instructions":"b"}]}`,
+		`{"version":2,"profiles":{"security":{"pathRules":[{"id":"auth","paths":["internal/auth/**"],"instructions":"Check authorization."}]}}}`,
 	}
 	for _, doc := range invalid {
 		if err := validate(doc); err == nil {

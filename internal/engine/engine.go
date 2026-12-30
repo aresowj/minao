@@ -89,8 +89,8 @@ func NormalizeBackendResolver(value any) (BackendResolver, error) {
 }
 
 // PromptOptions configures the trusted layers supplied to the prompt composer.
-// PathRules are trusted base rules inherited by the selected profile and
-// matched against the review context's changed paths per run.
+// PathRules are the single trusted rule list matched against the review
+// context's changed paths per run; named profiles cannot add or override rules.
 type PromptOptions struct {
 	ProjectInstructions string
 	PathRules           []rules.Rule
@@ -190,7 +190,6 @@ func resolveEffectiveProfile(reg *provider.Registry, input provider.ResolvedProf
 		Effort:                input.Effort,
 		Focus:                 input.Focus,
 		Criteria:              input.Criteria,
-		PathRules:             rules.Clone(input.PathRules),
 		MaxAttempts:           input.MaxAttempts,
 		AttemptTimeoutSeconds: input.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    input.TotalBudgetSeconds,
@@ -229,39 +228,7 @@ func equalResolvedProfiles(a, b provider.ResolvedProfile) bool {
 			return false
 		}
 	}
-	if len(a.PathRules) != len(b.PathRules) {
-		return false
-	}
-	for i := range a.PathRules {
-		if !equalPathRule(a.PathRules[i], b.PathRules[i]) {
-			return false
-		}
-	}
 	return true
-}
-
-func equalRuleStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func equalPathRule(a, b rules.Rule) bool {
-	return a.ID == b.ID && a.Instructions == b.Instructions &&
-		equalRuleStrings(a.Paths, b.Paths) && equalRuleStrings(a.ExcludePaths, b.ExcludePaths)
-}
-
-func validateEffectivePathRules(base []rules.Rule, profile provider.ResolvedProfile) error {
-	if _, err := rules.Merge(base, profile.PathRules); err != nil {
-		return err
-	}
-	return nil
 }
 
 func (e *Engine) effectiveProfile(runProfile *provider.ResolvedProfile, runName string) (*effectiveProfile, error) {
@@ -272,9 +239,6 @@ func (e *Engine) effectiveProfile(runProfile *provider.ResolvedProfile, runName 
 		resolved, err := resolveEffectiveProfile(e.registry, *runProfile)
 		if err != nil {
 			return nil, review.WrapError(review.ClassInvalidRequest, "engine.profile", err)
-		}
-		if err := validateEffectivePathRules(e.opts.Prompt.PathRules, resolved.profile); err != nil {
-			return nil, review.WrapError(review.ClassInvalidRequest, "engine.profile", fmt.Errorf("effective pathRules: %w", err))
 		}
 		name := strings.TrimSpace(runName)
 		if name == "" && e.profile != nil && equalResolvedProfiles(e.profile.profile, resolved.profile) {
@@ -326,40 +290,14 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) matchedPathRules(profile *effectiveProfile, material review.ReviewContext) ([]rules.Matched, error) {
-	base := rules.Clone(e.opts.Prompt.PathRules)
-	if profile != nil && len(profile.profile.PathRules) > 0 {
-		merged, err := rules.Merge(base, profile.profile.PathRules)
-		if err != nil {
-			return nil, err
-		}
-		base = merged
-	}
-	changes := make([]rules.Change, 0, len(material.Changes))
-	for _, change := range material.Changes {
-		changes = append(changes, rules.Change{Status: change.Status, Path: change.Path, OldPath: change.OldPath})
-	}
-	return rules.Match(base, changes), nil
+func (e *Engine) matchedPathRules(material review.ReviewContext) []rules.Rule {
+	return MatchPathRules(e.opts.Prompt.PathRules, material.Changes)
 }
 
-func matchedRuleList(matched []rules.Matched) []rules.Rule {
-	if len(matched) == 0 {
-		return nil
-	}
-	out := make([]rules.Rule, 0, len(matched))
-	for _, item := range matched {
-		out = append(out, item.Rule)
-	}
-	return rules.Clone(out)
-}
-
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, []rules.Matched, error) {
-	matched, err := e.matchedPathRules(profile, material)
-	if err != nil {
-		return prompt.Composition{}, nil, review.WrapError(review.ClassInvalidRequest, "engine.path_rules", err)
-	}
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, []rules.Rule, error) {
+	matched := e.matchedPathRules(material)
 	effective := e.promptOptionsFor(profile)
-	effective.PathRules = matchedRuleList(matched)
+	effective.PathRules = matched
 	cloned := *e
 	cloned.opts.Prompt = effective
 	composed, err := cloned.composePrompt(request, material)
@@ -496,9 +434,6 @@ func New(opts Options) (*Engine, error) {
 		if err != nil {
 			return nil, review.WrapError(review.ClassInvalidRequest, op, err)
 		}
-		if err := validateEffectivePathRules(opts.Prompt.PathRules, resolved.profile); err != nil {
-			return nil, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("run profile pathRules: %w", err))
-		}
 		normalized := resolved.profile.Clone()
 		opts.Run.Profile = &normalized
 	}
@@ -511,9 +446,6 @@ func New(opts Options) (*Engine, error) {
 		resolved, err := resolveEffectiveProfile(reg, *opts.Profile)
 		if err != nil {
 			return nil, review.WrapError(review.ClassInvalidRequest, op, err)
-		}
-		if err := validateEffectivePathRules(opts.Prompt.PathRules, resolved.profile); err != nil {
-			return nil, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("profile pathRules: %w", err))
 		}
 		normalized := resolved.profile.Clone()
 		opts.Profile = &normalized

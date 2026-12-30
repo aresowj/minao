@@ -21,18 +21,11 @@ func newPathRulesCLIRepo(t *testing.T) string {
 	writeCLIFile(t, filepath.Join(dir, ".minao", "config.json"), `{
 	  "version": 2,
 	  "pathRules": [
-	    {"id": "module", "paths": ["services/payments/**"], "instructions": "BASE MODULE INSTRUCTIONS"},
+	    {"id": "module", "paths": ["services/payments/**"], "instructions": "MODULE INSTRUCTIONS"},
 	    {"id": "migrations", "paths": ["db/migrations/**"], "instructions": "MIGRATION INSTRUCTIONS"},
+	    {"id": "sensitive", "paths": ["internal/auth/**"], "instructions": "SENSITIVE INSTRUCTIONS"},
 	    {"id": "tests", "paths": ["**/*_test.go"], "instructions": "TEST INSTRUCTIONS"}
-	  ],
-	  "profiles": {
-	    "security": {
-	      "pathRules": [
-	        {"id": "module", "paths": ["services/payments/**"], "instructions": "PROFILE MODULE INSTRUCTIONS"},
-	        {"id": "sensitive", "paths": ["internal/auth/**"], "instructions": "SENSITIVE INSTRUCTIONS"}
-	      ]
-	    }
-	  }
+	  ]
 	}`)
 	writeCLIFile(t, filepath.Join(dir, "services", "payments", "charge.go"), "package payments\n")
 	writeCLIFile(t, filepath.Join(dir, "internal", "auth", "session.go"), "package auth\n")
@@ -52,7 +45,7 @@ func newPathRulesCLIRepo(t *testing.T) string {
 	return dir
 }
 
-func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
+func TestReviewPathRulesLocalChangesTrustAndPreview(t *testing.T) {
 	repo := newPathRulesCLIRepo(t)
 	opts := isolatedOptions(t)
 	opts.WorkDir = repo
@@ -73,8 +66,7 @@ func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
 	}
 	var untrustedPreview struct {
 		PathRules []struct {
-			ID           string   `json:"id"`
-			MatchedPaths []string `json:"matched_paths"`
+			ID string `json:"id"`
 		} `json:"path_rules"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &untrustedPreview); err != nil {
@@ -91,14 +83,13 @@ func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
 	}
 	var preview struct {
 		PathRules []struct {
-			ID           string   `json:"id"`
-			MatchedPaths []string `json:"matched_paths"`
+			ID string `json:"id"`
 		} `json:"path_rules"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &preview); err != nil {
 		t.Fatalf("parse preview: %v\n%s", err, stdout)
 	}
-	wantIDs := []string{"module", "migrations"}
+	wantIDs := []string{"module", "migrations", "sensitive"}
 	if len(preview.PathRules) != len(wantIDs) {
 		t.Fatalf("preview path rules = %+v\n%s", preview.PathRules, stdout)
 	}
@@ -107,45 +98,29 @@ func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
 			t.Fatalf("preview rule[%d] = %q want %q", i, preview.PathRules[i].ID, id)
 		}
 	}
-	if got := preview.PathRules[1].MatchedPaths; len(got) != 1 || got[0] != "db/migrations/001_init.sql" {
-		t.Fatalf("deletion matched paths = %v", got)
-	}
-	for _, forbidden := range []string{"BASE MODULE INSTRUCTIONS", "MIGRATION INSTRUCTIONS", "PROFILE MODULE INSTRUCTIONS", "SENSITIVE INSTRUCTIONS"} {
+	for _, forbidden := range []string{
+		"MODULE INSTRUCTIONS", "MIGRATION INSTRUCTIONS", "SENSITIVE INSTRUCTIONS", "TEST INSTRUCTIONS",
+		"matched_paths", "services/payments/charge.go", "db/migrations/001_init.sql",
+		"internal/auth/session.go", "pkg/session.go",
+	} {
 		if strings.Contains(stdout, forbidden) {
-			t.Fatalf("preview leaked rule instructions %q:\n%s", forbidden, stdout)
+			t.Fatalf("preview leaked %q:\n%s", forbidden, stdout)
 		}
 	}
 
-	// Selecting a profile inherits base rules and overrides/extends by id;
-	// rename detection matches the old sensitive path too.
-	code, stdout, stderr = runCLIWithOptions(t, opts, append(append([]string{}, common...), "--profile", "security", "--dry-run", "--format", "json")...)
-	if code != ExitSuccess {
-		t.Fatalf("profile dry-run = %d stderr=%q stdout=%q", code, stderr, stdout)
-	}
-	if err := json.Unmarshal([]byte(stdout), &preview); err != nil {
-		t.Fatalf("parse profile preview: %v\n%s", err, stdout)
-	}
-	wantProfileIDs := []string{"module", "migrations", "sensitive"}
-	if len(preview.PathRules) != len(wantProfileIDs) {
-		t.Fatalf("profile preview path rules = %+v", preview.PathRules)
-	}
-	for i, id := range wantProfileIDs {
-		if preview.PathRules[i].ID != id {
-			t.Fatalf("profile preview rule[%d] = %q want %q", i, preview.PathRules[i].ID, id)
-		}
-	}
-	if got := preview.PathRules[2].MatchedPaths; len(got) != 1 || got[0] != "internal/auth/session.go -> pkg/session.go" {
-		t.Fatalf("rename matched paths = %v", got)
-	}
-
-	// Markdown dry-run also identifies applicable rules.
-	code, stdout, stderr = runCLIWithOptions(t, opts, append(append([]string{}, common...), "--profile", "security", "--dry-run")...)
+	// Markdown dry-run also identifies applicable rules by id only.
+	code, stdout, stderr = runCLIWithOptions(t, opts, append(append([]string{}, common...), "--dry-run")...)
 	if code != ExitSuccess {
 		t.Fatalf("markdown dry-run = %d stderr=%q stdout=%q", code, stderr, stdout)
 	}
-	for _, want := range []string{"## Applicable Path Rules", "`module`", "`sensitive`", "`migrations`", "internal/auth/session.go -> pkg/session.go"} {
+	for _, want := range []string{"## Applicable Path Rules", "- `module`", "- `migrations`", "- `sensitive`"} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("markdown preview missing %q:\n%s", want, stdout)
+		}
+	}
+	for _, forbidden := range []string{"internal/auth/session.go", "pkg/session.go", "db/migrations/001_init.sql", "services/payments/charge.go", "MODULE INSTRUCTIONS"} {
+		if strings.Contains(stdout, forbidden) {
+			t.Fatalf("markdown preview leaked %q:\n%s", forbidden, stdout)
 		}
 	}
 
@@ -165,9 +140,9 @@ func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
 			}},
 		}, nil
 	}
-	code, stdout, stderr = runCLIWithOptions(t, opts, append(append([]string{}, common...), "--profile", "security", "--format", "json")...)
+	code, stdout, stderr = runCLIWithOptions(t, opts, append(append([]string{}, common...), "--format", "json")...)
 	if code != ExitSuccess || backend.callCount() != 1 {
-		t.Fatalf("profile review = %d calls=%d stderr=%q stdout=%q", code, backend.callCount(), stderr, stdout)
+		t.Fatalf("review = %d calls=%d stderr=%q stdout=%q", code, backend.callCount(), stderr, stdout)
 	}
 	result := parseReviewJSON(t, stdout)
 	if result.Status != review.StatusCompleted || result.Verdict != review.VerdictComment || result.Approved() ||
@@ -179,12 +154,12 @@ func TestReviewPathRulesLocalChangesTrustProfileAndPreview(t *testing.T) {
 		t.Fatalf("review Markdown is not canonical:\n got: %q\nwant: %q", result.Markdown, wantMarkdown)
 	}
 	instructions := backend.captured()[0].Instructions
-	for _, want := range []string{"## Scope-Specific Review Rules", "### Rule `module`", "PROFILE MODULE INSTRUCTIONS", "MIGRATION INSTRUCTIONS", "SENSITIVE INSTRUCTIONS", "## Output Contract", "minao-review"} {
+	for _, want := range []string{"## Scope-Specific Review Rules", "### Rule `module`", "MODULE INSTRUCTIONS", "MIGRATION INSTRUCTIONS", "SENSITIVE INSTRUCTIONS", "## Output Contract", "minao-review"} {
 		if !strings.Contains(instructions, want) {
 			t.Fatalf("instructions missing %q: %s", want, instructions)
 		}
 	}
-	for _, unwanted := range []string{"BASE MODULE INSTRUCTIONS", "TEST INSTRUCTIONS", "README.md", "internal/auth/session.go"} {
+	for _, unwanted := range []string{"TEST INSTRUCTIONS", "README.md", "internal/auth/session.go", "services/payments/charge.go"} {
 		if strings.Contains(instructions, unwanted) {
 			t.Fatalf("trusted instructions unexpectedly included %q", unwanted)
 		}
@@ -210,14 +185,14 @@ func TestConfigShowPathRulesMetadataDoesNotLeakInstructions(t *testing.T) {
 	if !strings.Contains(stdout, `"pathRules"`) || !strings.Contains(stdout, `"id": "module"`) {
 		t.Fatalf("config show missing path rule metadata: %s", stdout)
 	}
-	if strings.Contains(stdout, "BASE MODULE INSTRUCTIONS") || strings.Contains(stdout, "MIGRATION INSTRUCTIONS") {
+	if strings.Contains(stdout, "MODULE INSTRUCTIONS") || strings.Contains(stdout, "MIGRATION INSTRUCTIONS") {
 		t.Fatalf("config show leaked path rule instructions: %s", stdout)
 	}
 	code, stdout, stderr = runCLIWithOptions(t, opts, "config", "show", "--format", "markdown")
 	if code != ExitSuccess || stderr != "" {
 		t.Fatalf("config show markdown = %d stderr=%q", code, stderr)
 	}
-	if !strings.Contains(stdout, "## Path Rules") || !strings.Contains(stdout, "`module`") || strings.Contains(stdout, "BASE MODULE INSTRUCTIONS") {
+	if !strings.Contains(stdout, "## Path Rules") || !strings.Contains(stdout, "`module`") || strings.Contains(stdout, "MODULE INSTRUCTIONS") {
 		t.Fatalf("config show markdown = %s", stdout)
 	}
 }

@@ -147,7 +147,7 @@ func ComposeParts(input Input) (Composition, error) {
 		writeTrustedSection(&b, "Trusted Project Instructions", trimmed)
 	}
 	if len(input.PathRules) > 0 {
-		writeTrustedSection(&b, "Scope-Specific Review Rules", rules.RenderRulesMarkdown(input.PathRules))
+		writeTrustedSection(&b, "Scope-Specific Review Rules", rules.RenderTrustedMarkdown(input.PathRules))
 	}
 	writeTrustedSection(&b, "Review Intent", strings.TrimSpace(input.Request.Instructions))
 	if trimmed := strings.TrimSpace(input.Focus); trimmed != "" {

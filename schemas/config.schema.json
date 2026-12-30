@@ -40,6 +40,7 @@
       }
     },
     "pathRules": {
+      "description": "Trusted top-level declarative path-specific review rules (v2). Named profiles cannot declare pathRules.",
       "$ref": "#/$defs/pathRules"
     },
     "modelOptions": {
@@ -140,9 +141,6 @@
               }
             }
           ]
-        },
-        "pathRules": {
-          "$ref": "#/$defs/pathRules"
         },
         "maxAttempts": {
           "type": "integer",

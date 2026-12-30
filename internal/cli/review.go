@@ -579,17 +579,7 @@ func renderPreview(w io.Writer, preview engine.Preview, format output.Format) er
 	if len(preview.PathRules) > 0 {
 		b.WriteString("\n## Applicable Path Rules\n\n")
 		for _, rule := range preview.PathRules {
-			fmt.Fprintf(&b, "- `%s`", markdownCell(rule.ID))
-			if len(rule.MatchedPaths) > 0 {
-				b.WriteString(": ")
-				for i, path := range rule.MatchedPaths {
-					if i > 0 {
-						b.WriteString(", ")
-					}
-					fmt.Fprintf(&b, "`%s`", markdownCell(path))
-				}
-			}
-			b.WriteString("\n")
+			fmt.Fprintf(&b, "- `%s`\n", markdownCell(rule.ID))
 		}
 	}
 	b.WriteString("\n## Input\n\n")

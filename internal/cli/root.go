@@ -690,21 +690,14 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 		"focusConfigured":    false,
 		"criteriaConfigured": false,
 	}
-	effectivePathRules := rules.Clone(cfg.PathRules)
 	if profile != nil {
 		profileView["provider"] = profile.Provider
 		profileView["model"] = profile.Model
 		profileView["effort"] = profile.Effort
 		profileView["focusConfigured"] = strings.TrimSpace(profile.Focus) != ""
 		profileView["criteriaConfigured"] = strings.TrimSpace(profile.Criteria) != ""
-		profileView["pathRulesConfigured"] = len(profile.PathRules) > 0
-		merged, mergeErr := rules.Merge(effectivePathRules, profile.PathRules)
-		if mergeErr != nil {
-			app.fail(mergeErr)
-			return exitForError(mergeErr)
-		}
-		effectivePathRules = merged
 	}
+	effectivePathRules := rules.Clone(cfg.PathRules)
 	pathRuleViews := make([]any, 0, len(effectivePathRules))
 	for _, rule := range effectivePathRules {
 		pathRuleViews = append(pathRuleViews, map[string]any{

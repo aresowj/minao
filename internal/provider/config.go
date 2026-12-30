@@ -146,10 +146,9 @@ type Config struct {
 	Registry            *Registry
 	ProjectInstructions string `json:"-"`
 	Settings            Settings
-	// PathRules holds merged top-level trusted path-scoped review rules.
-	// Higher-precedence layers replace a same-id rule as a whole record and
-	// append new ids; selected profiles inherit these rules and may override
-	// the same ids.
+	// PathRules holds the combined top-level trusted path-scoped review rules
+	// from trusted config layers in ascending precedence. Duplicate ids are
+	// rejected rather than overridden, and profiles cannot declare rules.
 	PathRules []rules.Rule `json:"-"`
 	// Exclusions are trusted narrowing path exclusions loaded from trusted
 	// configuration and a trusted .minaoignore file. Untrusted repository files
@@ -257,8 +256,13 @@ func Load(opts LoadOptions) (Config, error) {
 		doc    *configDocument
 	}
 	var layers []configLayer
+	loadedConfigPaths := make(map[string]bool)
 
 	loadConfigFile := func(path, source string) error {
+		pathKey := cleanAbsPath(path)
+		if loadedConfigPaths[pathKey] {
+			return nil
+		}
 		doc, ok, err := readConfigDocument(path)
 		if err != nil {
 			return err
@@ -266,6 +270,7 @@ func Load(opts LoadOptions) (Config, error) {
 		if !ok {
 			return nil
 		}
+		loadedConfigPaths[pathKey] = true
 		if err := applyRegistryOverlay(reg, builtinProviders, builtinAliases, doc.Providers, doc.Aliases, source); err != nil {
 			return err
 		}
@@ -319,19 +324,19 @@ func Load(opts LoadOptions) (Config, error) {
 		return Config{}, err
 	}
 
-	// Path rules merge by id across trusted config layers: higher layers
-	// replace same-id rules in place and append new ids deterministically.
-	var mergedPathRules []rules.Rule
+	// Path rules concatenate across trusted config layers in ascending
+	// precedence. Duplicate ids fail validation instead of overriding.
+	var combinedPathRules []rules.Rule
 	for _, layer := range layers {
 		if len(layer.doc.PathRules) == 0 {
 			continue
 		}
-		mergedPathRules, err = rules.Merge(mergedPathRules, layer.doc.PathRules)
-		if err != nil {
-			return Config{}, fmt.Errorf("%s: pathRules: %w", layer.source, err)
-		}
+		combinedPathRules = append(combinedPathRules, rules.Clone(layer.doc.PathRules)...)
 	}
-	config.PathRules = mergedPathRules
+	if err := rules.ValidateEffective(combinedPathRules); err != nil {
+		return Config{}, fmt.Errorf("pathRules: %w", err)
+	}
+	config.PathRules = combinedPathRules
 
 	var exclusions []string
 	var includeUntracked *bool
@@ -456,12 +461,8 @@ func Load(opts LoadOptions) (Config, error) {
 	markExplicitSelection(opts.Explicit.Provider, opts.Explicit.Model)
 	config.Settings = mergeSettings(merged, opts.Explicit)
 	if selected := strings.TrimSpace(config.Settings.Profile); selected != "" {
-		resolved, ok := resolvedProfiles[selected]
-		if !ok {
+		if _, ok := resolvedProfiles[selected]; !ok {
 			return Config{}, fmt.Errorf("selected profile %q is not defined", selected)
-		}
-		if err := validateEffectiveProfilePathRules(config.PathRules, resolved); err != nil {
-			return Config{}, fmt.Errorf("selected profile %q: pathRules: %w", selected, err)
 		}
 	}
 
@@ -534,26 +535,8 @@ func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
 		out.Sources = append(out.Sources, "explicit")
 	}
 	out.Settings = normalized
-	if selected := strings.TrimSpace(out.Settings.Profile); selected != "" {
-		profile, err := out.resolveProfileSelection(selected)
-		if err != nil {
-			return Config{}, err
-		}
-		if profile != nil {
-			if err := validateEffectiveProfilePathRules(out.PathRules, *profile); err != nil {
-				return Config{}, fmt.Errorf("selected profile %q: pathRules: %w", selected, err)
-			}
-		}
-	}
 	out.providerFromProfile = providerFromProfile
 	return out, nil
-}
-
-func validateEffectiveProfilePathRules(base []rules.Rule, profile ResolvedProfile) error {
-	if _, err := rules.Merge(base, profile.PathRules); err != nil {
-		return err
-	}
-	return nil
 }
 
 // LoadDefault returns the embedded defaults with no personal or project

@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	// MaxRulesPerList bounds rules declared in one config layer or profile.
+	// MaxRulesPerList bounds rules declared in one trusted config document.
 	MaxRulesPerList = 32
-	// MaxEffectiveRules bounds a merged base+profile rule set.
+	// MaxEffectiveRules bounds the combined trusted rule list across layers.
 	MaxEffectiveRules = 64
 	// MaxPatternsPerRule bounds both include and exclude path pattern lists.
 	MaxPatternsPerRule = 16
@@ -26,9 +26,6 @@ const (
 	MaxRuleIDBytes = 64
 	// MaxInstructionsRunes bounds one rule's trusted review instructions.
 	MaxInstructionsRunes = 4096
-	// maxMatchedChangesPerRule bounds retained hit details per matched rule.
-	// Matching still checks every change; preview only needs the first labels.
-	maxMatchedChangesPerRule = 64
 )
 
 // Rule is one trusted path-scoped review rule. Paths are repository-relative
@@ -51,10 +48,13 @@ type Change struct {
 	OldPath string
 }
 
-// Matched is one applicable rule and the changed entries that matched it.
-type Matched struct {
-	Rule    Rule
-	Changes []Change
+func cloneRule(rule Rule) Rule {
+	return Rule{
+		ID:           rule.ID,
+		Paths:        append([]string(nil), rule.Paths...),
+		ExcludePaths: append([]string(nil), rule.ExcludePaths...),
+		Instructions: rule.Instructions,
+	}
 }
 
 // Clone returns a defensive copy of a rule list.
@@ -64,12 +64,7 @@ func Clone(list []Rule) []Rule {
 	}
 	out := make([]Rule, len(list))
 	for i, rule := range list {
-		out[i] = Rule{
-			ID:           rule.ID,
-			Paths:        append([]string(nil), rule.Paths...),
-			ExcludePaths: append([]string(nil), rule.ExcludePaths...),
-			Instructions: rule.Instructions,
-		}
+		out[i] = cloneRule(rule)
 	}
 	return out
 }
@@ -80,10 +75,10 @@ func ValidateList(list []Rule) error {
 	return validateRuleList(list, MaxRulesPerList, "pathRules")
 }
 
-// ValidateEffective verifies an already-merged effective rule list, such as
-// merged config layers, inherited profile rules, or the matched rules passed
-// to prompt composition. It allows up to MaxEffectiveRules (64) rules while
-// still enforcing valid rules and unique ids.
+// ValidateEffective verifies an already-combined effective rule list, such as
+// merged trusted config layers or the matched rules passed to prompt
+// composition. It allows up to MaxEffectiveRules (64) rules while still
+// enforcing valid rules and unique ids.
 func ValidateEffective(list []Rule) error {
 	return validateRuleList(list, MaxEffectiveRules, "effective pathRules")
 }
@@ -225,35 +220,6 @@ func validateInstructions(id, instructions string) error {
 	return nil
 }
 
-// Merge layers overlay on base deterministically. A rule with an existing ID
-// replaces that base rule in its original slot as a whole; new IDs append in
-// overlay declaration order. Both inputs are validated first.
-func Merge(base, overlay []Rule) ([]Rule, error) {
-	if err := ValidateEffective(base); err != nil {
-		return nil, err
-	}
-	if err := ValidateList(overlay); err != nil {
-		return nil, err
-	}
-	out := Clone(base)
-	index := make(map[string]int, len(out)+len(overlay))
-	for i, rule := range out {
-		index[rule.ID] = i
-	}
-	for _, rule := range Clone(overlay) {
-		if i, exists := index[rule.ID]; exists {
-			out[i] = rule
-			continue
-		}
-		index[rule.ID] = len(out)
-		out = append(out, rule)
-	}
-	if len(out) > MaxEffectiveRules {
-		return nil, fmt.Errorf("effective pathRules must contain at most %d rules", MaxEffectiveRules)
-	}
-	return out, nil
-}
-
 type compiledPattern struct {
 	segments []string
 }
@@ -264,7 +230,6 @@ type compiledRule struct {
 }
 
 type compiledChange struct {
-	change     Change
 	path       []string
 	oldPath    []string
 	hasPath    bool
@@ -289,7 +254,7 @@ func compileRule(rule Rule) (compiledRule, bool) {
 }
 
 func compileChange(change Change) compiledChange {
-	out := compiledChange{change: change}
+	var out compiledChange
 	if segments, ok := splitMatchPath(change.Path); ok {
 		out.path = segments
 		out.hasPath = true
@@ -339,50 +304,34 @@ func (r compiledRule) matchesChange(change compiledChange) bool {
 	return false
 }
 
-// Match evaluates rules in order against changed entries. Rules without a
-// matching path are omitted; retained changed entries are preserved in source
-// order up to the internal per-rule preview bound. A rule matches when either
-// the current path or the old path (rename/copy) satisfies its include
-// patterns and does not satisfy its exclude patterns. Patterns and paths are
-// validated and split once per call rather than per rule/path pair.
-func Match(rules []Rule, changes []Change) []Matched {
-	if len(rules) == 0 || len(changes) == 0 {
+// Match evaluates the trusted rule list in order against changed entries and
+// returns the rules that apply, without retaining per-hit change details. A
+// rule matches when either the current path or the old path (rename/copy)
+// satisfies its include patterns and does not satisfy its exclude patterns.
+// Patterns and paths are validated and split once per call rather than per
+// rule/path pair.
+func Match(list []Rule, changes []Change) []Rule {
+	if len(list) == 0 || len(changes) == 0 {
 		return nil
 	}
 	compiledChanges := make([]compiledChange, len(changes))
 	for i, change := range changes {
 		compiledChanges[i] = compileChange(change)
 	}
-	var matched []Matched
-	for _, rule := range rules {
+	var matched []Rule
+	for _, rule := range list {
 		compiled, ok := compileRule(rule)
 		if !ok {
 			continue
 		}
-		var hits []Change
 		for _, change := range compiledChanges {
-			if !compiled.matchesChange(change) {
-				continue
-			}
-			hits = append(hits, change.change)
-			if len(hits) >= maxMatchedChangesPerRule {
+			if compiled.matchesChange(change) {
+				matched = append(matched, cloneRule(rule))
 				break
 			}
 		}
-		if len(hits) > 0 {
-			matched = append(matched, Matched{Rule: rule, Changes: hits})
-		}
 	}
 	return matched
-}
-
-// ChangeMatches reports whether one changed entry matches rule.Path.
-func ChangeMatches(rule Rule, change Change) bool {
-	compiled, ok := compileRule(rule)
-	if !ok {
-		return false
-	}
-	return compiled.matchesChange(compileChange(change))
 }
 
 // MatchPath reports whether a repository-relative slash path matches a
@@ -467,28 +416,19 @@ func matchSegment(pattern, segment string) bool {
 // RenderTrustedMarkdown renders applicable rules as trusted instruction text.
 // Only validated rule IDs and instructions are emitted; untrusted target paths
 // are intentionally never interpolated into the trusted prompt or config text.
-func RenderTrustedMarkdown(matched []Matched) string {
-	if len(matched) == 0 {
+func RenderTrustedMarkdown(applicable []Rule) string {
+	if len(applicable) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	for i, item := range matched {
+	for i, rule := range applicable {
 		if i > 0 {
 			b.WriteString("\n\n")
 		}
 		b.WriteString("### Rule `")
-		b.WriteString(item.Rule.ID)
+		b.WriteString(rule.ID)
 		b.WriteString("`\n\n")
-		b.WriteString(strings.TrimSpace(item.Rule.Instructions))
+		b.WriteString(strings.TrimSpace(rule.Instructions))
 	}
 	return b.String()
-}
-
-// RenderRulesMarkdown renders applicable rules from a plain rule slice.
-func RenderRulesMarkdown(applicable []Rule) string {
-	matched := make([]Matched, 0, len(applicable))
-	for _, rule := range applicable {
-		matched = append(matched, Matched{Rule: rule})
-	}
-	return RenderTrustedMarkdown(matched)
 }

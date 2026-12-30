@@ -21,10 +21,10 @@ overlay that sets only one clears the lower layer's other field: a
 `provider`-only override falls back to that provider's default model, and a
 `model`-only override infers the provider from the model. `modelOptions` merge
 per selector and per provider key, so a higher layer replaces only the entries
-it names. Top-level `pathRules` merge by `id`: a higher layer replaces the
-same-id rule as a whole in its original position and appends new ids in
-declaration order. Higher-precedence trusted layers replace `permissions` as a
-whole when specified.
+it names. Top-level `pathRules` concatenate across trusted layers in ascending
+precedence order; duplicate ids are rejected instead of overriding a lower
+layer. Higher-precedence trusted layers replace `permissions` as a whole when
+specified.
 
 Version 2 config documents also accept named `profiles` and a selected
 `profile`. Profile definitions merge by name as **whole records**: a
@@ -335,8 +335,8 @@ Profile fields:
   approval to `comment`; `fail` rejects the review as an `incomplete` error so
   incomplete, legacy, or partly-inspected work cannot be reported as a
   successful review. Neither mode can approve incomplete evidence.
-- Profiles cannot declare executable hooks, command paths, endpoints,
-  credentials, or permission/capability changes.
+- Profiles cannot declare `pathRules`, executable hooks, command paths,
+  endpoints, credentials, or permission/capability changes.
 
 `ResolveProfile(registry, profile)` validates/canonicalizes a profile and
 returns a defensive `ResolvedProfile`; `ResolveRouting(registry, profile)`
@@ -405,10 +405,12 @@ overrides are `--shell-mode` and repeatable `--allow-shell`.
 
 ### Path-specific review rules (version 2)
 
-Trusted version 2 configuration and named profiles may declare declarative
-path-scoped review standards in `pathRules`. Rules can target modules,
-languages, sensitive directories, tests, migrations, or any other repository
-layout without adding executable code or arbitrary configuration:
+Trusted version 2 configuration may declare declarative path-scoped review
+standards in top-level `pathRules`. Rules can target modules, languages,
+sensitive directories, tests, migrations, or any other repository layout
+without adding executable code or arbitrary configuration. Named profiles
+cannot declare `pathRules`; rule selection is independent of the selected
+profile.
 
 ```json
 {
@@ -426,38 +428,11 @@ layout without adding executable code or arbitrary configuration:
       "instructions": "Check error wrapping, context cancellation, and goroutine cleanup."
     },
     {
-      "id": "migrations",
-      "paths": ["db/migrations/**"],
-      "instructions": "Require forward-only migrations with explicit backfills and rollback safety."
-    },
-    {
-      "id": "tests",
-      "paths": ["**/*_test.go", "tests/**"],
-      "instructions": "Check for focused regression tests for each changed behavior."
-    },
-    {
       "id": "sensitive-automation",
       "paths": [".github/workflows/**", "internal/auth/**"],
       "instructions": "Review privilege boundaries, secret handling, and trusted-input validation."
     }
-  ],
-  "profile": "security",
-  "profiles": {
-    "security": {
-      "pathRules": [
-        {
-          "id": "sensitive-automation",
-          "paths": [".github/workflows/**", "internal/auth/**", "infra/**"],
-          "instructions": "Review privilege boundaries, secret handling, and trusted-input validation with extra scrutiny."
-        },
-        {
-          "id": "security-tests",
-          "paths": ["**/security/**/*_test.go"],
-          "instructions": "Check that security regression tests cover both allow and deny paths."
-        }
-      ]
-    }
-  }
+  ]
 }
 ```
 
@@ -477,28 +452,25 @@ Rule fields are exact; unknown fields are rejected:
 - `instructions` (required): bounded trusted review guidance, 1–4096
   characters, valid UTF-8, no NUL or control characters except tab/newline.
 
-Inheritance and deterministic precedence:
+One trusted rule list:
 
-1. Config layers merge top-level `pathRules` in ascending precedence (personal
-   then trusted project/policy config). Within one layer, duplicate ids are
-   rejected. A higher layer replaces the same `id` as a whole record while
-   keeping its position; new ids append in declaration order.
-2. A selected profile **inherits** every top-level rule. Its own `pathRules`
-   override matching ids as whole records in place and append new ids in
-   declaration order. Profile rules apply only when that profile is selected.
-3. Applicable rules are evaluated and emitted in that effective order. Up to
-   32 rules are accepted per config layer/profile and up to 64 effective rules
-   after inheritance; exceeding a bound fails validation, including when a
-   selected profile's rules are merged with top-level rules during config load
-   or selection and when the engine constructs or resolves a profile.
+1. Each trusted config document may declare up to 32 rules with unique ids.
+2. Trusted layers concatenate their top-level rules in ascending precedence
+   (personal then trusted project/policy config), preserving declaration order.
+   Duplicate ids across layers are rejected rather than overridden, and the
+   combined effective list accepts at most 64 rules. Loading the same config
+   path twice counts once.
+3. Selected profiles never inherit, add, or override path rules; profile
+   documents containing `pathRules` are rejected as unknown fields.
 
-Matching uses bounded structured changed-path metadata collected from Git,
-never target-provided instructions or config; Git collections over the
-10000-entry metadata bound are truncated and discarded invalid entries are
-recorded as limitations. A rule applies when any changed file matches one of
-its `paths` (and not `excludePaths`). For renames, both the
-destination and old path are matched, so moving a file into or out of a
-sensitive directory triggers that directory's rules. Any Git-reported copy
+Matching uses one shared matcher over bounded structured changed-path metadata
+collected from Git, never target-provided instructions or config. Git
+collections over the 10000-entry metadata bound are truncated, paths longer
+than 4096 bytes or with invalid statuses are omitted, and every omission is
+recorded as a limitation rather than failing review. A rule applies when any
+changed file matches one of its `paths` (and not `excludePaths`). For renames,
+both the destination and old path are matched, so moving a file into or out of
+a sensitive directory triggers that directory's rules. Any Git-reported copy
 entry carrying an old path is matched the same way, but Git collection
 currently requests rename detection only (`-M`), not copy detection (`-C` or
 `--find-copies-harder`); a copied file without a Git-reported source path is
@@ -516,18 +488,18 @@ the `minao-review` structured output schema, finding-location validation
 against the collected changed files and diff scope, or trusted profile result
 gates such as `blockingSeverity` and `incompleteReview`. The final verdict,
 canonical Markdown, and machine result are always produced from the validated
-structured result and trusted policy. CLI `--dry-run` identifies
-applicable rule ids and matched changed paths in its safe preview
-(`path_rules` in JSON; an Applicable Path Rules section in Markdown) without
-exposing rule instructions. `config show` similarly reports rule metadata and
-instruction byte counts only. GitHub Actions resolves the same rules during
-`prepare`/`execute` from identical bounded changed-path metadata, reports
-metadata omission/truncation limitations in prepare results and review context,
-and includes applicable rules in the Claude composite action prompt; the PR
-checkout's `.minao/config.json` is never read in CI, so only the separate
-`--policy-root` config can define repository rules. Local runs require
-explicit `MINAO_TRUST_PROJECT_CONFIG=true` or a separate `MINAO_TRUSTED_ROOT`,
-exactly like profiles and project instructions.
+structured result and trusted policy. CLI `--dry-run` identifies applicable
+rule ids only in its safe preview (`path_rules` in JSON; an Applicable Path
+Rules section in Markdown) without exposing rule instructions or per-hit
+matched paths. `config show` similarly reports rule metadata and instruction
+byte counts only. GitHub Actions resolves the same rules during
+`prepare`/`execute`/`resume` from identical bounded changed-path metadata
+through the shared matcher, reports metadata omission/truncation limitations
+in prepare results and review context, and includes applicable rules in the
+Claude composite action prompt; the PR checkout's `.minao/config.json` is never
+read in CI, so only the separate `--policy-root` config can define repository
+rules. Local runs require explicit `MINAO_TRUST_PROJECT_CONFIG=true` or a
+separate `MINAO_TRUSTED_ROOT`, exactly like profiles and project instructions.
 
 Rules are policy text only: they cannot declare shell commands, hooks,
 permissions, providers, endpoints, binaries, credentials, or executable

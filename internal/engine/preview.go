@@ -42,12 +42,10 @@ type PreviewCandidate struct {
 	Model    string `json:"model"`
 }
 
-// PreviewPathRule identifies one applicable trusted path rule without exposing
-// its instructions. MatchedPaths names the specific changed paths that
-// triggered the rule, sanitized and bounded.
+// PreviewPathRule identifies one applicable trusted path rule by id without
+// exposing its instructions or per-hit changed-path details.
 type PreviewPathRule struct {
-	ID           string   `json:"id"`
-	MatchedPaths []string `json:"matched_paths,omitempty"`
+	ID string `json:"id"`
 }
 
 // PreviewLimits reports the effective bounded run limits for a preview.
@@ -85,7 +83,7 @@ type AttachmentPreview struct {
 	SHA256    string `json:"sha256,omitempty"`
 }
 
-func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile, matchedRules []rules.Matched) Preview {
+func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile, matchedRules []rules.Rule) Preview {
 	digest := sha256.Sum256([]byte(composed))
 	timeout := previewTimeoutSeconds(route.TimeoutSeconds, profile)
 	preview := Preview{
@@ -143,36 +141,15 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 	return preview
 }
 
-func previewPathRules(matched []rules.Matched) []PreviewPathRule {
-	if len(matched) == 0 {
+func previewPathRules(applicable []rules.Rule) []PreviewPathRule {
+	if len(applicable) == 0 {
 		return nil
 	}
-	out := make([]PreviewPathRule, 0, len(matched))
-	for _, item := range matched {
-		entry := PreviewPathRule{ID: item.Rule.ID}
-		seen := make(map[string]bool)
-		for _, change := range item.Changes {
-			label := previewChangeLabel(change)
-			if label == "" || seen[label] {
-				continue
-			}
-			seen[label] = true
-			entry.MatchedPaths = append(entry.MatchedPaths, label)
-			if len(entry.MatchedPaths) >= 8 {
-				break
-			}
-		}
-		out = append(out, entry)
+	out := make([]PreviewPathRule, 0, len(applicable))
+	for _, rule := range applicable {
+		out = append(out, PreviewPathRule{ID: rule.ID})
 	}
 	return out
-}
-
-func previewChangeLabel(change rules.Change) string {
-	label := safeLabel(change.Path)
-	if change.OldPath != "" && change.OldPath != change.Path {
-		label = truncateLabel(safeLabel(change.OldPath)+" -> "+label, 200)
-	}
-	return label
 }
 
 func previewProfileName(profile *effectiveProfile) string {

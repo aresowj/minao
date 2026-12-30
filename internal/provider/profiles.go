@@ -7,8 +7,6 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/aresowj/minao/internal/rules"
 )
 
 const (
@@ -44,9 +42,9 @@ const (
 
 // ReviewProfile is one named, trusted review profile record. Profiles select a
 // provider/model/effort, optional ordered fallback candidates, trusted focus
-// and criteria text, inherited path-scoped review rules, and bounded attempt
-// time limits. They never declare executable hooks, binaries, endpoints,
-// credentials, or permission changes.
+// and criteria text, and bounded attempt time limits. They never declare
+// executable hooks, binaries, endpoints, credentials, path rules, or
+// permission changes.
 type ReviewProfile struct {
 	Provider              string          `json:"provider,omitempty"`
 	Model                 string          `json:"model,omitempty"`
@@ -54,7 +52,6 @@ type ReviewProfile struct {
 	FallbackList          []FallbackEntry `json:"fallbackList,omitempty"`
 	Focus                 string          `json:"focus,omitempty"`
 	Criteria              string          `json:"criteria,omitempty"`
-	PathRules             []rules.Rule    `json:"pathRules,omitempty"`
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
@@ -80,7 +77,6 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		FallbackList          []FallbackEntry `json:"fallbackList"`
 		Focus                 string          `json:"focus"`
 		Criteria              json.RawMessage `json:"criteria"`
-		PathRules             []rules.Rule    `json:"pathRules"`
 		MaxAttempts           int             `json:"maxAttempts"`
 		AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds"`
 		TotalBudgetSeconds    int             `json:"totalBudgetSeconds"`
@@ -133,7 +129,6 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 		FallbackList:          fields.FallbackList,
 		Focus:                 fields.Focus,
 		Criteria:              criteria,
-		PathRules:             rules.Clone(fields.PathRules),
 		MaxAttempts:           fields.MaxAttempts,
 		AttemptTimeoutSeconds: fields.AttemptTimeoutSeconds,
 		TotalBudgetSeconds:    fields.TotalBudgetSeconds,
@@ -147,7 +142,6 @@ func (p *ReviewProfile) UnmarshalJSON(data []byte) error {
 // empty fallback list distinct from an omitted list.
 func (p ReviewProfile) Clone() ReviewProfile {
 	p.FallbackList = cloneFallbackEntries(p.FallbackList)
-	p.PathRules = rules.Clone(p.PathRules)
 	return p
 }
 
@@ -167,7 +161,6 @@ type ResolvedProfile struct {
 	FallbackExplicit      bool            `json:"fallbackExplicit,omitempty"`
 	Focus                 string          `json:"focus,omitempty"`
 	Criteria              string          `json:"criteria,omitempty"`
-	PathRules             []rules.Rule    `json:"pathRules,omitempty"`
 	MaxAttempts           int             `json:"maxAttempts,omitempty"`
 	AttemptTimeoutSeconds int             `json:"attemptTimeoutSeconds,omitempty"`
 	TotalBudgetSeconds    int             `json:"totalBudgetSeconds,omitempty"`
@@ -178,7 +171,6 @@ type ResolvedProfile struct {
 // Clone returns a defensive copy of p.
 func (p ResolvedProfile) Clone() ResolvedProfile {
 	p.FallbackList = cloneFallbackEntries(p.FallbackList)
-	p.PathRules = rules.Clone(p.PathRules)
 	return p
 }
 
@@ -215,9 +207,6 @@ func (c *Config) SelectedProfile() (ResolvedProfile, bool, error) {
 	}
 	if profile == nil {
 		return ResolvedProfile{}, false, nil
-	}
-	if err := validateEffectiveProfilePathRules(c.PathRules, *profile); err != nil {
-		return ResolvedProfile{}, false, fmt.Errorf("selected profile %q: pathRules: %w", name, err)
 	}
 	return profile.Clone(), true, nil
 }
@@ -293,9 +282,6 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 	}
 	if utf8.RuneCountInString(profile.Criteria) > MaxProfileCriteriaBytes || strings.ContainsRune(profile.Criteria, '\x00') {
 		return ResolvedProfile{}, fmt.Errorf("profile criteria is too long or invalid")
-	}
-	if err := rules.ValidateList(profile.PathRules); err != nil {
-		return ResolvedProfile{}, err
 	}
 	maxAttempts := profile.MaxAttempts
 	if maxAttempts == 0 {
@@ -387,7 +373,6 @@ func ResolveProfile(reg *Registry, profile ReviewProfile) (ResolvedProfile, erro
 		FallbackExplicit:      fallbackExplicit,
 		Focus:                 profile.Focus,
 		Criteria:              profile.Criteria,
-		PathRules:             rules.Clone(profile.PathRules),
 		MaxAttempts:           maxAttempts,
 		AttemptTimeoutSeconds: attemptTimeout,
 		TotalBudgetSeconds:    totalBudget,
