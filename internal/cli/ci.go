@@ -71,7 +71,6 @@ debounce flags:
 execute/resume flags:
   --step-budget <seconds> Wall-clock budget for the failover chain.
   --timeout <seconds>     Override the per-attempt timeout.
-  --evidence <path>       Repeatable lint/test/SARIF evidence file (bounded).
 resume flags:
   --execution-file <path> Claude Action execution transcript path.
   --action-outcome <s>    success|failure|timeout|canceled.
@@ -124,13 +123,11 @@ func runCI(ctx context.Context, app *App, args []string) int {
 type ciFlagSpec struct {
 	values map[string]bool
 	bools  map[string]bool
-	lists  map[string]bool
 }
 
 type ciArgs struct {
 	values           map[string]string
 	bools            map[string]bool
-	lists            map[string][]string
 	githubOutput     bool
 	githubOutputPath string
 }
@@ -139,7 +136,6 @@ func parseCIArgs(args []string, spec ciFlagSpec) (ciArgs, error) {
 	parsed := ciArgs{
 		values: make(map[string]string),
 		bools:  make(map[string]bool),
-		lists:  make(map[string][]string),
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -187,12 +183,6 @@ func parseCIArgs(args []string, spec ciFlagSpec) (ciArgs, error) {
 				return ciArgs{}, err
 			}
 			parsed.values[name] = value
-		case spec.lists[name]:
-			value, err := flagValue(args, &i, name, inline, hasEq)
-			if err != nil {
-				return ciArgs{}, err
-			}
-			parsed.lists[name] = append(parsed.lists[name], value)
 		default:
 			return ciArgs{}, fmt.Errorf("unknown flag --%s", name)
 		}
@@ -366,7 +356,6 @@ func commonCISpec() ciFlagSpec {
 			"job-status": true, "reason": true, "exit-code": true, "step-budget": true, "timeout": true,
 		},
 		bools: map[string]bool{"json": true, "resolve-head": true, "repo-context": true},
-		lists: map[string]bool{"evidence": true},
 	}
 }
 
@@ -578,12 +567,6 @@ func runCIRun(ctx context.Context, app *App, args []string, resume bool) int {
 	if strings.TrimSpace(workspace) == "" {
 		workspace = app.WorkDir()
 	}
-	for i, evidencePath := range parsed.lists["evidence"] {
-		if strings.TrimSpace(evidencePath) == "" || strings.ContainsRune(evidencePath, '\x00') {
-			app.fail(fmt.Errorf("--evidence[%d] is empty or contains NUL", i))
-			return ExitInvalid
-		}
-	}
 	req := ci.RunRequest{
 		StateDir:        app.ciStateDir(parsed),
 		TrustedRoot:     app.ciValue(parsed, "trusted-root", "MINAO_TRUSTED_BUNDLE"),
@@ -594,7 +577,6 @@ func runCIRun(ctx context.Context, app *App, args []string, resume bool) int {
 		ExecutionFile:   parsed.values["execution-file"],
 		ActionOutcome:   parsed.values["action-outcome"],
 		ActionExitCode:  actionExitCode,
-		Evidence:        append([]string(nil), parsed.lists["evidence"]...),
 	}
 	runner := app.ciRunner()
 	var result ci.RunResult

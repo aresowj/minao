@@ -3,7 +3,6 @@ package repoctx
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -75,96 +74,6 @@ func (s repoContextInput) Collect(ctx context.Context, request review.ReviewRequ
 	}
 	result.Append(&collected)
 	return collected, validateContext(collected)
-}
-
-// CommitsFunc returns pinned branch commits for a review range.
-type CommitsFunc func(context.Context) ([]Commit, bool, error)
-
-// Commit is one bounded commit summary captured from a pinned range.
-type Commit struct {
-	SHA     string
-	Subject string
-}
-
-// PinnedOptions configures pinned PR and branch context wrapping. All
-// revisions must already be resolved immutable commit IDs by the caller.
-type PinnedOptions struct {
-	Title      string
-	TitleLabel string
-	Intent     *PRIntent
-	BaseSHA    string
-	HeadSHA    string
-	Commits    CommitsFunc
-}
-
-// WrapPinned appends pinned PR title/intent/linked requirements and bounded
-// branch commit summaries to a source. Configuration metadata is untrusted
-// text, and failures degrade to explicit limitations except cancellation.
-func WrapPinned(base review.InputSource, opts PinnedOptions) review.InputSource {
-	return pinnedInput{base: base, opts: opts}
-}
-
-type pinnedInput struct {
-	base review.InputSource
-	opts PinnedOptions
-}
-
-func (s pinnedInput) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
-	if s.base == nil {
-		return review.ReviewContext{}, review.WrapError(review.ClassInternal, "repoctx.pinned", fmt.Errorf("base input source is nil"))
-	}
-	collected, err := s.base.Collect(ctx, request)
-	if err != nil {
-		return review.ReviewContext{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return review.ReviewContext{}, review.WrapError(review.ErrorClassOf(err), "repoctx.pinned", err)
-	}
-	label := strings.TrimSpace(s.opts.TitleLabel)
-	if label == "" {
-		label = "pr:title"
-	}
-	if title := truncateUTF8Bytes(sanitizeOneLine(s.opts.Title), MaxPRTitleBytes); title != "" {
-		collected.Text = append(collected.Text, review.LabeledText{Label: label, Text: title})
-	}
-	if s.opts.Intent != nil {
-		collected.Text = append(collected.Text, s.opts.Intent.Blocks()...)
-		collected.Limitations = append(collected.Limitations, s.opts.Intent.LimitationsList()...)
-	}
-	if s.opts.Commits != nil && strings.TrimSpace(s.opts.BaseSHA) != "" && strings.TrimSpace(s.opts.HeadSHA) != "" {
-		commits, truncated, err := s.opts.Commits(ctx)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return review.ReviewContext{}, review.WrapError(review.ErrorClassOf(ctxErr), "repoctx.pinned", ctxErr)
-			}
-			collected.Limitations = append(collected.Limitations, limitationMessage("branch commit context unavailable", err))
-		} else if len(commits) > 0 {
-			collected.Text = append(collected.Text, BranchCommitsBlock(s.opts.BaseSHA, s.opts.HeadSHA, commits, truncated))
-			if truncated {
-				collected.Limitations = append(collected.Limitations, "branch commit context was truncated; later commits may be missing")
-			}
-		}
-	}
-	return collected, validateContext(collected)
-}
-
-// BranchCommitsBlock renders bounded commit summaries from a pinned range.
-func BranchCommitsBlock(baseSHA, headSHA string, commits []Commit, truncated bool) review.LabeledText {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Pinned branch commit range: %s..%s\n", truncateUTF8Bytes(sanitizeOneLine(baseSHA), 80), truncateUTF8Bytes(sanitizeOneLine(headSHA), 80))
-	b.WriteString("Commits (newest first):\n")
-	for _, commit := range commits {
-		sha := truncateUTF8Bytes(sanitizeOneLine(commit.SHA), 16)
-		subject := truncateUTF8Bytes(sanitizeOneLine(commit.Subject), 240)
-		if subject == "" {
-			subject = "(no subject)"
-		}
-		fmt.Fprintf(&b, "- %s %s\n", sha, subject)
-	}
-	if truncated {
-		b.WriteString("[... more commits omitted ...]\n")
-	}
-	return review.LabeledText{Label: "git:commits", Text: strings.TrimRight(b.String(), "\n")}
 }
 
 func limitationMessage(prefix string, err error) string {

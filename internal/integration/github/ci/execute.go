@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/aresowj/minao/internal/engine"
-	"github.com/aresowj/minao/internal/input/evidence"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
@@ -165,22 +164,6 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
 				return gitinput.NewCommitTree(ctx, snapshot.Dir(), source.scope.HeadSHA)
 			})
-	}
-	engineSource = repoctx.WrapPinned(engineSource, repoctx.PinnedOptions{
-		Title:   state.Title,
-		Intent:  state.PRIntent,
-		BaseSHA: source.scope.BaseSHA,
-		HeadSHA: source.scope.HeadSHA,
-		Commits: func(ctx context.Context) ([]repoctx.Commit, bool, error) {
-			return gitinput.BranchCommits(ctx, snapshot.Dir(), source.scope.BaseSHA, source.scope.HeadSHA, 20)
-		},
-	})
-	if len(req.Evidence) > 0 {
-		engineSource = evidence.Wrap(engineSource, evidence.Options{
-			Paths:        append([]string(nil), req.Evidence...),
-			ChangedFiles: append([]string(nil), source.scope.Changes.Files...),
-			Root:         state.Workspace,
-		})
 	}
 
 	// Validate any action-mode fix checkout target before running.

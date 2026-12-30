@@ -57,9 +57,6 @@ func (w *Widget) Render() string { return w.Name }
 		t.Fatalf("Prepare: %v", err)
 	}
 	defer prepared.Close()
-	if len(prepared.ChangedFiles) != 1 || prepared.ChangedFiles[0] != "internal/widget/widget.go" {
-		t.Fatalf("changed files = %v", prepared.ChangedFiles)
-	}
 	collected, err := prepared.Source.Collect(context.Background(), prepared.Request)
 	if err != nil {
 		t.Fatalf("Collect: %v", err)

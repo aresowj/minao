@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -403,7 +404,11 @@ func (c *collector) extractSnippet(ctx context.Context, fm *fileMatch) snippetRe
 	if err != nil || tooLarge || !validText(data) {
 		return snippetResult{lines: []string{"(file content unavailable)"}}
 	}
-	lines := splitSourceLines(data)
+	redactedText, changed := privacy.RedactContent(string(data))
+	if changed {
+		c.addLimitation(fmt.Sprintf("redacted sensitive content in repository context file %q", fm.path))
+	}
+	lines := splitSourceLines([]byte(redactedText))
 	if len(lines) == 0 {
 		return snippetResult{}
 	}

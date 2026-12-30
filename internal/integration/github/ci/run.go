@@ -203,7 +203,6 @@ type RunRequest struct {
 	ExecutionFile   string
 	ActionOutcome   string
 	ActionExitCode  int
-	Evidence        []string
 }
 
 // RunResult is the safe summary returned by execute/resume.

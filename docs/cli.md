@@ -73,9 +73,19 @@ Review flags:
 - `--format json|markdown`: output format (default `markdown`).
 - `--dry-run`: render a content-free preview and stop before any model call,
   authentication requirement, target setup, or publication. Cannot be combined
-  with `--publish` or `--fix`.
+  with `--publish` or `--fix`. Preview input lists every labeled block
+  (including `repo:*` and `repo:coverage`) and collection limitations without
+  exposing block contents.
 - `--preview-files`: with `--dry-run`, opt into bounded, escaped, redacted
   previews of collected text blocks. Without it previews remain content-free.
+- `--repo-context`: explicitly opt in to bounded related repository context for
+  `--changes`, `--staged`, `--base`, and `--pr` (also enabled by the trusted
+  environment variable `MINAO_REPO_CONTEXT=true`). The context includes
+  nearby test files and matching config/schema excerpts as untrusted labeled
+  text so text-only backends receive the same context. `--staged` context is
+  read from the Git index only and never from the dirty checkout; `--base` and
+  `--pr` context is pinned to resolved commit IDs. Default is off to avoid
+  expanding local file sharing.
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
 - `--publish`: explicitly publish a PR review and separate status comment.
@@ -106,12 +116,18 @@ are not fix-capable fail with an unavailable-capability exit.
 Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use
 private snapshots with hook isolation, scrubbed OpenCode project config, and
-cleanup on success, failure, timeout, or cancellation. All input modes apply
-the same sensitive path/content filtering before material reaches a provider;
-trusted `exclusions` and `.minaoignore` policy are read only from trusted
-configuration roots. Filtered material keeps line structure for structured
-location validation, and privacy limitations enter the same final verdict
-gates, so withheld or redacted evidence cannot yield an approval.
+cleanup on success, failure, timeout, or cancellation. Clean local Git scopes
+(`--changes`, `--staged`, `--base`) return an explicit skipped result without
+invoking a backend or creating a snapshot. Clean PR scopes with no reviewable
+files also skip without invoking a backend; PR and CI preparation create an
+isolated snapshot to resolve scope and close it on the skip path. All input
+modes apply the same sensitive path/content filtering before material reaches a
+provider; trusted `exclusions` and `.minaoignore` policy are read only from
+trusted configuration roots. Filtered material keeps line structure for
+structured location validation, and privacy limitations enter the same final
+verdict gates, so withheld or redacted evidence cannot yield an approval. See
+[inputs and repository context](inputs.md#repository-context) for collection
+bounds, privacy, and coverage reporting.
 
 ### doctor
 
@@ -186,6 +202,11 @@ content):
   overrides `MINAO_CLAUDE_BINARY`, `MINAO_OPENCODE_BINARY`,
   `MINAO_CODEX_BINARY`. Fresh OpenCode installs use the pinned versions in
   the trusted registry and isolated per-run prefixes.
+- Repository context: `MINAO_REPO_CONTEXT=true` is the trusted opt-in used by
+  CLI review and `ci prepare` (equivalent to `--repo-context`); it shares
+  bounded nearby tests and related config/schema context beyond the diff. The
+  reference workflow passes `vars.MINAO_REPO_CONTEXT` only as this explicit
+  opt-in.
 - Credentials: only environment variable **names** declared by the selected
   trusted provider entry (for example `OPENCODE_API_KEY`,
   `COMMANDCODE_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`,

@@ -252,64 +252,6 @@ func (t *WorktreeTree) Read(ctx context.Context, filePath string, maxBytes int64
 	return data, false, nil
 }
 
-// BranchCommits returns bounded commit summaries between pinned base and head
-// commits. It resolves both revisions to immutable OIDs first.
-func BranchCommits(ctx context.Context, repoDir, base, head string, limit int) ([]repoctx.Commit, bool, error) {
-	const op = "git.BranchCommits"
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	r, err := openRepo(ctx, repoDir)
-	if err != nil {
-		return nil, false, err
-	}
-	baseOID, err := r.resolveCommit(ctx, op, base)
-	if err != nil {
-		return nil, false, err
-	}
-	headOID, err := r.resolveCommit(ctx, op, head)
-	if err != nil {
-		return nil, false, err
-	}
-	if baseOID == headOID {
-		return nil, false, nil
-	}
-	args := []string{
-		"log", "--no-color", "--no-decorate", "--no-merges",
-		fmt.Sprintf("--max-count=%d", limit+1),
-		"--format=%H%x09%s",
-		baseOID + ".." + headOID,
-	}
-	out, truncatedBytes, err := r.execLimited(ctx, op, 64*1024, args...)
-	if err != nil {
-		return nil, false, err
-	}
-	var commits []repoctx.Commit
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		sha, subject, ok := strings.Cut(line, "\t")
-		if !ok {
-			sha, subject = line, ""
-		}
-		sha = strings.TrimSpace(sha)
-		if !validOID(sha) {
-			continue
-		}
-		subject = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(subject, "\r", " "), "\n", " "))
-		commits = append(commits, repoctx.Commit{SHA: strings.ToLower(sha), Subject: subject})
-		if len(commits) > limit {
-			return commits[:limit], true, nil
-		}
-	}
-	return commits, truncatedBytes, nil
-}
-
 func (r *gitRepo) readObject(ctx context.Context, spec string, maxBytes int64) ([]byte, bool, error) {
 	const op = "git.tree.Read"
 	out, errOut, code, err := r.exec(ctx, nil, nil, "cat-file", "-s", spec)

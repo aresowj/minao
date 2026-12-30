@@ -31,16 +31,19 @@ func contextLabels(blocks []review.LabeledText) string {
 	return b.String()
 }
 
-func TestParseCICIRepoContextAndEvidenceFlags(t *testing.T) {
-	parsed, err := parseCIArgs([]string{"--repo-context", "--evidence", "lint.sarif", "--evidence=test.txt"}, commonCISpec())
+func TestParseCIRepoContextFlag(t *testing.T) {
+	parsed, err := parseCIArgs([]string{"--repo-context"}, commonCISpec())
 	if err != nil {
 		t.Fatalf("parseCIArgs: %v", err)
 	}
 	if value, ok := parsed.bools["repo-context"]; !ok || !value {
 		t.Fatalf("repo-context = %v, ok=%v", value, ok)
 	}
-	if got := parsed.lists["evidence"]; len(got) != 2 || got[0] != "lint.sarif" || got[1] != "test.txt" {
-		t.Fatalf("evidence list = %v", got)
+	if _, err := parseCIArgs([]string{"--evidence", "lint.sarif"}, commonCISpec()); err == nil {
+		t.Fatal("removed --evidence flag was accepted by ci parsing")
+	}
+	if _, err := parseReviewArgs([]string{"--staged", "--evidence", "lint.sarif"}); err == nil {
+		t.Fatal("removed --evidence flag was accepted by review parsing")
 	}
 }
 
@@ -119,18 +122,6 @@ func Use(w *Widget) string {
 func Untracked(w *Widget) string { return w.Render() }
 `)
 
-	evidencePath := filepath.Join(t.TempDir(), "results.sarif")
-	writeCLIFile(t, evidencePath, `{
-  "version": "2.1.0",
-  "runs": [{
-    "tool": {"driver": {"name": "offline-linter"}},
-    "results": [
-      {"ruleId":"L1","level":"error","message":{"text":"staged widget issue"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"internal/widget/widget.go"},"region":{"startLine":7}}}]},
-      {"ruleId":"L2","level":"warning","message":{"text":"unrelated issue"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"internal/widget/other.go"},"region":{"startLine":1}}}]}
-    ]
-  }]
-}`)
-
 	opts := isolatedOptions(t)
 	opts.WorkDir = repo.dir
 	opts.Discovery = allAuthDiscovery(t)
@@ -140,7 +131,7 @@ func Untracked(w *Widget) string { return w.Render() }
 	// Dry-run must expose which context labels would be shared without
 	// revealing file content or invoking the backend.
 	code, stdout, stderr := runCLIWithOptions(t, opts,
-		"review", "--staged", "--repo-context", "--evidence", evidencePath, "--dry-run",
+		"review", "--staged", "--repo-context", "--dry-run",
 		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
 	if code != ExitSuccess {
 		t.Fatalf("dry-run = %d stderr=%q stdout=%q", code, stderr, stdout)
@@ -171,17 +162,17 @@ func Untracked(w *Widget) string { return w.Render() }
 		}
 	}
 	joinedLabels := strings.Join(previewLabels, "\n")
-	for _, want := range []string{"repo:test:internal/widget/widget_test.go", "repo:config:schemas/widget.schema.json", "repo:coverage", "evidence:sarif:"} {
+	for _, want := range []string{"repo:test:internal/widget/widget_test.go", "repo:config:schemas/widget.schema.json", "repo:coverage"} {
 		if !strings.Contains(joinedLabels, want) {
 			t.Fatalf("dry-run labels missing %q:\n%s", want, joinedLabels)
 		}
 	}
-	if strings.Contains(stdout, "DIRTY_WORKTREE_CANARY") || strings.Contains(stdout, "DIRTY_TEST_CANARY") || strings.Contains(stdout, "return w.Name") || strings.Contains(stdout, "staged widget issue") {
+	if strings.Contains(stdout, "DIRTY_WORKTREE_CANARY") || strings.Contains(stdout, "DIRTY_TEST_CANARY") || strings.Contains(stdout, "return w.Name") {
 		t.Fatalf("dry-run preview leaked context content: %s", stdout)
 	}
 
 	code, stdout, stderr = runCLIWithOptions(t, opts,
-		"review", "--staged", "--repo-context", "--evidence", evidencePath,
+		"review", "--staged", "--repo-context",
 		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
 	if code != ExitSuccess {
 		t.Fatalf("review staged repo context = %d stderr=%q stdout=%q", code, stderr, stdout)
@@ -202,7 +193,7 @@ func Untracked(w *Widget) string { return w.Render() }
 	if !strings.Contains(joinText(req.Context.Text, "git:diff"), "+	return w.Name") {
 		t.Fatalf("staged diff missing staged content:\n%s", allText)
 	}
-	for _, want := range []string{"repo:test:internal/widget/widget_test.go", "repo:config:schemas/widget.schema.json", "repo:coverage", "evidence:sarif:results.sarif"} {
+	for _, want := range []string{"repo:test:internal/widget/widget_test.go", "repo:config:schemas/widget.schema.json", "repo:coverage"} {
 		if !strings.Contains(labels, want) {
 			t.Fatalf("staged context labels missing %q:\n%s", want, labels)
 		}
@@ -212,15 +203,6 @@ func Untracked(w *Widget) string { return w.Render() }
 	}
 	if configText := joinText(req.Context.Text, "repo:config:schemas/widget.schema.json"); !strings.Contains(configText, "BASE_CONFIG_MARKER") {
 		t.Fatalf("config context did not use index version: %q", configText)
-	}
-	evidenceText := ""
-	for _, block := range req.Context.Text {
-		if strings.HasPrefix(block.Label, "evidence:sarif:") {
-			evidenceText = block.Text
-		}
-	}
-	if !strings.Contains(evidenceText, "staged widget issue") || strings.Contains(evidenceText, "unrelated issue") {
-		t.Fatalf("SARIF evidence filtering = %q", evidenceText)
 	}
 
 	// Without explicit opt-in, staged review must not include repository files.

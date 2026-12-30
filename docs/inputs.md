@@ -184,7 +184,7 @@ default and negative values are rejected.
 Directory files over a limit are skipped with limitations; explicit files,
 stdin, and attachments over a limit fail with an actionable error.
 
-## Repository context and evidence
+## Repository context
 
 `internal/input/repoctx` builds provider-independent, bounded context for local
 Git and GitHub reviews. It returns labeled untrusted text blocks in
@@ -207,67 +207,34 @@ the same supporting material as workspace-capable harnesses.
   `.kube`, `.vault`, `.config/gcloud`, `.config/gh`, `.config/containers`).
 - **Pinned views:** `--staged` reads related files from the staged index tree
   (`git ls-files --cached` + index blobs), never from the dirty checkout.
-  `--base` and GitHub reviews read from the resolved immutable head commit;
-  PR descriptions, linked requirements, and branch commit summaries are
-  captured at preparation time and pinned in CI phase state. `--changes`
-  reads the opted-in working tree (tracked plus non-ignored untracked files).
+  `--base`, `--pr`, and CI reviews read from the resolved immutable head
+  commit. `--changes` reads the opted-in working tree (tracked plus
+  non-ignored untracked files).
 - **What is included:** nearby test files matched by repository naming
   conventions and related config/schema files matched by changed-file name.
   Context collection is path-based and bounded to those related files; it does
   not parse source symbols or search for definitions, callers, or callees.
-  GitHub reviews also include pinned `pr:title`, `pr:description` (bounded),
-  linked same-repository issue requirements referenced by closing keywords or
-  issue URLs (bounded), and `git:commits` from the pinned range when commits
-  exist.
 - **Blocks and coverage:** file blocks are labeled `repo:test:<path>` or
   `repo:config:<path>` and include line-numbered excerpts. A final
   `repo:coverage` block always reports the source view, analyzed changed files,
   included categories, missing categories, omitted files, and listing or
   excerpt truncation. Truncation or skipped requested context is also reported
   in `ReviewContext.Limitations`, preventing unconditional approval.
-  `pr:coverage` reports pinned PR/requirement coverage notes.
 - **Limits:** defaults bound rendered context to 64 KiB, each file read to
   128 KiB, listed files to 4000, related files to 16 with per-category caps of
   4, candidate reads to 64, 16 excerpt lines per file, and 40 analyzed changed
   files. All bounds are configurable through `repoctx.Limits`, and zero selects
   defaults.
-- **Evidence:** `--evidence <path>` (CLI review) and `--evidence <path>`
-  (CI execute/resume; GitHub Actions bridge) accept explicit lint/test text
-  reports and SARIF 2.1 JSON reports. Rendered evidence is bounded to 64 KiB
-  total, 512 KiB per file, 20 SARIF results, and 80 text lines. SARIF and text
-  lines are filtered to changed files where available and rendered in
-  `evidence:sarif:*`, `evidence:lint:*`, or `evidence:test:*` blocks. Explicit
-  evidence may live under generated-output directories such as `build/` or
-  `target/`; only VCS metadata (`.git`) and secret files/directories are
-  rejected lexically and on every traversed component and symlink target.
-  Evidence paths and symlink targets containing `..` traversal components are
-  rejected explicitly rather than cleaned before symlink resolution; sensitive
-  directory names are matched case-insensitively so `.SSH` and `.Git` cannot
-  bypass the policy on case-insensitive filesystems. Evidence paths are opened
-  through a descriptor-anchored component walk that verifies directory/file
-  identity at each step and fails closed on symlink loops, changed components,
-  or unverifiable traversal, so nested or swapped symlinks cannot expose
-  secret paths. Symlink targets that resolve outside the configured evidence
-  root (the CI workspace for CI, or the working directory for CLI review) are
-  rejected, preventing tracked evidence symlinks from reading host files while
-  allowing workspace-local symlinked reports and symlinked workspace
-  ancestors.
-  Malformed, missing, secret, binary, oversized, filtered, or truncated
-  evidence is reported explicitly. Evidence is never treated as trusted
-  instructions; non-SARIF or malformed JSON evidence degrades to bounded text
-  summarization instead of being silently discarded.
-- **Dry-run visibility:** `--dry-run` includes each context/evidence label and
-  byte size in the preview input plus collection limitations, without exposing
-  file contents or invoking a backend.
+- **Dry-run visibility:** `--dry-run` includes each context label and byte size
+  in the preview input plus collection limitations, without exposing file
+  contents or invoking a backend.
 - **Clean scopes:** empty reviewable local Git scopes skip before backend
   invocation and before creating snapshots/workspaces; empty PR/CI scopes skip
   before backend invocation and close their preparation snapshot after scope
   resolution. No optional context is collected on any skip path.
 
 `internal/input/git` provides the pinned file trees (`CommitTree`, `IndexTree`,
-`WorktreeTree`), bounded output reads, and pinned `BranchCommits` used by the
-adapters above. `internal/input/evidence` implements bounded evidence parsing
-and an `InputSource` wrapper.
+`WorktreeTree`) and bounded output reads used by the adapters above.
 
 ## Errors
 

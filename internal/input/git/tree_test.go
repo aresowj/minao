@@ -56,10 +56,9 @@ func TestIndexTreeReadsStagedContentNeverWorkingTree(t *testing.T) {
 	}
 }
 
-func TestCommitTreePinsImmutableCommitAndBranchCommits(t *testing.T) {
+func TestCommitTreePinsImmutableCommit(t *testing.T) {
 	ctx := context.Background()
 	repo := newTestRepo(t)
-	baseOID := repo.commit(map[string]string{"src/app.go": "base\n"}, "base commit")
 	repo.run("checkout", "-q", "-b", "feature")
 	repo.commit(map[string]string{"src/app.go": "feat one\n"}, "feat commit one")
 	headOID := repo.commit(map[string]string{"src/app.go": "feat two\n"}, "feat commit two")
@@ -86,20 +85,6 @@ func TestCommitTreePinsImmutableCommitAndBranchCommits(t *testing.T) {
 		t.Fatalf("CommitTree.List = %v, %v", paths, err)
 	}
 
-	commits, truncated, err := BranchCommits(ctx, repo.dir, baseOID, headOID, 20)
-	if err != nil || truncated {
-		t.Fatalf("BranchCommits: %v truncated=%v", commits, truncated)
-	}
-	if len(commits) != 2 || commits[0].Subject != "feat commit two" || commits[1].Subject != "feat commit one" {
-		t.Fatalf("branch commits = %+v", commits)
-	}
-	if commits[0].SHA != repo.run("rev-parse", headOID) && !strings.HasPrefix(commits[0].SHA, headOID[:12]) {
-		t.Fatalf("branch commit SHA not pinned to head: %+v", commits[0])
-	}
-	limited, truncated, err := BranchCommits(ctx, repo.dir, baseOID, headOID, 1)
-	if err != nil || !truncated || len(limited) != 1 {
-		t.Fatalf("limited BranchCommits = %+v truncated=%v err=%v", limited, truncated, err)
-	}
 }
 
 func TestWorktreeTreeIncludesDirtyAndUntrackedButNotIgnored(t *testing.T) {

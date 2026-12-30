@@ -309,9 +309,6 @@ type PreparedTarget struct {
 	// FixGrant is an optional validated guarded-fix authorization. The zero
 	// value means no fix authorization is present.
 	FixGrant policy.FixGrant
-	// ChangedFiles is the reviewable changed-file list resolved during
-	// preparation, used by callers to focus optional evidence filtering.
-	ChangedFiles []string
 
 	closeOnce sync.Once
 	closeErr  error

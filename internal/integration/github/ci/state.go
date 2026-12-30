@@ -14,7 +14,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/policy"
@@ -205,9 +204,6 @@ type PhaseState struct {
 
 	Scope   ScopeState           `json:"scope,omitempty"`
 	Request review.ReviewRequest `json:"request,omitempty"`
-	// PRIntent is the bounded PR description and linked requirements captured
-	// during prepare and pinned for execute/resume.
-	PRIntent *repoctx.PRIntent `json:"pr_intent,omitempty"`
 	// RepositoryContext records explicit opt-in to bounded related repository
 	// context collection during execute/resume.
 	RepositoryContext bool `json:"repository_context,omitempty"`
@@ -504,11 +500,6 @@ func validateStateFields(state *PhaseState) error {
 	if state.Request.ID != "" {
 		if err := state.Request.Validate(); err != nil {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: request: %v", ErrStateInvalid, err))
-		}
-	}
-	if state.PRIntent != nil {
-		if err := state.PRIntent.Validate(); err != nil {
-			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: pr_intent: %v", ErrStateInvalid, err))
 		}
 	}
 	for _, reviewer := range state.Reviewers {

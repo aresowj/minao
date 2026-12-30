@@ -398,3 +398,28 @@ func TestSensitivePathFiltering(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectRedactsSensitiveContentInRelatedFiles(t *testing.T) {
+	const secret = "synthetic-repoctx-content-secret-321"
+	tree := &fakeTree{
+		label: "index",
+		files: map[string]string{
+			"changed.go":      "package x\n",
+			"changed_test.go": "package x\nconst apiKey = \"API_KEY=" + secret + "\"\nfunc TestConfig() { API_KEY=" + secret + " }\n",
+		},
+	}
+	result := collectResult(t, tree, []string{"changed.go"}, Limits{})
+	_, text, ok := blockByPrefix(result, "repo:test:changed_test.go")
+	if !ok {
+		t.Fatalf("missing related test block: %+v", result)
+	}
+	if strings.Contains(text, secret) {
+		t.Fatalf("related file content leaked secret: %q", text)
+	}
+	if !strings.Contains(text, "[REDACTED]") {
+		t.Fatalf("related file content missing redaction marker: %q", text)
+	}
+	if !strings.Contains(strings.Join(result.Limitations, "\n"), "redacted sensitive content in repository context file") {
+		t.Fatalf("missing redaction limitation: %+v", result.Limitations)
+	}
+}

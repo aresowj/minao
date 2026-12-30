@@ -3,6 +3,8 @@ package repoctx
 import (
 	"path"
 	"strings"
+
+	"github.com/aresowj/minao/internal/input/privacy"
 )
 
 var excludedDirectoryNames = map[string]bool{
@@ -144,12 +146,14 @@ func SensitivePath(raw string) string {
 // SecretPathReason returns a non-empty reason when a path is malformed,
 // reparses VCS metadata, or references secret files/directories. Unlike
 // SensitivePath it does not reject generated-output directories such as
-// build/, dist/, target/, coverage/, or vendor/, so callers that receive
-// explicit operator-supplied evidence paths can allow reports located there.
+// build/, dist/, target/, coverage/, or vendor/.
 func SecretPathReason(raw string) string {
 	cleaned, ok := CleanPath(raw)
 	if !ok {
 		return "invalid path"
+	}
+	if decision := privacy.ClassifySensitivePath(cleaned, false); decision.Excluded {
+		return decision.Reason
 	}
 	parts := strings.Split(cleaned, "/")
 	for i, part := range parts {
