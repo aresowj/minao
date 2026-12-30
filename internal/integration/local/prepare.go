@@ -149,19 +149,13 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	}
 	var input review.InputSource = source
 	if opts.RepositoryContext && !changes.Empty() {
-		treeFunc := func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+		treeFunc := func(ctx context.Context) (repoctx.FileTree, error) {
 			if target.Mode == app.GitModeStaged {
 				return gitinput.NewIndexTree(ctx, p.repoDir())
 			}
-			return gitinput.NewWorktreeTree(ctx, p.repoDir())
+			return gitinput.NewWorktreeTree(ctx, p.repoDir(), p.opts.IncludeUntracked == nil || *p.opts.IncludeUntracked)
 		}
-		input = repoctx.Wrap(input, func(ctx context.Context) (repoctx.ChangeSet, error) {
-			current, err := source.Changes(ctx)
-			if err != nil {
-				return repoctx.ChangeSet{}, err
-			}
-			return repoctx.ChangeSet{Files: current.Files}, nil
-		}, treeFunc)
+		input = repoctx.Wrap(input, p.opts.Exclusions, changes.Files, treeFunc)
 	}
 	wrapped := wrapAttachments(input, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
 	return &app.PreparedTarget{Request: request, Source: wrapped}, nil
@@ -228,13 +222,7 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 	}()
 	var input review.InputSource = source
 	if opts.RepositoryContext && !changes.Empty() {
-		input = repoctx.Wrap(input, func(ctx context.Context) (repoctx.ChangeSet, error) {
-			current, err := source.Changes(ctx)
-			if err != nil {
-				return repoctx.ChangeSet{}, err
-			}
-			return repoctx.ChangeSet{Files: current.Files}, nil
-		}, func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+		input = repoctx.Wrap(input, p.opts.Exclusions, changes.Files, func(ctx context.Context) (repoctx.FileTree, error) {
 			return gitinput.NewCommitTree(ctx, repoDir, headOID)
 		})
 	}

@@ -268,19 +268,13 @@ func (a *App) prepareLocalSource(ctx context.Context, cfg provider.Config, opts 
 	}
 	var input review.InputSource = source
 	if opts.RepoContext && !changes.Empty() {
-		input = repoctx.Wrap(input,
-			func(ctx context.Context) (repoctx.ChangeSet, error) {
-				current, err := source.Changes(ctx)
-				if err != nil {
-					return repoctx.ChangeSet{}, err
-				}
-				return repoctx.ChangeSet{Files: current.Files}, nil
-			},
-			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+		input = repoctx.Wrap(input, reviewExclusions(cfg, opts),
+			changes.Files,
+			func(ctx context.Context) (repoctx.FileTree, error) {
 				if mode == gitinput.LocalStaged {
 					return gitinput.NewIndexTree(ctx, a.WorkDir())
 				}
-				return gitinput.NewWorktreeTree(ctx, a.WorkDir())
+				return gitinput.NewWorktreeTree(ctx, a.WorkDir(), includeUntracked)
 			})
 	}
 	input = wrapAttachments(input, opts.Attachments, reviewExclusions(cfg, opts)...)
@@ -343,15 +337,9 @@ func (a *App) prepareBaseReview(ctx context.Context, cfg provider.Config, opts R
 	}()
 	var input review.InputSource = source
 	if opts.RepoContext && !changes.Empty() {
-		input = repoctx.Wrap(input,
-			func(ctx context.Context) (repoctx.ChangeSet, error) {
-				current, err := source.Changes(ctx)
-				if err != nil {
-					return repoctx.ChangeSet{}, err
-				}
-				return repoctx.ChangeSet{Files: current.Files}, nil
-			},
-			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+		input = repoctx.Wrap(input, reviewExclusions(cfg, opts),
+			changes.Files,
+			func(ctx context.Context) (repoctx.FileTree, error) {
 				return gitinput.NewCommitTree(ctx, repoDir, headOID)
 			})
 	}

@@ -172,6 +172,13 @@ func Untracked(w *Widget) string { return w.Render() }
 	}
 
 	code, stdout, stderr = runCLIWithOptions(t, opts,
+		"review", "--staged", "--repo-context", "--dry-run", "--exclude", "schemas/**",
+		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
+	if code != ExitSuccess || strings.Contains(stdout, "widget.schema.json") || !strings.Contains(stdout, "repo:test:internal/widget/widget_test.go") {
+		t.Fatalf("expected only non-excluded nearby context, exit=%d stderr=%q stdout=%q", code, stderr, stdout)
+	}
+
+	code, stdout, stderr = runCLIWithOptions(t, opts,
 		"review", "--staged", "--repo-context",
 		"--provider", "commandcode", "--model", "commandcode/deepseek/deepseek-v4.1-flash", "--format", "json")
 	if code != ExitSuccess {

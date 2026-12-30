@@ -98,7 +98,7 @@ func TestWorktreeTreeIncludesDirtyAndUntrackedButNotIgnored(t *testing.T) {
 	repo.writeFile("src/untracked.go", "new\n")
 	repo.writeFile("ignored.log", "ignored\n")
 
-	tree, err := NewWorktreeTree(ctx, repo.dir)
+	tree, err := NewWorktreeTree(ctx, repo.dir, true)
 	if err != nil {
 		t.Fatalf("NewWorktreeTree: %v", err)
 	}
@@ -112,6 +112,14 @@ func TestWorktreeTreeIncludesDirtyAndUntrackedButNotIgnored(t *testing.T) {
 	data, _, err := tree.Read(ctx, "src/app.go", 1024)
 	if err != nil || string(data) != "dirty\n" {
 		t.Fatalf("worktree content = %q, %v", data, err)
+	}
+	tracked, err := NewWorktreeTree(ctx, repo.dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, _, err := tracked.List(ctx, 100)
+	if err != nil || !equalStrings(sortedCopy(listed), []string{".gitignore", "src/app.go"}) {
+		t.Fatalf("tracked-only context = %v, %v", listed, err)
 	}
 	untracked, _, err := tree.Read(ctx, "src/untracked.go", 1024)
 	if err != nil || string(untracked) != "new\n" {
@@ -150,7 +158,7 @@ func TestWorktreeTreeRejectsSymlinkedParentDirectoryEscape(t *testing.T) {
 	if err := os.Symlink(outsideDir, filepath.Join(repo.dir, "src")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	tree, err := NewWorktreeTree(ctx, repo.dir)
+	tree, err := NewWorktreeTree(ctx, repo.dir, true)
 	if err != nil {
 		t.Fatalf("NewWorktreeTree: %v", err)
 	}

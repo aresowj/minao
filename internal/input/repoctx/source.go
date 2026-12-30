@@ -4,28 +4,27 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
-// ChangesFunc returns the changed-file scope for a wrapped source.
-type ChangesFunc func(context.Context) (ChangeSet, error)
-
 // TreeFunc builds the pinned file tree used for repository context. For
 // staged targets it must return the index tree, never a working-tree view.
-type TreeFunc func(context.Context, ChangeSet) (FileTree, error)
+type TreeFunc func(context.Context) (FileTree, error)
 
 // Wrap returns an InputSource that appends bounded repository context to the
 // base source when collection succeeds. Collection failures other than
 // cancellation degrade to an explicit limitation instead of failing the
 // review.
-func Wrap(base review.InputSource, changes ChangesFunc, tree TreeFunc) review.InputSource {
-	return repoContextInput{base: base, changes: changes, tree: tree}
+func Wrap(base review.InputSource, exclusions []string, changes []string, tree TreeFunc) review.InputSource {
+	return repoContextInput{base: base, exclusions: exclusions, changes: changes, tree: tree}
 }
 
 type repoContextInput struct {
-	base    review.InputSource
-	changes ChangesFunc
-	tree    TreeFunc
+	base       review.InputSource
+	exclusions []string
+	changes    []string
+	tree       TreeFunc
 }
 
 func (s repoContextInput) Collect(ctx context.Context, request review.ReviewRequest) (review.ReviewContext, error) {
@@ -39,10 +38,10 @@ func (s repoContextInput) Collect(ctx context.Context, request review.ReviewRequ
 	if err := ctx.Err(); err != nil {
 		return review.ReviewContext{}, review.WrapError(review.ErrorClassOf(err), "repoctx.source", err)
 	}
-	if s.changes == nil || s.tree == nil {
+	if len(s.changes) == 0 || s.tree == nil {
 		return collected, nil
 	}
-	changeSet, err := s.changes(ctx)
+	fileTree, err := s.tree(ctx)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return review.ReviewContext{}, review.WrapError(review.ErrorClassOf(ctxErr), "repoctx.source", ctxErr)
@@ -50,20 +49,14 @@ func (s repoContextInput) Collect(ctx context.Context, request review.ReviewRequ
 		collected.Limitations = append(collected.Limitations, limitationMessage("repository context unavailable", err))
 		return collected, validateContext(collected)
 	}
-	if len(changeSet.Files) == 0 {
-		return collected, nil
-	}
-	fileTree, err := s.tree(ctx, changeSet)
+	policy, err := privacy.NewPolicy(s.exclusions)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return review.ReviewContext{}, review.WrapError(review.ErrorClassOf(ctxErr), "repoctx.source", ctxErr)
-		}
-		collected.Limitations = append(collected.Limitations, limitationMessage("repository context unavailable", err))
-		return collected, validateContext(collected)
+		return review.ReviewContext{}, review.WrapError(review.ClassInvalidRequest, "repoctx.exclusions", err)
 	}
 	result, err := Collect(ctx, Request{
+		Policy:       policy,
 		Tree:         fileTree,
-		ChangedFiles: changeSet.Files,
+		ChangedFiles: s.changes,
 	})
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {

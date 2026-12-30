@@ -117,14 +117,15 @@ func (t *IndexTree) Read(ctx context.Context, filePath string, maxBytes int64) (
 // WorktreeTree reads files from the local working tree (tracked plus
 // non-ignored untracked files) for --changes reviews.
 type WorktreeTree struct {
-	root string
-	repo *gitRepo
+	includeUntracked bool
+	root             string
+	repo             *gitRepo
 }
 
 var _ repoctx.FileTree = (*WorktreeTree)(nil)
 
 // NewWorktreeTree returns a read-only working-tree view.
-func NewWorktreeTree(ctx context.Context, repoDir string) (*WorktreeTree, error) {
+func NewWorktreeTree(ctx context.Context, repoDir string, includeUntracked bool) (*WorktreeTree, error) {
 	r, err := openRepo(ctx, repoDir)
 	if err != nil {
 		return nil, err
@@ -133,7 +134,7 @@ func NewWorktreeTree(ctx context.Context, repoDir string) (*WorktreeTree, error)
 	if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil && resolved != "" {
 		root = resolved
 	}
-	return &WorktreeTree{root: root, repo: r}, nil
+	return &WorktreeTree{root: root, repo: r, includeUntracked: includeUntracked}, nil
 }
 
 // Label identifies the working-tree source in collected context.
@@ -144,8 +145,11 @@ func (t *WorktreeTree) List(ctx context.Context, limit int) ([]string, bool, err
 	if limit <= 0 {
 		limit = repoctx.DefaultMaxFilesListed
 	}
-	out, truncated, err := t.repo.execLimited(ctx, "git.WorktreeTree.List", listOutputLimit(limit),
-		"ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	args := []string{"ls-files", "-z", "--cached"}
+	if t.includeUntracked {
+		args = append(args, "--others", "--exclude-standard")
+	}
+	out, truncated, err := t.repo.execLimited(ctx, "git.WorktreeTree.List", listOutputLimit(limit), args...)
 	if err != nil {
 		return nil, false, err
 	}

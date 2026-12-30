@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -45,11 +46,6 @@ type FileTree interface {
 	Label() string
 	List(ctx context.Context, limit int) (paths []string, truncated bool, err error)
 	Read(ctx context.Context, path string, maxBytes int64) (data []byte, tooLarge bool, err error)
-}
-
-// ChangeSet is the changed-file scope used to focus repository context.
-type ChangeSet struct {
-	Files []string
 }
 
 // Limits bounds repository context collection. A zero field selects its
@@ -128,6 +124,7 @@ func (l Limits) normalized() Limits {
 // Request configures one repository context collection.
 type Request struct {
 	Tree         FileTree
+	Policy       *privacy.Policy
 	ChangedFiles []string
 	Limits       Limits
 }

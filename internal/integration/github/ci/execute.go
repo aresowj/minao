@@ -155,13 +155,9 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	defer func() { _ = snapshot.Close() }()
 	engineSource := review.InputSource(source)
 	if state.RepositoryContext && !source.scope.Changes.Empty() {
-		engineSource = repoctx.Wrap(engineSource,
-			func(context.Context) (repoctx.ChangeSet, error) {
-				return repoctx.ChangeSet{
-					Files: append([]string(nil), source.scope.Changes.Files...),
-				}, nil
-			},
-			func(ctx context.Context, _ repoctx.ChangeSet) (repoctx.FileTree, error) {
+		engineSource = repoctx.Wrap(engineSource, cfg.InputExclusions(),
+			source.scope.Changes.Files,
+			func(ctx context.Context) (repoctx.FileTree, error) {
 				return gitinput.NewCommitTree(ctx, snapshot.Dir(), source.scope.HeadSHA)
 			})
 	}

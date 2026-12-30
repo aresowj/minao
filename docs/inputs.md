@@ -209,7 +209,8 @@ the same supporting material as workspace-capable harnesses.
   (`git ls-files --cached` + index blobs), never from the dirty checkout.
   `--base`, `--pr`, and CI reviews read from the resolved immutable head
   commit. `--changes` reads the opted-in working tree (tracked plus
-  non-ignored untracked files).
+  non-ignored untracked files unless disabled by trusted configuration or
+  `--no-untracked`). Related files follow the same trusted exclusions as the diff.
 - **What is included:** nearby test files matched by repository naming
   conventions and related config/schema files matched by changed-file name.
   Context collection is path-based and bounded to those related files; it does

@@ -78,7 +78,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	skippedSensitive := 0
 	for _, raw := range req.ChangedFiles {
 		cleaned, ok := CleanPath(raw)
-		if !ok || SensitivePath(cleaned) != "" {
+		if !ok || SensitivePath(cleaned) != "" || req.Policy.Excluded(cleaned, false) {
 			skippedSensitive++
 			continue
 		}
@@ -163,7 +163,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	var allPaths []string
 	for _, raw := range paths {
 		cleaned, ok := CleanPath(raw)
-		if !ok || SensitivePath(cleaned) != "" || changedSet[cleaned] {
+		if !ok || SensitivePath(cleaned) != "" || req.Policy.Excluded(cleaned, false) || changedSet[cleaned] {
 			continue
 		}
 		if allSet[cleaned] {
