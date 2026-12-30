@@ -17,6 +17,9 @@ var baseInstructions string
 //go:embed assets/git.md
 var gitInstructions string
 
+//go:embed assets/fix.md
+var fixInstructions string
+
 // InstructionsFile is a named trusted instructions file layered into the
 // prompt. Name identifies the file; Content is its trusted text.
 type InstructionsFile struct {
@@ -27,8 +30,10 @@ type InstructionsFile struct {
 // Input is the trusted and untrusted material needed to compose a review
 // prompt. Request.Instructions states the subject-specific review intent.
 // ProjectInstructions, Focus, Criteria, InstructionsFile, and
-// BackendGuidance are optional trusted layers. Request metadata and Context are untrusted material
-// collected from the review target and are delimited accordingly.
+// BackendGuidance are optional trusted layers. AuthorizedFix is true only for
+// an explicitly authorized guarded auto-fix run; normal runs remain read-only.
+// Request metadata and Context are untrusted material collected from the
+// review target and are delimited accordingly.
 type Input struct {
 	Request             review.ReviewRequest
 	Context             review.ReviewContext
@@ -37,6 +42,7 @@ type Input struct {
 	Criteria            string
 	InstructionsFile    *InstructionsFile
 	BackendGuidance     string
+	AuthorizedFix       bool
 }
 
 const outputContract = `## Output Contract
@@ -90,6 +96,24 @@ func OutputContractText() string {
 	return strings.TrimSpace(outputContract)
 }
 
+// OutputContractTextForFix returns the canonical structured output contract
+// with the guarded auto-fix edit permission in place of the read-only bullet.
+func OutputContractTextForFix() string {
+	return strings.TrimSpace(outputContractFor(true))
+}
+
+// outputContractFor keeps the same canonical structured response contract in
+// read-only and authorized guarded-fix runs, changing only the edit-permission
+// bullet for authorized fix mode.
+func outputContractFor(authorizedFix bool) string {
+	if !authorizedFix {
+		return outputContract
+	}
+	const readOnlyRule = "- Do not modify files, commit, push, post comments, or run destructive commands.\n  The runner handles publication."
+	const fixRule = "- Guarded fix mode: edits inside the review workspace are authorized only as\n  described in the trusted Guarded Auto-Fix Review Instructions. Make only the\n  minimal edits needed to fix verified issues. Do not commit, push, change\n  branches, post comments, or run destructive commands. The runner validates,\n  checks, re-reviews, commits, and pushes any accepted patch."
+	return strings.Replace(outputContract, readOnlyRule, fixRule, 1)
+}
+
 // Composition separates the full prompt used for previews from the trusted
 // instructions passed to backends alongside the review context.
 type Composition struct {
@@ -125,9 +149,13 @@ func ComposeParts(input Input) (Composition, error) {
 
 	var b strings.Builder
 
-	writeSection(&b, baseInstructions)
+	if input.AuthorizedFix {
+		writeSection(&b, fixInstructions)
+	} else {
+		writeSection(&b, baseInstructions)
+	}
 	if input.Context.Git != nil {
-		writeSection(&b, gitInstructions)
+		writeSection(&b, gitInstructionsFor(input.AuthorizedFix))
 		writeGitScope(&b, *input.Context.Git)
 	}
 	if trimmed := strings.TrimSpace(input.ProjectInstructions); trimmed != "" {
@@ -166,10 +194,19 @@ func ComposeParts(input Input) (Composition, error) {
 	b.WriteString(">>>\n")
 
 	materialEnd := b.Len()
-	writeSection(&b, outputContract)
+	writeSection(&b, outputContractFor(input.AuthorizedFix))
 
 	full := b.String()
 	return Composition{Full: full, Instructions: full[:materialStart] + full[materialEnd:]}, nil
+}
+
+func gitInstructionsFor(authorizedFix bool) string {
+	if !authorizedFix {
+		return gitInstructions
+	}
+	const readOnlyRule = "- Do not modify files, commit, push, or run destructive Git commands unless\n  the trusted instructions explicitly authorize fixes and provide a validated\n  Git target."
+	const fixRule = "- Do not commit, push, switch branches, or run destructive Git commands. Fix\n  mode edits are limited to the validated target and trusted fix scope above."
+	return strings.Replace(gitInstructions, readOnlyRule, fixRule, 1)
 }
 
 func writeSection(b *strings.Builder, text string) {

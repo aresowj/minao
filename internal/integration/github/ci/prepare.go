@@ -183,6 +183,23 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.workspace",
 			errors.New("workspace checkout does not match the resolved same-repository PR head"))
 	}
+	originURL, originErr := r.gitOutput(ctx, workspaceDir, nil, "remote", "get-url", "origin")
+	if originErr != nil || strings.TrimSpace(originURL) == "" {
+		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.origin",
+			errors.New("workspace origin remote could not be resolved"))
+	}
+	originFetch, fetchErr := r.gitOutput(ctx, workspaceDir, nil, "config", "--local", "--get", "remote.origin.fetch")
+	if fetchErr != nil || strings.TrimSpace(originFetch) == "" {
+		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.origin",
+			errors.New("workspace origin fetch refspec could not be resolved"))
+	}
+	sanitizedOrigin := sanitizeOriginURL(originURL)
+	if sanitizedOrigin == "" {
+		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.origin",
+			errors.New("workspace origin remote contained unsafe or credential-bearing content"))
+	}
+	state.OriginURL = sanitizedOrigin
+	state.OriginFetch = strings.TrimSpace(originFetch)
 
 	snapshot, err := r.newSnapshot(ctx, stateDir, workspaceDir, state.HeadSHA, state.BaseSHA)
 	if err != nil {
@@ -365,14 +382,21 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			PriorPath: prior,
 			Isolated:  hooks.Active(),
 		}
+		preservedHooks, preserveErr := captureWorkspaceGitHooks(workspaceDir, filepath.Join(stateDir, hooksBackupDirName))
+		if preserveErr != nil {
+			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
+			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.hooks", preserveErr)
+		}
+		state.Hooks.Preserved = true
+		state.Hooks.GitHooks = preservedHooks
 		restoreHooksOnError = true
 		if err := neutralizeWorkspaceConfig(ctx, r, workspaceDir); err != nil {
-			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
+			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
 			return PrepareResult{}, err
 		}
 		if state.AutoFix {
 			if downgraded, setupErr := r.prepareActionFixCheckout(ctx, stateDir, workspaceDir, grant); setupErr != nil {
-				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
+				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
 				return PrepareResult{}, setupErr
 			} else if !downgraded.AllowFix {
 				grant = downgraded
@@ -461,7 +485,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		plan, planErr := r.opts.ActionPlanner(planInput)
 		if planErr != nil {
 			if restoreHooksOnError {
-				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
+				_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
 			}
 			return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.action", planErr)
 		}
@@ -476,7 +500,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	state.Finalized = false
 	if err := r.saveCheckedState(stateDir, &state, client); err != nil {
 		if restoreHooksOnError {
-			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
+			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
 		}
 		return PrepareResult{}, err
 	}
@@ -496,7 +520,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	})
 	if err != nil {
 		if restoreHooksOnError {
-			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
+			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
 		}
 		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.status", err)
 	}
@@ -506,7 +530,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		Notes:    notes,
 	}, ""); err != nil {
 		if restoreHooksOnError {
-			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.Hooks)
+			_ = r.restoreWorkspaceHooks(context.Background(), stateDir, workspaceDir, state.HeadSHA, state.Hooks)
 		}
 		return PrepareResult{}, err
 	}

@@ -294,7 +294,17 @@ func planClaudeAction(in ci.ActionPlanInput) (ci.ActionPlan, error) {
 	if err != nil {
 		return ci.ActionPlan{}, err
 	}
-	return ci.ActionPlan{Prompt: prepared.ClaudePrompt, Args: prepared.ClaudeArgs}, nil
+	prompt := prepared.ClaudePrompt
+	args := prepared.ClaudeArgs
+	if in.AutoFix {
+		// The external Claude Action may edit the checkout, but commits and
+		// pushes are runner-controlled after guarded verification. The
+		// canonical output contract is already appended by the prompt builder.
+		prompt += " Do not commit, push, or change branches; leave your edits in the workspace for runner verification and delivery."
+		args = strings.Replace(args, " 'Bash(git push)'", "", 1)
+		args = strings.Replace(args, "--disallowedTools ", "--disallowedTools 'Bash(git push)' ", 1)
+	}
+	return ci.ActionPlan{Prompt: prompt, Args: args}, nil
 }
 
 func (a *App) ciValue(parsed ciArgs, name string, envNames ...string) string {
