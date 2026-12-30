@@ -468,6 +468,7 @@ func runDoctor(ctx context.Context, app *App, args []string) int {
 		app.fail(err)
 		return ExitInvalid
 	}
+	bs.allowProfileAuth = opts.UseProfileAuth
 	cfg, err := app.loadConfig(provider.Settings{})
 	if err != nil {
 		app.fail(err)
@@ -497,7 +498,7 @@ func runDoctor(ctx context.Context, app *App, args []string) int {
 		ProjectRoot:    opts.ProjectRoot,
 		Home:           app.home(),
 		PathEnv:        app.pathEnv(),
-		Check:          provider.CheckOptions{FreshOpenCode: bs.freshOpenCode},
+		Check:          provider.CheckOptions{FreshOpenCode: bs.freshOpenCode, DisableProfileAuth: !bs.allowProfileAuth},
 	})
 	if err != nil {
 		app.fail(err)
@@ -922,6 +923,7 @@ Review flags:
   --instructions <text>  Trusted subject-specific review intent.
   --focus <text>         Trusted emphasis for the review.
   --profile <name>       Trusted named review profile from configuration.
+  --use-profile-auth     Import saved credentials into the isolated environment.
   --provider <name>      Explicit provider selection (no fallback).
   --backend <id>         Require a specific backend adapter.
   --model <id>           Explicit model selection (no fallback).
@@ -952,6 +954,7 @@ Without --provider all configured providers are reported. Output contains no
 credential values and performs no review or publication.
 
 Flags:
+  --use-profile-auth   Include saved credentials in discovery and isolated probes.
   --discovery-only     Skip live probe calls after local validation.
   --provider <name>    Check one provider instead of all.
   --model <id>         Override the checked model for --provider.
