@@ -155,10 +155,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	if err := material.Validate(); err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
 	}
-	material = cloneReviewContext(material)
-	if len(material.Units) > 0 {
-		material = materialForUnbatchedExecution(material)
-	}
+	material = executionMaterial(material)
 	composed, err := e.composePromptFor(request, material, profile)
 	if err != nil {
 		return nil, err

@@ -16,64 +16,22 @@ func unitFileKey(u review.ReviewUnit) string {
 	return strings.TrimSpace(u.ID)
 }
 
-func unitSourceLabel(u review.ReviewUnit) string {
-	if value := strings.TrimSpace(u.SourceLabel); value != "" {
-		return value
-	}
-	return strings.TrimSpace(u.Label)
-}
-
-func textBlocksByLabel(blocks []review.LabeledText) map[string]string {
-	out := make(map[string]string, len(blocks))
-	for _, block := range blocks {
-		if existing, ok := out[block.Label]; ok && existing != "" {
-			out[block.Label] = existing + "\n" + block.Text
-		} else {
-			out[block.Label] = block.Text
-		}
-	}
-	return out
-}
-
-func unitRepresentedInText(unit review.ReviewUnit, blocks map[string]string) bool {
-	if block, ok := blocks[unit.Label]; ok && strings.TrimSpace(block) != "" {
-		if block == unit.Text || strings.Contains(block, unit.Text) {
-			return true
-		}
-	}
-	if source := unitSourceLabel(unit); source != "" {
-		if block, ok := blocks[source]; ok && strings.TrimSpace(block) != "" {
-			path := strings.TrimSpace(unit.Path)
-			if path == "" || strings.Contains(block, path) || strings.Contains(block, pathEscapedForDiff(path)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func pathEscapedForDiff(value string) string {
-	// Git may quote paths containing unusual characters in diff headers; the
-	// path still appears verbatim in most cases. Keep the check conservative.
-	return strings.ReplaceAll(value, "\\", "/")
-}
-
-// materialForUnbatchedExecution renders unit-only evidence into Text blocks so
-// the single-pass execution path receives bounded diff evidence even when the
-// legacy joined diff string was omitted for size. Units already represented in
-// existing Text blocks are not duplicated.
-func materialForUnbatchedExecution(material review.ReviewContext) review.ReviewContext {
+// executionMaterial adds units only when the collector omitted their source
+// block. A joined Git diff represents all its hunks, including quoted paths.
+func executionMaterial(material review.ReviewContext) review.ReviewContext {
 	out := cloneReviewContext(material)
 	if len(out.Units) == 0 {
 		return out
 	}
-	blocks := textBlocksByLabel(out.Text)
+	present := make(map[string]bool, len(out.Text))
+	for _, block := range out.Text {
+		present[block.Label] = block.Text != ""
+	}
 	for _, unit := range out.Units {
-		if unitRepresentedInText(unit, blocks) {
+		if present[unit.Label] || present[unit.SourceLabel] {
 			continue
 		}
 		out.Text = append(out.Text, review.LabeledText{Label: unit.Label, Text: unit.Text})
-		blocks[unit.Label] = unit.Text
 	}
 	return out
 }

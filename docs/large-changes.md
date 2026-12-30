@@ -10,8 +10,9 @@ or input-byte budget flags are deferred.
 
 - `internal/input/git` streams `git diff` output into bounded per-file / per-hunk
   `review.ReviewUnit` entries. Each hunk unit carries its file diff header so a
-  hunk remains reviewable as a standalone unit; hunks that exceed
-  `MaxHunkBytes` are truncated with a marker. Default bounds are 2000 files,
+  hunk remains reviewable as a standalone unit. Large hunks split at line
+  boundaries. The stream masks multiline secrets before splitting and marks
+  truncated evidence. Default bounds are 2000 files,
   16 MiB total patch evidence, 128 KiB per hunk/header, and 1 MiB for the legacy
   joined `git:diff` text string.
 - `internal/input/material` collects directory files deterministically into

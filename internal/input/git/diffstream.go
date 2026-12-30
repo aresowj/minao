@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -608,6 +609,8 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		maxLine = 256
 	}
 	reader := newLineReader(stdout, maxLine)
+	var masker privacy.DiffRedactor
+	var redacted bool
 	var (
 		units         []review.ReviewUnit
 		legacy        strings.Builder
@@ -699,6 +702,14 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 			}
 			continue
 		}
+		// Mask before splitting hunks so a continuation never loses block state.
+		if strings.HasPrefix(line, "diff --git ") {
+			masker = privacy.DiffRedactor{}
+		}
+		if masked, changed := masker.Line(line); changed {
+			line = masked
+			redacted = true
+		}
 		appendLegacy(line)
 		switch {
 		case strings.HasPrefix(line, "@@ "):
@@ -735,6 +746,9 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		diff = strings.TrimRight(legacy.String(), "\r\n")
 	}
 	var limitations []string
+	if redacted {
+		limitations = append(limitations, "redacted sensitive content in Git diff")
+	}
 	truncatedFiles := map[string]bool{}
 	for _, unit := range units {
 		if unit.Truncated {

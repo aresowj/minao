@@ -62,6 +62,21 @@ func RedactDiff(diff string) (string, bool) {
 	return redactContent(diff, true)
 }
 
+// DiffRedactor carries multiline redaction state across lines of one Git patch.
+// The zero value starts outside a private key block.
+type DiffRedactor struct{ inBlock bool }
+
+// Line masks one diff line, preserving its original line ending.
+func (r *DiffRedactor) Line(line string) (string, bool) {
+	raw := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+	masked, changed, next := redactLine(raw, r.inBlock, true)
+	r.inBlock = next
+	if !changed {
+		return line, false
+	}
+	return masked + line[len(raw):], true
+}
+
 func redactContent(content string, preserveDiffPrefix bool) (string, bool) {
 	if content == "" {
 		return content, false

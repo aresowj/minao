@@ -535,3 +535,25 @@ func TestLargeDeletionHunkContinuationUsesZeroCountNewPosition(t *testing.T) {
 		t.Fatalf("split deletion segments lost lines: got %d, want 120", len(seenDeleted))
 	}
 }
+
+func TestSplitDiffRedactsEntirePrivateKey(t *testing.T) {
+	repo := newTestRepo(t)
+	base := repo.commit(map[string]string{"fixture.txt": "base\n"}, "base")
+	body := "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("SYNTHETIC_KEY_LINE\n", 100) + "-----END PRIVATE KEY-----\nafter-block\n"
+	head := repo.commit(map[string]string{"fixture.txt": body}, "changed")
+	got, err := DiffCommits(context.Background(), repo.dir, base, head, DiffOptions{MaxHunkBytes: 512, MaxLegacyDiffBytes: 256})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Units) < 2 || got.Diff != "" {
+		t.Fatal("expected split diff without joined text")
+	}
+	for _, unit := range got.Units {
+		if strings.Contains(unit.Text, "SYNTHETIC_KEY_LINE") {
+			t.Fatal("private key continued into another unit without redaction")
+		}
+	}
+	if !strings.Contains(got.Units[len(got.Units)-1].Text, "after-block") || len(got.Limitations) == 0 {
+		t.Fatal("expected following text and redaction limitation")
+	}
+}

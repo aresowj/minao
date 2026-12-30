@@ -602,20 +602,6 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 	if patchErr != nil {
 		return ChangeSet{}, patchErr
 	}
-	if diff != "" {
-		redactedDiff, redacted := privacy.RedactDiff(diff)
-		if redacted {
-			diff = redactedDiff
-			addLimitation("redacted sensitive content in Git diff")
-		}
-	}
-	for i := range units {
-		redactedText, redacted := privacy.RedactDiff(units[i].Text)
-		if redacted {
-			units[i].Text = redactedText
-			addLimitation("redacted sensitive content in Git diff")
-		}
-	}
 	for _, limitation := range patchLimitations {
 		addLimitation("%s", limitation)
 	}
