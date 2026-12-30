@@ -8,8 +8,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -77,69 +77,6 @@ type ConfigOptions struct {
 	RangeBase            string
 	RangeHead            string
 	ModelOptions         any
-}
-
-const (
-	maxAllowedShellCommands     = 64
-	maxAllowedShellCommandChars = 256
-)
-
-func normalizeShellOptions(shellMode string, commands []string) (string, []string, error) {
-	mode := strings.TrimSpace(shellMode)
-	switch mode {
-	case "", "read-only", "allowlist", "full":
-	default:
-		return "", nil, errors.New("permissions.shell must be read-only, allowlist, or full")
-	}
-	if len(commands) > maxAllowedShellCommands {
-		return "", nil, fmt.Errorf("permissions.allowedCommands must contain at most %d entries", maxAllowedShellCommands)
-	}
-	var cleaned []string
-	if len(commands) > 0 {
-		cleaned = make([]string, 0, len(commands))
-		for i, raw := range commands {
-			for _, r := range raw {
-				if r < 0x20 || r == 0x7f {
-					return "", nil, fmt.Errorf("permissions.allowedCommands[%d] contains control characters", i)
-				}
-			}
-			command := strings.TrimSpace(raw)
-			if command == "" {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be empty", i)
-			}
-			if utf8.RuneCountInString(command) > maxAllowedShellCommandChars {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must be at most %d characters", i, maxAllowedShellCommandChars)
-			}
-			if strings.ContainsAny(command, "():") {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not contain '(', ')', or ':'", i)
-			}
-			if isWildcardOnlyCommand(command) {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be wildcard-only; use shell \"full\" for unrestricted shell", i)
-			}
-			cleaned = append(cleaned, command)
-		}
-	}
-	switch mode {
-	case "allowlist":
-		if len(cleaned) == 0 {
-			return "", nil, errors.New("permissions.allowedCommands must not be empty when shell is \"allowlist\"")
-		}
-	default:
-		if len(cleaned) > 0 {
-			return "", nil, errors.New("permissions.allowedCommands requires shell \"allowlist\"")
-		}
-		cleaned = nil
-	}
-	return mode, cleaned, nil
-}
-
-func isWildcardOnlyCommand(command string) bool {
-	for _, r := range command {
-		if r != '*' && r != ' ' && r != '\t' {
-			return false
-		}
-	}
-	return command != ""
 }
 
 // ParseModelOptions parses a JSON object of provider model options. An empty
@@ -231,7 +168,7 @@ func normalizeModelOptions(value any) (map[string]any, error) {
 func BuildConfig(options ConfigOptions) (HarnessConfig, error) {
 	const op = "opencode.BuildConfig"
 
-	shellMode, allowedShellCommands, err := normalizeShellOptions(options.ShellMode, options.AllowedShellCommands)
+	shellMode, allowedShellCommands, err := policy.NormalizeShellPermissions(options.ShellMode, options.AllowedShellCommands)
 	if err != nil {
 		return HarnessConfig{}, review.WrapError(review.ClassInvalidRequest, op, err)
 	}

@@ -414,6 +414,8 @@ func TestNewValidationAndCapabilities(t *testing.T) {
 		{name: "install skills without metadata", cfg: Config{InstallSkills: true}},
 		{name: "invalid skills manifest", cfg: Config{Skills: SkillManifest{Version: 1, Skills: []Skill{{Name: "demo", Repo: "example/skills", Commit: "short", Path: "skills/demo"}}}}},
 		{name: "invalid model options", cfg: Config{ModelOptions: "not-json"}},
+		{name: "invalid shell mode", cfg: Config{ShellMode: "unknown"}},
+		{name: "shell commands without allowlist", cfg: Config{ShellMode: "read-only", AllowedShellCommands: []string{"go test *"}}},
 	}
 	for _, tc := range badConfigs {
 		t.Run(tc.name, func(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aresowj/minao/internal/policy"
 	reviewprompt "github.com/aresowj/minao/internal/prompt"
 )
 
@@ -147,7 +148,7 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if err := validatePathValue("GITHUB_WORKSPACE", in.GitHubWorkspace); err != nil {
 		return PromptArgs{}, err
 	}
-	shellMode, allowedShellCommands, err := normalizeClaudeShellOptions(in.ShellMode, in.AllowedShellCommands)
+	shellMode, allowedShellCommands, err := policy.NormalizeShellPermissions(in.ShellMode, in.AllowedShellCommands)
 	if err != nil {
 		return PromptArgs{}, err
 	}
