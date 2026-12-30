@@ -67,7 +67,11 @@ minao review README.md
 
 Read the findings in your terminal and decide which suggestions to apply.
 Add `--dry-run` to check the model and input sizes without sending a review.
-For Git changes, this summary omits file paths and diff contents.
+For Git changes, this summary omits file paths and diff contents;
+`--dry-run --preview-files` opts into bounded, redacted text previews. Secret
+paths and sensitive content are filtered from every input mode before any
+provider call, and trusted exclusions can be set in `.minaoignore` under the
+trusted configuration root.
 
 ## Review commands
 

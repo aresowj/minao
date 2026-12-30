@@ -38,6 +38,7 @@ type fakeCIHub struct {
 	baseSHA              string
 	headRepo             string
 	isCross              bool
+	prTitle              string
 	nextCommentID        int64
 	requests             []ciRequestRecord
 }
@@ -48,6 +49,7 @@ func newFakeCIHub(t *testing.T, headSHA, baseSHA string) *fakeCIHub {
 		headSHA:       headSHA,
 		baseSHA:       baseSHA,
 		headRepo:      "example/minao",
+		prTitle:       "Synthetic PR",
 		nextCommentID: 1001,
 	}
 	hub.server = httptest.NewServer(http.HandlerFunc(hub.handle))
@@ -59,7 +61,7 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	h.mu.Lock()
 	h.requests = append(h.requests, ciRequestRecord{Method: r.Method, Path: r.URL.Path, Body: string(body)})
-	headSHA, baseSHA, headRepo, isCross := h.headSHA, h.baseSHA, h.headRepo, h.isCross
+	headSHA, baseSHA, headRepo, isCross, prTitle := h.headSHA, h.baseSHA, h.headRepo, h.isCross, h.prTitle
 	h.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	path := r.URL.Path
@@ -67,7 +69,7 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path == "/repos/example/minao/pulls/42":
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"number":   42,
-			"title":    "Synthetic PR",
+			"title":    prTitle,
 			"user":     map[string]any{"login": "octocat"},
 			"draft":    false,
 			"html_url": "https://github.com/example/minao/pull/42",
@@ -134,6 +136,12 @@ func (h *fakeCIHub) setHead(sha string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.headSHA = sha
+}
+
+func (h *fakeCIHub) setTitle(title string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.prTitle = title
 }
 
 func (h *fakeCIHub) setFork(headRepo string, cross bool) {

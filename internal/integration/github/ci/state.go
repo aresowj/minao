@@ -169,12 +169,13 @@ type PhaseState struct {
 	Phase   StatePhase `json:"phase"`
 	RunID   string     `json:"run_id,omitempty"`
 
-	Repository string `json:"repository"`
-	PRNumber   int    `json:"pr_number"`
-	Trigger    string `json:"trigger"`
-	EventName  string `json:"event_name,omitempty"`
-	Title      string `json:"title,omitempty"`
-	Author     string `json:"author,omitempty"`
+	Repository    string `json:"repository"`
+	PRNumber      int    `json:"pr_number"`
+	Trigger       string `json:"trigger"`
+	EventName     string `json:"event_name,omitempty"`
+	Title         string `json:"title,omitempty"`
+	TitleRedacted bool   `json:"title_redacted,omitempty"`
+	Author        string `json:"author,omitempty"`
 
 	HeadSHA        string `json:"head_sha"`
 	BaseSHA        string `json:"base_sha,omitempty"`

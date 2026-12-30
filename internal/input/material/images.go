@@ -17,6 +17,7 @@ import (
 	// Register WebP decoding with image.Decode and image.DecodeConfig.
 	_ "golang.org/x/image/webp"
 
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -49,6 +50,24 @@ func (s *collectState) collectAttachment(ctx context.Context, rawPath, op string
 	absPath, err := filepath.Abs(rawPath)
 	if err != nil {
 		return invalidError(op, "attachment %q: %v", rawPath, err)
+	}
+	resolved := absPath
+	if evaluated, resolveErr := filepath.EvalSymlinks(absPath); resolveErr == nil {
+		resolved = evaluated
+	}
+	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(rawPath)))
+	if decision := s.checkExplicitFile(rawPath, resolved); decision.Excluded {
+		if !decision.Silent {
+			safeLabel, _ := privacy.RedactContent(label)
+			s.addLimitation("skipped %s attachment %q", decision.Reason, safeLabel)
+		}
+		return nil
+	}
+	for _, candidate := range []string{label, filepath.ToSlash(filepath.Clean(absPath))} {
+		if redacted, changed := privacy.RedactContent(candidate); changed {
+			s.addLimitation("skipped sensitive-content attachment path %q", redacted)
+			return nil
+		}
 	}
 	info, err := os.Stat(absPath)
 	if err != nil {

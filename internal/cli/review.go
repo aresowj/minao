@@ -150,6 +150,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 		Profile:          profile,
 		ProfileName:      profileName,
 		DryRun:           opts.DryRun,
+		PreviewFiles:     opts.PreviewFiles,
 		AuthorizePublish: opts.Publish,
 		AutoFix:          prepared.fix.state.enabled,
 		FixAuthorized:    prepared.fix.state.enabled,
@@ -192,22 +193,23 @@ func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provi
 	case opts.PRSet:
 		return a.preparePullRequest(ctx, cfg, reg, opts, bs)
 	case opts.BaseSet:
-		return a.prepareBaseReview(ctx, opts)
+		return a.prepareBaseReview(ctx, cfg, opts)
 	case opts.Changes:
-		return a.prepareLocalSource(ctx, opts, gitinput.LocalChanges, "local working tree changes")
+		return a.prepareLocalSource(ctx, cfg, opts, gitinput.LocalChanges, "local working tree changes")
 	case opts.Staged:
-		return a.prepareLocalSource(ctx, opts, gitinput.LocalStaged, "staged Git changes")
+		return a.prepareLocalSource(ctx, cfg, opts, gitinput.LocalStaged, "staged Git changes")
 	default:
-		return a.prepareMaterialReview(ctx, opts)
+		return a.prepareMaterialReview(ctx, cfg, opts)
 	}
 }
 
-func (a *App) prepareMaterialReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
+func (a *App) prepareMaterialReview(ctx context.Context, cfg provider.Config, opts ReviewOptions) (*preparedReview, error) {
 	source := material.New(material.Options{
 		Inputs:      append([]string(nil), opts.Inputs...),
 		Attachments: append([]string(nil), opts.Attachments...),
 		Stdin:       a.Stdin(),
 		Limits:      material.DefaultLimits(),
+		Exclusions:  reviewExclusions(cfg, opts),
 	})
 	subject := "supplied review material"
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
@@ -220,16 +222,24 @@ func (a *App) prepareMaterialReview(ctx context.Context, opts ReviewOptions) (*p
 	return &preparedReview{source: source, request: request, closeFn: func() {}}, nil
 }
 
-func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode gitinput.LocalMode, subject string) (*preparedReview, error) {
+func (a *App) prepareLocalSource(ctx context.Context, cfg provider.Config, opts ReviewOptions, mode gitinput.LocalMode, subject string) (*preparedReview, error) {
+	includeUntracked := cfg.IncludeUntrackedEnabled()
+	if opts.IncludeUntracked != nil {
+		includeUntracked = *opts.IncludeUntracked
+	}
 	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
 		RepoDir: a.WorkDir(),
 		Mode:    mode,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: reviewExclusions(cfg, opts),
+			IncludeUntracked:  &includeUntracked,
+		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	var wrapped review.InputSource = source
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
+	wrapped = wrapAttachments(wrapped, opts.Attachments, reviewExclusions(cfg, opts)...)
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
 		"input_mode": string(mode),
 	})
@@ -240,7 +250,7 @@ func (a *App) prepareLocalSource(ctx context.Context, opts ReviewOptions, mode g
 	return &preparedReview{source: wrapped, request: request, closeFn: func() {}}, nil
 }
 
-func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*preparedReview, error) {
+func (a *App) prepareBaseReview(ctx context.Context, cfg provider.Config, opts ReviewOptions) (*preparedReview, error) {
 	repoDir := a.WorkDir()
 	headOID, err := gitinput.ResolveCommit(ctx, repoDir, "HEAD")
 	if err != nil {
@@ -271,12 +281,15 @@ func (a *App) prepareBaseReview(ctx context.Context, opts ReviewOptions) (*prepa
 		Mode:    gitinput.LocalBranch,
 		Base:    baseOID,
 		Head:    headOID,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: reviewExclusions(cfg, opts),
+		},
 	})
 	if err != nil {
 		return nil, err
 	}
 	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
-	wrapped = wrapAttachments(wrapped, opts.Attachments)
+	wrapped = wrapAttachments(wrapped, opts.Attachments, reviewExclusions(cfg, opts)...)
 	subject := fmt.Sprintf("local Git changes from %s", opts.Base)
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
 		"input_mode": "base",
@@ -310,6 +323,7 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		RepoDir:       a.WorkDir(),
 		TempParent:    a.opts.TempParent,
 		Environ:       a.environ(),
+		Exclusions:    append([]string(nil), opts.Exclusions...),
 		Now:           a.now,
 	})
 	repository, err := preparer.ResolveRepository(ctx, opts.Repo)
@@ -389,6 +403,23 @@ func (a *App) buildRequest(opts ReviewOptions, repository, title, subject string
 	return request, nil
 }
 
+func reviewExclusions(cfg provider.Config, opts ReviewOptions) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(values []string) {
+		for _, value := range values {
+			if seen[value] {
+				continue
+			}
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	add(cfg.InputExclusions())
+	add(opts.Exclusions)
+	return out
+}
+
 func combinePromptFocus(profile *provider.ResolvedProfile, cliFocus string) string {
 	var parts []string
 	if profile != nil {
@@ -453,13 +484,17 @@ type attachmentSource struct {
 	collector *material.Collector
 }
 
-func wrapAttachments(base review.InputSource, attachments []string) review.InputSource {
+func wrapAttachments(base review.InputSource, attachments []string, exclusions ...string) review.InputSource {
 	if len(attachments) == 0 {
 		return base
 	}
 	return attachmentSource{
-		base:      base,
-		collector: material.New(material.Options{Attachments: append([]string(nil), attachments...), Limits: material.DefaultLimits()}),
+		base: base,
+		collector: material.New(material.Options{
+			Attachments: append([]string(nil), attachments...),
+			Limits:      material.DefaultLimits(),
+			Exclusions:  append([]string(nil), exclusions...),
+		}),
 	}
 }
 
@@ -468,7 +503,7 @@ func (s attachmentSource) Collect(ctx context.Context, request review.ReviewRequ
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
-	extra, err := s.collector.Collect(ctx, request)
+	extra, err := s.collector.CollectAllowEmpty(ctx, request)
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
@@ -543,6 +578,13 @@ func renderPreview(w io.Writer, preview engine.Preview, format output.Format) er
 	b.WriteString("\n## Input\n\n")
 	for _, block := range preview.Input.Text {
 		fmt.Fprintf(&b, "- `%s` (%d bytes)\n", markdownCell(block.Label), block.Bytes)
+		if block.Preview != "" {
+			b.WriteString("\n  Redacted preview:\n\n")
+			for _, line := range strings.Split(block.Preview, "\n") {
+				fmt.Fprintf(&b, "      %s\n", line)
+			}
+			b.WriteString("\n")
+		}
 	}
 	for _, attachment := range preview.Input.Attachments {
 		fmt.Fprintf(&b, "- attachment `%s` (%s, %d bytes)\n", markdownCell(attachment.Name), attachment.MediaType, attachment.SizeBytes)

@@ -61,6 +61,11 @@ func TestOpenCodeReadOnlyPermissions(t *testing.T) {
 	if ruleIndex(rules, "read", "*.env", "deny") < 0 || ruleIndex(rules, "read", "*.env.*", "deny") < 0 || ruleIndex(rules, "read", "*.env.example", "allow") < 0 {
 		t.Fatal("read-only dotenv permissions missing")
 	}
+	for _, action := range []string{"webfetch", "websearch"} {
+		if ruleIndex(rules, action, "*", "deny") < 0 || ruleIndex(rules, action, "*", "allow") >= 0 {
+			t.Fatalf("read-only must deny outbound tool %s: %+v", action, rules)
+		}
+	}
 	if ruleIndex(rules, "question", "*", "deny") < 0 {
 		t.Fatal("question deny missing")
 	}
@@ -95,6 +100,11 @@ func TestOpenCodeAutoFixPermissions(t *testing.T) {
 	if ruleIndex(rules, "shell", "git diff *", "allow") < 0 {
 		t.Fatal("auto-fix must allow unbounded git diff")
 	}
+	for _, action := range []string{"webfetch", "websearch"} {
+		if ruleIndex(rules, action, "*", "deny") < 0 || ruleIndex(rules, action, "*", "allow") >= 0 {
+			t.Fatalf("auto-fix must deny outbound tool %s: %+v", action, rules)
+		}
+	}
 	if ruleIndex(rules, "question", "*", "deny") < 0 {
 		t.Fatal("auto-fix still denies interactive question")
 	}
@@ -103,8 +113,10 @@ func TestOpenCodeAutoFixPermissions(t *testing.T) {
 func TestClaudePermissionRules(t *testing.T) {
 	readOnlyAllowed := ClaudeAllowedRules(ClaudePermissionOptions{AutoFix: false})
 	readOnlyDenied := ClaudeDisallowedRules(ClaudePermissionOptions{AutoFix: false})
-	if len(readOnlyDenied) != 1 || readOnlyDenied[0] != "ScheduleWakeup" {
-		t.Fatalf("read-only disallowed = %v", readOnlyDenied)
+	for _, want := range []string{"ScheduleWakeup", "WebFetch", "WebSearch"} {
+		if !containsString(readOnlyDenied, want) {
+			t.Fatalf("read-only disallowed missing %q: %v", want, readOnlyDenied)
+		}
 	}
 	for _, rule := range readOnlyAllowed {
 		for _, banned := range []string{"Edit", "Write", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push)"} {

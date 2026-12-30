@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
@@ -38,7 +39,7 @@ func (r *Runner) backendResolver(cfg provider.Config, reg *provider.Registry, st
 	}
 }
 
-func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *PhaseState, client *intake.Client) (*workspace.Snapshot, *ciScopeSource, error) {
+func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *PhaseState, client *intake.Client, cfg provider.Config) (*workspace.Snapshot, *ciScopeSource, error) {
 	snapshot, err := r.newSnapshot(ctx, stateDir, state.Workspace, state.HeadSHA, state.BaseSHA)
 	if err != nil {
 		return nil, nil, err
@@ -53,7 +54,9 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 	if state.Trigger == intake.TriggerSynchronize {
 		event = gitinput.EventSynchronize
 	}
-	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{})
+	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{
+		TrustedExclusions: cfg.InputExclusions(),
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -70,7 +73,7 @@ func (r *Runner) buildPhaseSource(ctx context.Context, stateDir string, state *P
 	if string(scope.Mode) != state.Scope.Mode || scope.BaseSHA != state.Scope.BaseSHA || scope.HeadSHA != state.Scope.HeadSHA || scope.Skip != state.Scope.Skip {
 		return nil, nil, review.WrapError(review.ClassUnavailable, "ci.scope", errors.New("review scope no longer matches prepared phase state"))
 	}
-	source := &ciScopeSource{scope: scope, title: state.Title, workspace: snapshot.Dir()}
+	source := &ciScopeSource{scope: scope, title: state.Title, titleRedacted: state.TitleRedacted, workspace: snapshot.Dir()}
 	if scope.Mode == gitinput.ScopeIncremental {
 		body, truncated, fetchErr := intake.PriorAIReviewBody(ctx, client, state.Repository, state.PRNumber, scope.LastReviewedSHA)
 		switch {
@@ -95,6 +98,7 @@ type ciScopeSource struct {
 	previousReview           string
 	previousReviewLimitation string
 	title                    string
+	titleRedacted            bool
 	scope                    gitinput.ScopeResult
 	workspace                string
 }
@@ -110,7 +114,8 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 		files = strings.Join(s.scope.Changes.Files, "\n")
 	}
 	collected := review.ReviewContext{
-		Workspace: s.workspace,
+		Workspace:   s.workspace,
+		Limitations: append([]string(nil), s.scope.Changes.Limitations...),
 		Git: &review.GitScope{
 			BaseSHA: s.scope.BaseSHA,
 			HeadSHA: s.scope.HeadSHA,
@@ -124,8 +129,12 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: s.scope.Changes.Diff})
 	}
 	if s.scope.Mode == gitinput.ScopeIncremental {
+		previousReview, redacted := privacy.RedactContent(s.previousReview)
+		if redacted {
+			collected.Limitations = append(collected.Limitations, "redacted sensitive content in the previous AI review body")
+		}
 		collected.Text = append(collected.Text, review.LabeledText{
-			Label: "pr:previous-review", Text: "Last reviewed commit: " + s.scope.LastReviewedSHA + "\n" + s.previousReview,
+			Label: "pr:previous-review", Text: "Last reviewed commit: " + s.scope.LastReviewedSHA + "\n" + previousReview,
 		})
 		if s.previousReviewLimitation != "" {
 			collected.Limitations = append(collected.Limitations, s.previousReviewLimitation)
@@ -133,7 +142,11 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 	}
 	// Keep the title in context for backends that receive only text blocks.
 	if strings.TrimSpace(s.title) != "" {
-		collected.Text = append(collected.Text, review.LabeledText{Label: "pr:title", Text: s.title})
+		title, redacted := privacy.RedactContent(s.title)
+		if redacted || s.titleRedacted {
+			collected.Limitations = append(collected.Limitations, "redacted sensitive content in pull request title")
+		}
+		collected.Text = append(collected.Text, review.LabeledText{Label: "pr:title", Text: title})
 	}
 	if err := collected.Validate(); err != nil {
 		return review.ReviewContext{}, err

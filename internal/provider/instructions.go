@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aresowj/minao/internal/input/privacy"
 )
 
 const maxProjectInstructionsBytes = 64 << 10
@@ -50,4 +52,61 @@ func readProjectInstructions(dir string) (string, error) {
 		return "", fmt.Errorf("%s must be UTF-8 text without NUL bytes, at most %d bytes", path, maxProjectInstructionsBytes)
 	}
 	return strings.TrimSpace(string(data)), nil
+}
+
+const maxMinAignoreBytes = 128 << 10
+
+// Only called after the trusted root decision. Reads .minaoignore from the
+// explicitly trusted configuration root (or .minao/.minaoignore), never from
+// an untrusted project checkout. Negated lines are ignored so trusted
+// exclusions can only narrow collected material.
+func readTrustedMinAignore(dir string) ([]string, error) {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	var patterns []string
+	for _, name := range []string{".minaoignore", filepath.Join(ProjectConfigDir, ".minaoignore")} {
+		info, err := root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s must be a regular file without symlinks", name)
+		}
+		if name != ".minaoignore" {
+			dirInfo, dirErr := root.Lstat(ProjectConfigDir)
+			if dirErr != nil || dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+				return nil, fmt.Errorf("%s must be a regular file without symlinks", name)
+			}
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		data, readErr := io.ReadAll(io.LimitReader(f, maxMinAignoreBytes+1))
+		closeErr := f.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		if len(data) > maxMinAignoreBytes {
+			return nil, fmt.Errorf("%s exceeds the %d-byte limit", name, maxMinAignoreBytes)
+		}
+		parsed, err := privacy.ParseExclusionLines(string(data))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		patterns = appendUniqueStrings(patterns, parsed...)
+	}
+	return patterns, nil
 }

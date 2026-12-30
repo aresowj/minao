@@ -16,6 +16,7 @@ import (
 	"github.com/aresowj/minao/internal/app"
 	"github.com/aresowj/minao/internal/brand"
 	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/policy"
@@ -47,6 +48,7 @@ type Options struct {
 	RepoDir       string
 	TempParent    string
 	Environ       []string
+	Exclusions    []string
 	Now           func() time.Time
 }
 
@@ -163,7 +165,9 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		return nil, err
 	}
 
-	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{})
+	resolver, err := gitinput.NewScopeResolver(snapshot.Dir(), gitinput.DiffOptions{
+		TrustedExclusions: p.inputExclusions(),
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -182,13 +186,17 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: scope.Reason}
 		return &app.PreparedTarget{Skip: &skip}, nil
 	}
+	subject := fmt.Sprintf("pull request #%d", pr.Number)
+	title, titleRedacted := privacy.RedactContent(pr.Title)
+	if titleRedacted {
+		extraLimitations = append(extraLimitations, "redacted sensitive content in pull request title")
+	}
 	source := review.InputSource(scopeSource{
 		scope:       scope,
 		workspace:   snapshot.Dir(),
 		limitations: extraLimitations,
 	})
-	subject := fmt.Sprintf("pull request #%d", pr.Number)
-	request, err := app.BuildReviewRequest(opts, repository, pr.Title, subject, map[string]string{
+	request, err := app.BuildReviewRequest(opts, repository, title, subject, map[string]string{
 		"input_mode": "pr",
 		"pr_number":  strconv.Itoa(pr.Number),
 	}, fmt.Sprintf(prInstructions, subject))
@@ -318,6 +326,25 @@ func (p *Preparer) prepareFix(ctx context.Context, snapshot *workspace.Snapshot,
 		}
 	}
 	return policy.FixGrant{}, []string{"auto-fix disabled: " + reason}, nil
+}
+
+func (p *Preparer) inputExclusions() []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(values []string) {
+		for _, value := range values {
+			if seen[value] {
+				continue
+			}
+			seen[value] = true
+			out = append(out, value)
+		}
+	}
+	if p.opts.Config != nil {
+		add(p.opts.Config.InputExclusions())
+	}
+	add(p.opts.Exclusions)
+	return out
 }
 
 func (p *Preparer) repoDir() string {
