@@ -321,10 +321,17 @@ func TestCredentialAndAuthTranslation(t *testing.T) {
 		t.Fatalf("claude Binary = %q, want /opt/claude", claudeOpts.Binary)
 	}
 
-	opencodeCfg, err := opencodeConfig(opencodeResolved("opencode"), opts)
+	rp := opencodeResolved("opencode")
+	rp.Provider.ProfileAuthKey = "opencode-go"
+	rp.Provider.ProfileAuthPath = "~/.local/share/opencode/auth.json"
+	opencodeCfg, err := opencodeConfig(rp, opts)
 	if err != nil {
 		t.Fatalf("opencodeConfig: %v", err)
 	}
+	if !opencodeCfg.AllowProfileAuth || opencodeCfg.ProfileAuthKey != rp.Provider.ProfileAuthKey || opencodeCfg.ProfileAuthPath != rp.Provider.ProfileAuthPath {
+		t.Fatal("OpenCode profile authentication options were not forwarded")
+	}
+
 	if got := opencodeCfg.Credentials["OPENCODE_API_KEY"]; got != "test-secret" {
 		t.Fatalf("opencode Credentials[OPENCODE_API_KEY] = %q, want test-secret", got)
 	}

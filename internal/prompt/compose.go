@@ -65,8 +65,9 @@ const outputContract = `## Output Contract
   If a location cannot be verified, report it in limitations instead.
 - For incremental reviews, record each finding from the previous AI review in
   previous_findings with status addressed, not_addressed, or unclear and
-  concrete evidence, anchored to the previous review context rather than the
-  current diff scope. Leave previous_findings empty for non-incremental
+  concrete evidence. Copy the original path and line range exactly from the
+  previous review. Put updated line numbers only in evidence.
+  Leave previous_findings empty for non-incremental
   reviews. Unresolved previous findings (not_addressed or unclear) withhold
   approval and blocking ones keep the verdict at changes_requested.
 - Report every limitation, skipped input, or item you could not inspect in

@@ -86,7 +86,7 @@ func (e *Engine) parseResponse(result review.ExecutionResult, material review.Re
 		}
 		return review.ExecutionResult{}, err
 	}
-	if err := output.ValidateLocations(parsed, material); err != nil {
+	if err := output.NormalizeAndValidateLocations(&parsed, material); err != nil {
 		return review.ExecutionResult{}, err
 	}
 	return parsed, nil
