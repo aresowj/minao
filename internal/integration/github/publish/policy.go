@@ -37,10 +37,10 @@ func normalizeApprovalPolicy(policy ApprovalPolicy) (ApprovalPolicy, error) {
 	return NormalizeApprovalPolicy(string(policy))
 }
 
-// EventForVerdictWithPolicy maps a normalized review verdict to the GitHub
+// EventForVerdict maps a normalized review verdict to the GitHub
 // review event allowed by the trusted approval policy. Only an explicit
 // ApprovalPolicyApprove permits APPROVE; changes_requested remains blocking.
-func EventForVerdictWithPolicy(verdict review.Verdict, policy ApprovalPolicy) ReviewEvent {
+func EventForVerdict(verdict review.Verdict, policy ApprovalPolicy) ReviewEvent {
 	normalized, err := normalizeApprovalPolicy(policy)
 	if err != nil {
 		normalized = ApprovalPolicyAdvisory

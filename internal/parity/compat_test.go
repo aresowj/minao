@@ -284,8 +284,8 @@ func TestReviewEventCompatibilityFixtures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NormalizeReviewEvent(%q): %v", ex.Verdict, err)
 			}
-			if publish.EventForVerdict(vp.Verdict) != normalized {
-				t.Fatalf("EventForVerdict(%q) = %q, want %q", vp.Verdict, publish.EventForVerdict(vp.Verdict), normalized)
+			if publish.EventForVerdict(vp.Verdict, publish.ApprovalPolicyApprove) != normalized {
+				t.Fatalf("EventForVerdict(%q) = %q, want %q", vp.Verdict, publish.EventForVerdict(vp.Verdict, publish.ApprovalPolicyApprove), normalized)
 			}
 
 			var diagnostics bytes.Buffer

@@ -394,10 +394,10 @@ func TestNormalizeReviewEventAndEventForVerdict(t *testing.T) {
 	if _, err := NormalizeReviewEvent("DISMISS"); err == nil || !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("invalid event error = %v", err)
 	}
-	if EventForVerdict(review.VerdictPass) != EventApprove ||
-		EventForVerdict(review.VerdictChangesRequested) != EventRequestChanges ||
-		EventForVerdict(review.VerdictComment) != EventComment ||
-		EventForVerdict("bogus") != EventComment {
+	if EventForVerdict(review.VerdictPass, ApprovalPolicyApprove) != EventApprove ||
+		EventForVerdict(review.VerdictChangesRequested, ApprovalPolicyApprove) != EventRequestChanges ||
+		EventForVerdict(review.VerdictComment, ApprovalPolicyApprove) != EventComment ||
+		EventForVerdict("bogus", ApprovalPolicyApprove) != EventComment {
 		t.Fatal("unexpected verdict mapping")
 	}
 }

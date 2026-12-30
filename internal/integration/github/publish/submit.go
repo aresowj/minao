@@ -40,19 +40,6 @@ func NormalizeReviewEvent(value string) (ReviewEvent, error) {
 	return event, nil
 }
 
-// EventForVerdict maps a review verdict to its GitHub review event. Unknown
-// verdicts and non-blocking comments map to COMMENT, never approval.
-func EventForVerdict(verdict review.Verdict) ReviewEvent {
-	switch verdict {
-	case review.VerdictPass:
-		return EventApprove
-	case review.VerdictChangesRequested:
-		return EventRequestChanges
-	default:
-		return EventComment
-	}
-}
-
 // SubmitRequest is one PR review submission bound to the exact reviewed SHA.
 type SubmitRequest struct {
 	Repository string      `json:"repository"`
@@ -639,7 +626,7 @@ func (p *Publisher) PublishWithOutcome(ctx context.Context, request review.Revie
 		return outcome, nil
 	}
 
-	event := EventForVerdictWithPolicy(normalized.Verdict, p.approvalPolicy)
+	event := EventForVerdict(normalized.Verdict, p.approvalPolicy)
 	outcome.RequestedEvent = event
 	body := renderReviewBody(normalized, event, limitations)
 	submitted, err := SubmitReview(ctx, p.client, SubmitRequest{
