@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aresowj/minao/internal/review"
 )
 
 const (
@@ -37,15 +39,6 @@ type Rule struct {
 	Paths        []string `json:"paths"`
 	ExcludePaths []string `json:"excludePaths,omitempty"`
 	Instructions string   `json:"instructions"`
-}
-
-// Change is one changed path entry supplied as untrusted target metadata.
-// For renames (and any Git-reported copy entry), OldPath carries the source
-// path. Deletions carry the deleted path in Path.
-type Change struct {
-	Status  string
-	Path    string
-	OldPath string
 }
 
 func cloneRule(rule Rule) Rule {
@@ -253,7 +246,7 @@ func compileRule(rule Rule) (compiledRule, bool) {
 	}, true
 }
 
-func compileChange(change Change) compiledChange {
+func compileChange(change review.ChangedFile) compiledChange {
 	var out compiledChange
 	if segments, ok := splitMatchPath(change.Path); ok {
 		out.path = segments
@@ -310,7 +303,7 @@ func (r compiledRule) matchesChange(change compiledChange) bool {
 // satisfies its include patterns and does not satisfy its exclude patterns.
 // Patterns and paths are validated and split once per call rather than per
 // rule/path pair.
-func Match(list []Rule, changes []Change) []Rule {
+func Match(list []Rule, changes []review.ChangedFile) []Rule {
 	if len(list) == 0 || len(changes) == 0 {
 		return nil
 	}
@@ -332,19 +325,6 @@ func Match(list []Rule, changes []Change) []Rule {
 		}
 	}
 	return matched
-}
-
-// MatchPath reports whether a repository-relative slash path matches a
-// validated rule pattern. Invalid patterns match nothing.
-func MatchPath(pattern, path string) bool {
-	if err := ValidatePattern(pattern); err != nil {
-		return false
-	}
-	target, ok := splitMatchPath(path)
-	if !ok {
-		return false
-	}
-	return matchSegments(strings.Split(pattern, "/"), target)
 }
 
 func matchSegments(pattern, path []string) bool {

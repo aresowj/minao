@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/integration/github/intake"
@@ -442,7 +441,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		if r.opts.ActionPlanner == nil {
 			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.action", errors.New("Claude action planner is not configured"))
 		}
-		applicableRules := engine.MatchPathRules(cfg.PathRules, reviewChanges)
+		applicableRules := rules.Match(cfg.PathRules, reviewChanges)
 		planInput := ActionPlanInput{
 			ProjectInstructions:  cfg.ProjectInstructions,
 			PathRules:            rules.RenderTrustedMarkdown(applicableRules),

@@ -187,7 +187,7 @@ func TestCIPathRulesPrepareAndResumeUseBoundedChangeMetadata(t *testing.T) {
 		!strings.Contains(limitations[1], "truncated") {
 		t.Fatalf("change limitations = %v", limitations)
 	}
-	prepareMatched := engine.MatchPathRules(cfg.PathRules, reviewChanges)
+	prepareMatched := rules.Match(cfg.PathRules, reviewChanges)
 	if len(prepareMatched) != 1 || prepareMatched[0].ID != "payments" {
 		t.Fatalf("prepare matched rules = %+v, want only payments", prepareMatched)
 	}
@@ -219,7 +219,7 @@ func TestCIPathRulesPrepareAndResumeUseBoundedChangeMetadata(t *testing.T) {
 			t.Fatalf("resume limitation[%d] = %q, want %q", i, collected.Limitations[i], limitations[i])
 		}
 	}
-	resumeMatched := engine.MatchPathRules(cfg.PathRules, collected.Changes)
+	resumeMatched := rules.Match(cfg.PathRules, collected.Changes)
 	if len(resumeMatched) != 1 || resumeMatched[0].ID != prepareMatched[0].ID {
 		t.Fatalf("prepare matched %+v, resume matched %+v", prepareMatched, resumeMatched)
 	}

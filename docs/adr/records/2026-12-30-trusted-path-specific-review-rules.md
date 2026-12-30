@@ -21,7 +21,8 @@ A shared matcher renders only validated rule ids and instructions into the
 trusted prompt before the fixed structured output contract, and previews
 expose rule ids only. Matching uses bounded structured changed-path metadata
 from Git, including rename old/destination paths and deletions, and reports
-metadata omission or truncation as limitations.
+metadata omission or truncation as limitations. The matcher consumes
+`review.ChangedFile` directly so CI and local reviews need no conversion layer.
 
 ## Alternatives
 

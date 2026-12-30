@@ -16,7 +16,7 @@ API. Production dependencies point inward toward shared contracts:
 
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
-| Shared contracts | `internal/review`, `internal/rules`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants, and declarative path-rule validation/matching/rendering. `review` depends only on the standard library and image decoder; `rules` is standard-library only. |
+| Shared contracts | `internal/review`, `internal/rules`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants, and declarative path-rule validation/matching/rendering. `review` depends only on the standard library and image decoder. The matcher in `rules` consumes `review.ChangedFile` directly. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
 | Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
 | Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, canonical structured response parsing, location validation, central result normalization, generated Markdown/JSON rendering. |

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/aresowj/minao/internal/review"
 )
 
 func validRule(id string, paths ...string) Rule {
@@ -155,9 +157,9 @@ func TestMatchPathComplexDoublestarAndSegmentWildcards(t *testing.T) {
 }
 
 func TestMatchReturnsApplicableRulesWithoutPerHitDetails(t *testing.T) {
-	changes := make([]Change, 200)
+	changes := make([]review.ChangedFile, 200)
 	for i := range changes {
-		changes[i] = Change{Status: "M", Path: fmt.Sprintf("src/file-%03d.go", i)}
+		changes[i] = review.ChangedFile{Status: "M", Path: fmt.Sprintf("src/file-%03d.go", i)}
 	}
 	matched := Match([]Rule{validRule("src", "src/**")}, changes)
 	if len(matched) != 1 || matched[0].ID != "src" {
@@ -167,11 +169,11 @@ func TestMatchReturnsApplicableRulesWithoutPerHitDetails(t *testing.T) {
 		t.Fatalf("matched rule was not preserved: %+v", matched[0])
 	}
 	// Matching scans all changes without accumulating per-hit details.
-	tailMatch := make([]Change, 150)
+	tailMatch := make([]review.ChangedFile, 150)
 	for i := range tailMatch {
-		tailMatch[i] = Change{Status: "M", Path: fmt.Sprintf("docs/file-%03d.md", i)}
+		tailMatch[i] = review.ChangedFile{Status: "M", Path: fmt.Sprintf("docs/file-%03d.md", i)}
 	}
-	tailMatch = append(tailMatch, Change{Status: "D", Path: "src/deleted.go"})
+	tailMatch = append(tailMatch, review.ChangedFile{Status: "D", Path: "src/deleted.go"})
 	matched = Match([]Rule{validRule("src", "src/**")}, tailMatch)
 	if len(matched) != 1 || matched[0].ID != "src" {
 		t.Fatalf("tail match = %+v, want src", matched)
@@ -202,7 +204,7 @@ func TestMatchIncludeExcludeRenameDeletionAndOrder(t *testing.T) {
 			Instructions: "Docs only.",
 		},
 	}
-	changes := []Change{
+	changes := []review.ChangedFile{
 		{Status: "A", Path: "db/migrations/001_init.sql"},
 		{Status: "M", Path: "db/migrations/README.md"},
 		{Status: "R100", Path: "pkg/new.go", OldPath: "internal/auth/session.go"},
@@ -221,28 +223,28 @@ func TestMatchIncludeExcludeRenameDeletionAndOrder(t *testing.T) {
 		}
 	}
 	// Deleted paths match.
-	if got := Match(ruleList, []Change{{Status: "D", Path: "db/migrations/002_old.sql"}}); len(got) != 1 || got[0].ID != "migrations" {
+	if got := Match(ruleList, []review.ChangedFile{{Status: "D", Path: "db/migrations/002_old.sql"}}); len(got) != 1 || got[0].ID != "migrations" {
 		t.Fatalf("deletion did not match migrations: %+v", got)
 	}
 	// Rename destination path matches.
-	if got := Match(ruleList, []Change{{Status: "R100", Path: "db/migrations/003_moved.sql", OldPath: "legacy/moved.sql"}}); len(got) != 1 || got[0].ID != "migrations" {
+	if got := Match(ruleList, []review.ChangedFile{{Status: "R100", Path: "db/migrations/003_moved.sql", OldPath: "legacy/moved.sql"}}); len(got) != 1 || got[0].ID != "migrations" {
 		t.Fatalf("rename destination did not match migrations: %+v", got)
 	}
 	// Rename source path matches even when the destination is another scope.
-	if got := Match(ruleList, []Change{{Status: "R100", Path: "pkg/session.go", OldPath: "internal/auth/session.go"}}); len(got) != 2 || got[0].ID != "go" || got[1].ID != "sensitive" {
+	if got := Match(ruleList, []review.ChangedFile{{Status: "R100", Path: "pkg/session.go", OldPath: "internal/auth/session.go"}}); len(got) != 2 || got[0].ID != "go" || got[1].ID != "sensitive" {
 		t.Fatalf("rename source did not match sensitive: %+v", got)
 	}
 	// Excluded path does not match even on its own.
-	if got := Match([]Rule{ruleList[0]}, []Change{{Status: "M", Path: "db/migrations/README.md"}}); len(got) != 0 {
+	if got := Match([]Rule{ruleList[0]}, []review.ChangedFile{{Status: "M", Path: "db/migrations/README.md"}}); len(got) != 0 {
 		t.Fatalf("excluded path matched: %+v", got)
 	}
 	// Rename from excluded to included path still applies.
-	if got := Match([]Rule{ruleList[0]}, []Change{{Status: "R100", Path: "db/migrations/003.sql", OldPath: "db/migrations/README.md"}}); len(got) != 1 {
+	if got := Match([]Rule{ruleList[0]}, []review.ChangedFile{{Status: "R100", Path: "db/migrations/003.sql", OldPath: "db/migrations/README.md"}}); len(got) != 1 {
 		t.Fatalf("rename into migrations did not match: %+v", got)
 	}
 	// Rename from included to excluded path still applies because the old path
 	// was inside the protected scope.
-	if got := Match([]Rule{ruleList[0]}, []Change{{Status: "R100", Path: "db/migrations/README.md", OldPath: "db/migrations/004.sql"}}); len(got) != 1 {
+	if got := Match([]Rule{ruleList[0]}, []review.ChangedFile{{Status: "R100", Path: "db/migrations/README.md", OldPath: "db/migrations/004.sql"}}); len(got) != 1 {
 		t.Fatalf("rename out of migrations did not match: %+v", got)
 	}
 }
@@ -284,4 +286,17 @@ func TestRenderTrustedMarkdownOnlyUsesTrustedFields(t *testing.T) {
 	if RenderTrustedMarkdown(nil) != "" {
 		t.Fatal("empty applicable rules rendered non-empty")
 	}
+}
+
+// MatchPath reports whether a repository-relative slash path matches a
+// validated rule pattern. Invalid patterns match nothing.
+func MatchPath(pattern, path string) bool {
+	if err := ValidatePattern(pattern); err != nil {
+		return false
+	}
+	target, ok := splitMatchPath(path)
+	if !ok {
+		return false
+	}
+	return matchSegments(strings.Split(pattern, "/"), target)
 }

@@ -290,12 +290,8 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) matchedPathRules(material review.ReviewContext) []rules.Rule {
-	return MatchPathRules(e.opts.Prompt.PathRules, material.Changes)
-}
-
 func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, []rules.Rule, error) {
-	matched := e.matchedPathRules(material)
+	matched := rules.Match(e.opts.Prompt.PathRules, material.Changes)
 	effective := e.promptOptionsFor(profile)
 	effective.PathRules = matched
 	cloned := *e
