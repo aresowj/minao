@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 
 	"github.com/aresowj/minao/internal/policy"
@@ -406,77 +405,5 @@ func cloneJSON(value any) any {
 		return out
 	default:
 		return typed
-	}
-}
-
-var sensitiveConfigKey = regexp.MustCompile(`(?i)^(api[-_]?key|x[-_]?api[-_]?key|key|access[-_]?key|secret[-_]?access[-_]?key|(access|api|secret|private|signing)[-_]?key[-_]?id|secret[-_]?key|private[-_]?key|auth[-_]?token|bearer[-_]?token|id[-_]?token|session[-_]?token|access[-_]?token|refresh[-_]?token|token|secret|client[-_]?secret|api[-_]?secret|password|passphrase|passwd|auth|authorization|cookie|set[-_]?cookie|credentials?)$`)
-
-// RedactHarnessConfig returns a deep copy of a harness config/options value
-// with header values and credential-shaped keys replaced by "<redacted>". It
-// is safe to print in a request manifest; the original value is not modified.
-func RedactHarnessConfig(value any) any {
-	switch typed := value.(type) {
-	case nil:
-		return nil
-	case map[string]any, []any:
-		return redactAny(typed)
-	default:
-		normalized, err := normalizeAny(value)
-		if err != nil {
-			return "<redacted>"
-		}
-		return redactAny(normalized)
-	}
-}
-
-func redactAny(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			if strings.EqualFold(key, "headers") {
-				switch headerMap := item.(type) {
-				case map[string]any:
-					redactedHeaders := make(map[string]any, len(headerMap))
-					for header := range headerMap {
-						redactedHeaders[header] = "<redacted>"
-					}
-					out[key] = redactedHeaders
-				case map[string]string:
-					redactedHeaders := make(map[string]string, len(headerMap))
-					for header := range headerMap {
-						redactedHeaders[header] = "<redacted>"
-					}
-					out[key] = redactedHeaders
-				default:
-					out[key] = "<redacted>"
-				}
-				continue
-			}
-			if sensitiveConfigKey.MatchString(key) {
-				out[key] = "<redacted>"
-				continue
-			}
-			out[key] = redactAny(item)
-		}
-		return out
-	case map[string]string:
-		out := make(map[string]string, len(typed))
-		for key, item := range typed {
-			if sensitiveConfigKey.MatchString(key) {
-				out[key] = "<redacted>"
-			} else {
-				out[key] = item
-			}
-		}
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, item := range typed {
-			out[i] = redactAny(item)
-		}
-		return out
-	default:
-		return value
 	}
 }
