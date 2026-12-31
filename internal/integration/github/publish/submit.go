@@ -164,7 +164,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	}
 
 	markedBody := withOwnershipMarker(redactText(req.Body, req.Redactor))
-	body, truncated := truncateReviewBody(markedBody, maxBytes, TruncatedReviewNotice)
+	body, truncated := submissionBody(markedBody, event, event, maxBytes)
 	outcome.Truncated = truncated
 	path := fmt.Sprintf("%s/pulls/%d/reviews", prefix, req.PRNumber)
 
@@ -199,9 +199,7 @@ func SubmitReview(ctx context.Context, client *intake.Client, req SubmitRequest)
 	}
 
 	if event != EventComment {
-		fallbackBody := renderFallbackReviewBody(body, event, EventComment)
-		var fallbackTruncated bool
-		fallbackBody, fallbackTruncated = truncateReviewBody(fallbackBody, maxBytes, TruncatedReviewNotice)
+		fallbackBody, fallbackTruncated := submissionBody(markedBody, event, EventComment, maxBytes)
 		if fallbackTruncated {
 			outcome.Truncated = true
 		}

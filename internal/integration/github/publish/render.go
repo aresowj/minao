@@ -179,20 +179,59 @@ func joinReviewBodySentinel(prefix, canonical string) string {
 	return prefix + "\n" + canonicalReviewSentinel + canonical
 }
 
-// truncateReviewBody keeps the canonical verdict and limitations when
-// truncating a rendered review body, trimming summary and findings content to
-// fit. Arbitrary non-rendered bodies retain legacy prefix truncation.
-func truncateReviewBody(body string, maxBytes int, notice string) (string, bool) {
-	prefix, canonical, ok := splitReviewBodySentinel(body)
-	if !ok {
-		return truncateBody(body, maxBytes, notice)
+// submissionBody starts from the original redacted body on each attempt.
+// Reserve the effective event verdict before truncating user-provided text.
+func submissionBody(body string, requested, effective ReviewEvent, maxBytes int) (string, bool) {
+	const notice = TruncatedReviewNotice
+	limitation := ""
+	if requested != effective {
+		limitation = fallbackEventLimitation(requested, effective)
 	}
-	if maxBytes <= 0 || len(prefix)+1+len(canonical) <= maxBytes {
+	if prefix, canonical, ok := splitReviewBodySentinel(body); ok {
+		if limitation != "" {
+			canonical = rewriteCanonicalForEvent(canonical, effective, limitation)
+		}
+		if len(prefix)+1+len(canonical) <= maxBytes {
+			return joinReviewBodySentinel(prefix, canonical), false
+		}
+		return truncateCanonicalReviewBody(prefix, canonical, maxBytes, notice)
+	}
+
+	if limitation == "" && len(body) <= maxBytes {
 		return body, false
 	}
-	prefix = strings.TrimSuffix(prefix, strings.TrimRight(notice, "\n"))
-	prefix = strings.TrimRight(prefix, "\n")
-	return truncateCanonicalReviewBody(prefix, canonical, maxBytes, notice)
+	marker := ReviewOwnershipMarker + "\n"
+	content := strings.TrimPrefix(body, marker)
+	cleaned := output.StripVerdictLines(content)
+	if limitation == "" && cleaned == content {
+		if maxBytes < len(marker) && len(body) > maxBytes {
+			return truncateUTF8Prefix(body, maxBytes+len(notice)), true
+		}
+		return truncateBody(body, maxBytes, notice)
+	}
+	verdict := reviewVerdictLine(effective)
+	cleaned = strings.TrimSpace(cleaned)
+	full := marker + insertLimitationIntoBody(cleaned, limitation) + "\n\n" + verdict
+	if len(full) <= maxBytes {
+		return full, false
+	}
+	budget, useNotice := canonicalContentBudget(ReviewOwnershipMarker, len(verdict), maxBytes, notice)
+	if useNotice {
+		marker += notice
+	}
+	remaining := budget - len(verdict) - 2
+	tail := verdict
+	if limitation != "" {
+		block := truncateMarkdownBlock("## Limitations\n\n- "+limitation, remaining)
+		if block != "" {
+			tail = block + "\n\n" + tail
+			remaining -= len(block) + 2
+		}
+	}
+	if prefix := truncateMarkdownBlock(cleaned, remaining); prefix != "" {
+		tail = prefix + "\n\n" + tail
+	}
+	return marker + tail, true
 }
 
 func splitOwnershipPrefix(prefix string) (string, bool) {
@@ -255,7 +294,7 @@ func parseCanonicalMarkdown(canonical string) (canonicalMarkdownSections, bool) 
 		summaryEnd = findingsIdx
 	}
 	summaryIdx := findLastHeading(summaryEnd, "## Summary")
-	if summaryIdx < 0 || findingsIdx < 0 || limitsIdx < 0 {
+	if summaryIdx < 0 || limitsIdx < 0 {
 		return canonicalMarkdownSections{}, false
 	}
 	bodyBetween := func(start, end int) string {
@@ -273,12 +312,14 @@ func parseCanonicalMarkdown(canonical string) (canonicalMarkdownSections, bool) 
 	}
 	sections.hasSummary = true
 	sections.summary = bodyBetween(summaryIdx+1, summaryEnd)
-	sections.hasFindings = true
-	findingsBodyEnd := previousIdx
-	if findingsBodyEnd < 0 {
-		findingsBodyEnd = limitsIdx
+	if findingsIdx >= 0 {
+		sections.hasFindings = true
+		findingsBodyEnd := previousIdx
+		if findingsBodyEnd < 0 {
+			findingsBodyEnd = limitsIdx
+		}
+		sections.findings = bodyBetween(findingsIdx+1, findingsBodyEnd)
 	}
-	sections.findings = bodyBetween(findingsIdx+1, findingsBodyEnd)
 	if previousIdx >= 0 {
 		sections.hasPrevious = true
 		sections.previous = bodyBetween(previousIdx+1, limitsIdx)
@@ -344,11 +385,16 @@ func extractLimitationsSection(canonical string) string {
 	return ""
 }
 
-func fallbackTruncateCanonicalReviewBody(marker, canonical string, maxBytes int, notice string) string {
-	contentBudget := maxBytes - len(marker) - 1
-	if contentBudget < 0 {
-		contentBudget = 0
+func canonicalContentBudget(marker string, verdictLen, maxBytes int, notice string) (budget int, useNotice bool) {
+	budget = maxBytes - len(marker) - 1
+	if budget >= verdictLen {
+		return budget, true
 	}
+	budget = maxBytes + len(notice) - len(marker) - 1
+	return budget, false
+}
+
+func fallbackTruncateCanonicalReviewBody(marker, canonical string, maxBytes int, notice string) string {
 	verdict := ""
 	if parsed, ok := splitVerdictBody(canonical); ok {
 		verdict = strings.TrimSpace(parsed.lines[parsed.verdictIdx])
@@ -358,8 +404,9 @@ func fallbackTruncateCanonicalReviewBody(marker, canonical string, maxBytes int,
 		lines := strings.Split(trimmed, "\n")
 		verdict = strings.TrimSpace(lines[len(lines)-1])
 	}
-	if len(verdict) > contentBudget {
-		return marker + "\n" + notice + canonicalReviewSentinel + verdict
+	contentBudget, useNotice := canonicalContentBudget(marker, len(verdict), maxBytes, notice)
+	if contentBudget < len(verdict) {
+		return marker + "\n" + canonicalReviewSentinel + verdict
 	}
 	allowed := contentBudget - len(verdict) - 2
 	if allowed < 0 {
@@ -374,7 +421,11 @@ func fallbackTruncateCanonicalReviewBody(marker, canonical string, maxBytes int,
 		tail += "\n\n"
 	}
 	tail += verdict
-	return marker + "\n" + notice + canonicalReviewSentinel + tail
+	noticePrefix := ""
+	if useNotice {
+		noticePrefix = notice
+	}
+	return marker + "\n" + noticePrefix + canonicalReviewSentinel + tail
 }
 
 func truncateCanonicalReviewBody(prefix, canonical string, maxBytes int, notice string) (string, bool) {
@@ -386,13 +437,10 @@ func truncateCanonicalReviewBody(prefix, canonical string, maxBytes int, notice 
 	if !ok {
 		return fallbackTruncateCanonicalReviewBody(marker, canonical, maxBytes, notice), true
 	}
-	contentBudget := maxBytes - len(marker) - 1
-	if contentBudget < 0 {
-		contentBudget = 0
-	}
 	verdictLine := sections.verdict
+	contentBudget, useNotice := canonicalContentBudget(marker, len(verdictLine), maxBytes, notice)
 	if len(verdictLine) > contentBudget {
-		return marker + "\n" + notice + canonicalReviewSentinel + verdictLine, true
+		return marker + "\n" + canonicalReviewSentinel + verdictLine, true
 	}
 	sectionsBudget := contentBudget - len(verdictLine)
 	if sectionsBudget >= 2 {
@@ -481,7 +529,11 @@ func truncateCanonicalReviewBody(prefix, canonical string, maxBytes int, notice 
 		canonicalTail += "\n\n"
 	}
 	canonicalTail += verdictLine
-	return marker + "\n" + notice + canonicalReviewSentinel + canonicalTail, true
+	noticePrefix := ""
+	if useNotice {
+		noticePrefix = notice
+	}
+	return marker + "\n" + noticePrefix + canonicalReviewSentinel + canonicalTail, true
 }
 
 type reviewBodyLines struct {
@@ -506,14 +558,14 @@ func rewriteVerdictLine(lines []string, verdictIdx int, event ReviewEvent) {
 	lines[verdictIdx] = reviewVerdictLine(event)
 }
 
-func insertLimitationLine(lines []string, verdictIdx int, limitation string) []string {
+func insertLimitationIntoLines(lines []string, limitation string) []string {
 	limitation = strings.TrimSpace(limitation)
 	if limitation == "" {
 		return lines
 	}
 	headingIdx := -1
 	heading := "## Limitations"
-	for i := verdictIdx - 1; i >= 0; i-- {
+	for i := len(lines) - 1; i >= 0; i-- {
 		trimmed := strings.TrimSpace(lines[i])
 		if trimmed == "## Limitations" || trimmed == "### Limitations" {
 			headingIdx = i
@@ -522,24 +574,22 @@ func insertLimitationLine(lines []string, verdictIdx int, limitation string) []s
 		}
 	}
 	if headingIdx >= 0 {
-		bodyLines := make([]string, 0, verdictIdx-headingIdx)
-		for _, line := range lines[headingIdx+1 : verdictIdx] {
+		bodyLines := make([]string, 0, len(lines)-headingIdx)
+		for _, line := range lines[headingIdx+1:] {
 			trimmed := strings.TrimSpace(line)
 			if trimmed == "" || trimmed == "No limitations reported." {
 				continue
 			}
 			bodyLines = append(bodyLines, line)
 		}
-		bodyLines = append(bodyLines, "- "+limitation)
+		bodyLines = append([]string{"- " + limitation}, bodyLines...)
 		out := make([]string, 0, len(lines)+4)
 		out = append(out, lines[:headingIdx+1]...)
 		out = append(out, "")
 		out = append(out, bodyLines...)
-		out = append(out, "")
-		out = append(out, lines[verdictIdx:]...)
 		return out
 	}
-	prefixLines := append([]string(nil), lines[:verdictIdx]...)
+	prefixLines := append([]string(nil), lines...)
 	for len(prefixLines) > 0 && strings.TrimSpace(prefixLines[len(prefixLines)-1]) == "" {
 		prefixLines = prefixLines[:len(prefixLines)-1]
 	}
@@ -548,14 +598,46 @@ func insertLimitationLine(lines []string, verdictIdx int, limitation string) []s
 	if len(prefixLines) > 0 {
 		out = append(out, "")
 	}
-	out = append(out, heading, "", "- "+limitation, "", lines[verdictIdx])
+	out = append(out, heading, "", "- "+limitation)
 	return out
+}
+
+func insertLimitationLine(lines []string, verdictIdx int, limitation string) []string {
+	if strings.TrimSpace(limitation) == "" {
+		return lines
+	}
+	prefix := insertLimitationIntoLines(lines[:verdictIdx], limitation)
+	out := make([]string, 0, len(prefix)+2+len(lines)-verdictIdx)
+	out = append(out, prefix...)
+	out = append(out, "")
+	out = append(out, lines[verdictIdx:]...)
+	return out
+}
+
+func insertLimitationIntoBody(body, limitation string) string {
+	if strings.TrimSpace(limitation) == "" {
+		return body
+	}
+	trimmed := strings.TrimRight(body, " \t\r\n")
+	var lines []string
+	if trimmed != "" {
+		lines = strings.Split(trimmed, "\n")
+	}
+	lines = insertLimitationIntoLines(lines, limitation)
+	return strings.Join(lines, "\n")
+}
+
+func rewriteNonCanonicalFallback(body string, effective ReviewEvent, limitation string) string {
+	stripped := output.StripVerdictLines(body)
+	stripped = strings.TrimRight(stripped, " \t\r\n")
+	withLimitation := insertLimitationIntoBody(stripped, limitation)
+	return withLimitation + "\n\n" + reviewVerdictLine(effective)
 }
 
 func rewriteCanonicalForEvent(canonical string, event ReviewEvent, limitation string) string {
 	parsed, ok := splitVerdictBody(canonical)
 	if !ok {
-		return canonical
+		return rewriteNonCanonicalFallback(canonical, event, limitation)
 	}
 	lines := parsed.lines
 	if limitation != "" {
@@ -564,28 +646,4 @@ func rewriteCanonicalForEvent(canonical string, event ReviewEvent, limitation st
 	}
 	rewriteVerdictLine(lines, parsed.verdictIdx, event)
 	return strings.Join(lines, "\n")
-}
-
-// renderFallbackReviewBody rewrites a rejected-event review body so its
-// displayed verdict and limitations match the effective COMMENT fallback.
-func renderFallbackReviewBody(body string, requested, effective ReviewEvent) string {
-	limitation := fallbackEventLimitation(requested, effective)
-	if prefix, canonical, ok := splitReviewBodySentinel(body); ok {
-		canonical = rewriteCanonicalForEvent(canonical, effective, limitation)
-		return joinReviewBodySentinel(prefix, canonical)
-	}
-	parsed, ok := splitVerdictBody(body)
-	if ok {
-		lines := parsed.lines
-		lines = insertLimitationLine(lines, parsed.verdictIdx, limitation)
-		parsed.verdictIdx = len(lines) - 1
-		rewriteVerdictLine(lines, parsed.verdictIdx, effective)
-		return strings.Join(lines, "\n")
-	}
-	trimmed := strings.TrimSpace(body)
-	fallback := "## Limitations\n\n- " + limitation + "\n\n" + reviewVerdictLine(effective)
-	if trimmed == "" {
-		return fallback
-	}
-	return trimmed + "\n\n" + fallback
 }
