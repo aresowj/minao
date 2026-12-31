@@ -597,6 +597,15 @@ func cleanAbsPath(path string) string {
 	return filepath.Clean(path)
 }
 
+func hasJSONKeyFold(keys map[string]json.RawMessage, name string) bool {
+	for key := range keys {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func readConfigDocument(path string) (*configDocument, bool, error) {
 	data, ok, err := readBoundedFile(path)
 	if err != nil || !ok {
@@ -626,7 +635,7 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 	if _, err := NormalizeReviewPermissions(doc.Permissions); err != nil {
 		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
 	}
-	_, hasPathRules := rawKeys["pathRules"]
+	hasPathRules := hasJSONKeyFold(rawKeys, "pathRules")
 	if doc.Version <= ConfigVersionV1 && (hasPathRules || len(doc.PathRules) > 0) {
 		return nil, false, fmt.Errorf("parse config %s: pathRules require config version %d", path, ConfigVersion)
 	}

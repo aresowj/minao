@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -425,6 +426,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	}
 
 	reviewChanges, changeLimitations := scope.Changes.ReviewChanges()
+	applicableRules, prepareLimitations := evaluatePreparePathRules(cfg.PathRules, reviewChanges, changeLimitations)
 	prepareResult := PrepareResult{
 		StateVersion:        StateVersion,
 		AuthMode:            authMode,
@@ -435,13 +437,12 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		AutoFix:             state.AutoFix,
 		AutoFixDeniedReason: state.AutoFixDeniedReason,
 		Skip:                false,
-		Limitations:         append([]string(nil), changeLimitations...),
+		Limitations:         prepareLimitations,
 	}
 	if authMode == AuthModeOAuth || authMode == AuthModeWIF {
 		if r.opts.ActionPlanner == nil {
 			return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.action", errors.New("Claude action planner is not configured"))
 		}
-		applicableRules := rules.Match(cfg.PathRules, reviewChanges)
 		planInput := ActionPlanInput{
 			ProjectInstructions:  cfg.ProjectInstructions,
 			PathRules:            rules.RenderTrustedMarkdown(applicableRules),
@@ -529,6 +530,17 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	}
 	prepareResult.CommentID = handle.CommentID
 	return prepareResult, nil
+}
+
+func evaluatePreparePathRules(ruleList []rules.Rule, changes []review.ChangedFile, changeLimitations []string) ([]rules.Rule, []string) {
+	matched, matchLimitations := rules.MatchWithLimitations(ruleList, changes)
+	limitations := append([]string(nil), changeLimitations...)
+	for _, limitation := range matchLimitations {
+		if !slices.Contains(limitations, limitation) {
+			limitations = append(limitations, limitation)
+		}
+	}
+	return matched, limitations
 }
 
 func defaultReviewInstructions(prNumber int) string {

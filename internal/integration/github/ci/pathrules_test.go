@@ -225,6 +225,32 @@ func TestCIPathRulesPrepareAndResumeUseBoundedChangeMetadata(t *testing.T) {
 	}
 }
 
+func TestCIPreparePathRuleEvaluationSurfacesIncompleteLimitations(t *testing.T) {
+	paths := make([]string, rules.MaxPatternsPerRule)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("**/nope%02d", i)
+	}
+	list := make([]rules.Rule, rules.MaxEffectiveRules)
+	for i := range list {
+		list[i] = rules.Rule{
+			ID:           fmt.Sprintf("adversarial-%02d", i),
+			Paths:        append([]string(nil), paths...),
+			Instructions: "Check adversarial paths.",
+		}
+	}
+	changes := []review.ChangedFile{{Status: "M", Path: strings.Repeat("a/", 2047) + "a"}}
+	matched, limitations := evaluatePreparePathRules(list, changes, []string{"base metadata limitation"})
+	if len(matched) != 0 {
+		t.Fatalf("matched = %+v, want none", matched)
+	}
+	if len(limitations) != 2 ||
+		limitations[0] != "base metadata limitation" ||
+		!strings.Contains(limitations[1], "bounded work limit") ||
+		!strings.Contains(limitations[1], "incomplete") {
+		t.Fatalf("limitations = %v, want metadata plus incomplete matching limitation", limitations)
+	}
+}
+
 func TestCIPRPathRulesClaudeActionPrompt(t *testing.T) {
 	repo := newCIPathRulesRepo(t)
 	h := newCIHarnessWithRepo(t, repo)

@@ -21,8 +21,14 @@ A shared matcher renders only validated rule ids and instructions into the
 trusted prompt before the fixed structured output contract, and previews
 expose rule ids only. Matching uses bounded structured changed-path metadata
 from Git, including rename old/destination paths and deletions, and reports
-metadata omission or truncation as limitations. The matcher consumes
-`review.ChangedFile` directly so CI and local reviews need no conversion layer.
+metadata omission or truncation as limitations. The shared matcher also
+precompiles trusted patterns, avoids per-path rune allocations and enforces a
+deterministic work budget; exhausting that budget stops evaluation early and
+surfaces an incomplete-evaluation limitation in previews, prepare output, and
+review results. Path rule validation rejects Unicode control and format
+characters and version 1 rejects any case variant of the `pathRules` key. The
+matcher consumes `review.ChangedFile` directly so CI and local reviews need no
+conversion layer.
 
 ## Alternatives
 
@@ -36,7 +42,7 @@ previews made target metadata more visible than needed for safe dry runs.
 Configuration and previews stay simpler and trust separation is easier to
 verify across CLI and GitHub Actions prepare, execute, and resume paths. Rule
 updates across trusted layers require distinct ids instead of same-id
-overrides. Matching remains bounded by metadata limits, and future rule
-features should extend the shared list/matcher rather than duplicate preview
-logic. See [configuration](../../configuration.md#path-specific-review-rules-version-2)
+overrides. Matching remains bounded by metadata limits and the matcher work
+budget, and future rule features should extend the shared list/matcher rather
+than duplicate preview logic. See [configuration](../../configuration.md#path-specific-review-rules-version-2)
 and [architecture](../../architecture.md#core-invariants).

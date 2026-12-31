@@ -364,6 +364,71 @@ func TestEnginePathMatchedReviewUsesCanonicalContractAndTrustedPolicy(t *testing
 	}
 }
 
+func adversarialPathRules() []rules.Rule {
+	paths := make([]string, rules.MaxPatternsPerRule)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("**/nope%02d", i)
+	}
+	list := make([]rules.Rule, rules.MaxEffectiveRules)
+	for i := range list {
+		list[i] = rules.Rule{
+			ID:           fmt.Sprintf("adversarial-%02d", i),
+			Paths:        append([]string(nil), paths...),
+			Instructions: "Check adversarial paths.",
+		}
+	}
+	return list
+}
+
+func TestEnginePathRulesIncompleteMatchingSurfacesLimitations(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	material := sampleContext()
+	material.Changes = []review.ChangedFile{{Status: "M", Path: strings.Repeat("a/", 2047) + "a"}}
+	backend := &fakeBackend{id: "opencode"}
+	engine := mustEngine(t, Options{
+		Registry:  reg,
+		Discovery: okDiscovery(t),
+		Source:    &fakeSource{context: material},
+		Backends:  map[string]review.Backend{"deepseek": backend},
+		Prompt:    PromptOptions{PathRules: adversarialPathRules()},
+	})
+	runOpts := RunOptions{
+		ExplicitProvider: "deepseek",
+		ExplicitModel:    "deepseek/deepseek-flash",
+	}
+	dryRun := runOpts
+	dryRun.DryRun = true
+	outcome, err := engine.Run(context.Background(), sampleRequest(), dryRun, nil)
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if outcome.Preview == nil {
+		t.Fatal("missing preview")
+	}
+	for name, limitations := range map[string][]string{
+		"preview":       outcome.Preview.Limitations,
+		"input preview": outcome.Preview.Input.Limitations,
+	} {
+		if !containsText(limitations, "bounded work limit") || !containsText(limitations, "incomplete") {
+			t.Fatalf("%s limitations = %v, want incomplete matching limitation", name, limitations)
+		}
+	}
+
+	outcome, err = engine.Run(context.Background(), sampleRequest(), runOpts, nil)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if backend.callCount() != 1 {
+		t.Fatalf("backend calls = %d, want 1", backend.callCount())
+	}
+	if !containsText(backend.captured()[0].Context.Limitations, "bounded work limit") {
+		t.Fatalf("backend context limitations = %v, want matching limitation", backend.captured()[0].Context.Limitations)
+	}
+	if !containsText(outcome.Result.Limitations, "bounded work limit") || outcome.Result.Verdict == review.VerdictPass || outcome.Result.Approved() {
+		t.Fatalf("result = %+v, want incomplete-matching limitation withholding pass", outcome.Result)
+	}
+}
+
 func TestEnginePathRulesDefaultsClone(t *testing.T) {
 	reg := mustDefaultRegistry(t)
 	callerRules := []rules.Rule{{ID: "base", Paths: []string{"base/**"}, Instructions: "BASE RULE"}}

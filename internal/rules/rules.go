@@ -28,6 +28,11 @@ const (
 	MaxRuleIDBytes = 64
 	// MaxInstructionsRunes bounds one rule's trusted review instructions.
 	MaxInstructionsRunes = 4096
+	// MaxMatchWork bounds the deterministic matcher work performed for one
+	// Match call across all trusted rules and changed paths. When the bound is
+	// reached, callers receive the rules evaluated so far plus an
+	// incomplete-evaluation limitation instead of unbounded CPU work.
+	MaxMatchWork = 4_000_000
 )
 
 // Rule is one trusted path-scoped review rule. Paths are repository-relative
@@ -168,8 +173,8 @@ func ValidatePattern(pattern string) error {
 		return errors.New("path pattern must not contain backslashes or NUL")
 	}
 	for _, r := range pattern {
-		if r < 0x20 || r == 0x7f {
-			return errors.New("path pattern must not contain control characters")
+		if isDisallowedReviewRune(r) {
+			return errors.New("path pattern must not contain control characters or Unicode format controls")
 		}
 		if r == '[' || r == ']' || r == '{' || r == '}' {
 			return errors.New("path pattern supports only '*', '?', and '**' wildcards")
@@ -203,18 +208,36 @@ func validateInstructions(id, instructions string) error {
 		return fmt.Errorf("rule %q: instructions must be at most %d characters", id, MaxInstructionsRunes)
 	}
 	for _, r := range instructions {
-		if r == '\n' || r == '\r' || r == '\t' {
+		if r == '\n' || r == '\t' {
 			continue
 		}
-		if r < 0x20 || r == 0x7f || unicode.IsControl(r) {
-			return fmt.Errorf("rule %q: instructions contain control characters", id)
+		if isDisallowedReviewRune(r) {
+			return fmt.Errorf("rule %q: instructions contain control characters or Unicode format controls", id)
 		}
 	}
 	return nil
 }
 
+func isDisallowedReviewRune(r rune) bool {
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+type segmentKind uint8
+
+const (
+	segmentLiteral segmentKind = iota
+	segmentWildcard
+	segmentDoubleStar
+)
+
+type compiledSegment struct {
+	kind    segmentKind
+	literal string
+	runes   []rune
+}
+
 type compiledPattern struct {
-	segments []string
+	segments []compiledSegment
 }
 
 type compiledRule struct {
@@ -222,11 +245,41 @@ type compiledRule struct {
 	exclude []compiledPattern
 }
 
-type compiledChange struct {
-	path       []string
-	oldPath    []string
-	hasPath    bool
-	hasOldPath bool
+type workBudget struct {
+	remaining  int
+	incomplete bool
+}
+
+func (b *workBudget) spend(units int) bool {
+	if units < 1 {
+		units = 1
+	}
+	if b.remaining < units {
+		b.remaining = 0
+		b.incomplete = true
+		return false
+	}
+	b.remaining -= units
+	return true
+}
+
+func compilePattern(pattern string) compiledPattern {
+	raw := strings.Split(pattern, "/")
+	segments := make([]compiledSegment, 0, len(raw))
+	for _, part := range raw {
+		switch {
+		case part == "**":
+			if n := len(segments); n > 0 && segments[n-1].kind == segmentDoubleStar {
+				continue
+			}
+			segments = append(segments, compiledSegment{kind: segmentDoubleStar})
+		case strings.ContainsAny(part, "*?"):
+			segments = append(segments, compiledSegment{kind: segmentWildcard, literal: part, runes: []rune(part)})
+		default:
+			segments = append(segments, compiledSegment{kind: segmentLiteral, literal: part})
+		}
+	}
+	return compiledPattern{segments: segments}
 }
 
 func compileRule(rule Rule) (compiledRule, bool) {
@@ -236,7 +289,7 @@ func compileRule(rule Rule) (compiledRule, bool) {
 	compile := func(patterns []string) []compiledPattern {
 		out := make([]compiledPattern, len(patterns))
 		for i, pattern := range patterns {
-			out[i] = compiledPattern{segments: strings.Split(pattern, "/")}
+			out[i] = compilePattern(pattern)
 		}
 		return out
 	}
@@ -246,103 +299,168 @@ func compileRule(rule Rule) (compiledRule, bool) {
 	}, true
 }
 
-func compileChange(change review.ChangedFile) compiledChange {
-	var out compiledChange
-	if segments, ok := splitMatchPath(change.Path); ok {
-		out.path = segments
-		out.hasPath = true
-	}
-	if change.OldPath != "" && change.OldPath != change.Path {
-		if segments, ok := splitMatchPath(change.OldPath); ok {
-			out.oldPath = segments
-			out.hasOldPath = true
-		}
-	}
-	return out
-}
-
-func splitMatchPath(path string) ([]string, bool) {
+func splitMatchPathInto(dst []string, path string, budget *workBudget) ([]string, bool) {
 	if path == "" || strings.HasPrefix(path, "/") || strings.HasSuffix(path, "/") {
 		return nil, false
 	}
-	return strings.Split(path, "/"), true
+	if !budget.spend(len(path)) {
+		return nil, false
+	}
+	dst = dst[:0]
+	start := 0
+	for i := 0; i <= len(path); i++ {
+		if i == len(path) || path[i] == '/' {
+			dst = append(dst, path[start:i])
+			start = i + 1
+		}
+	}
+	return dst, true
 }
 
-func (r compiledRule) matchesPath(path []string) bool {
+func (r compiledRule) matchesPath(path []string, budget *workBudget) bool {
+	if len(path) == 0 {
+		return false
+	}
 	included := false
 	for _, pattern := range r.include {
-		if matchSegments(pattern.segments, path) {
+		if matchSegments(pattern, path, budget) {
 			included = true
 			break
+		}
+		if budget.incomplete {
+			return false
 		}
 	}
 	if !included {
 		return false
 	}
 	for _, pattern := range r.exclude {
-		if matchSegments(pattern.segments, path) {
+		if matchSegments(pattern, path, budget) {
+			return false
+		}
+		if budget.incomplete {
 			return false
 		}
 	}
 	return true
 }
 
-func (r compiledRule) matchesChange(change compiledChange) bool {
-	if change.hasPath && r.matchesPath(change.path) {
+func (r compiledRule) matchesChange(path []string, hasPath bool, oldPath []string, hasOldPath bool, budget *workBudget) bool {
+	if hasPath && r.matchesPath(path, budget) {
 		return true
 	}
-	if change.hasOldPath && r.matchesPath(change.oldPath) {
+	if budget.incomplete {
+		return false
+	}
+	if hasOldPath && r.matchesPath(oldPath, budget) {
 		return true
 	}
 	return false
 }
 
-// Match evaluates the trusted rule list in order against changed entries and
-// returns the rules that apply, without retaining per-hit change details. A
-// rule matches when either the current path or the old path (rename/copy)
-// satisfies its include patterns and does not satisfy its exclude patterns.
-// Patterns and paths are validated and split once per call rather than per
-// rule/path pair.
-func Match(list []Rule, changes []review.ChangedFile) []Rule {
+const matchIncompleteLimitation = "Path-specific review rule matching reached the bounded work limit and stopped early; some rules or changed paths were not evaluated, so applicable rules may be incomplete."
+
+// MatchWithLimitations evaluates the trusted rule list in order against
+// changed entries and returns the rules that apply plus any limitation when
+// the bounded matching work budget stopped evaluation early. A rule matches
+// when either the current path or the old path (rename/copy) satisfies its
+// include patterns and does not satisfy its exclude patterns. Patterns and
+// paths are validated and split once per call; wildcard matching uses
+// precompiled pattern runes and does not allocate per path segment.
+func MatchWithLimitations(list []Rule, changes []review.ChangedFile) ([]Rule, []string) {
 	if len(list) == 0 || len(changes) == 0 {
-		return nil
+		return nil, nil
 	}
-	compiledChanges := make([]compiledChange, len(changes))
-	for i, change := range changes {
-		compiledChanges[i] = compileChange(change)
+	compiled := make([]compiledRule, len(list))
+	valid := make([]bool, len(list))
+	for i, rule := range list {
+		if c, ok := compileRule(rule); ok {
+			compiled[i] = c
+			valid[i] = true
+		}
 	}
-	var matched []Rule
-	for _, rule := range list {
-		compiled, ok := compileRule(rule)
-		if !ok {
+	matched := make([]bool, len(list))
+	budget := workBudget{remaining: MaxMatchWork}
+	var pathSegments, oldPathSegments []string
+	for _, change := range changes {
+		if budget.incomplete {
+			break
+		}
+		if !budget.spend(1) {
+			break
+		}
+		var hasPath, hasOldPath bool
+		pathSegments, hasPath = splitMatchPathInto(pathSegments, change.Path, &budget)
+		if budget.incomplete {
+			break
+		}
+		if change.OldPath != "" && change.OldPath != change.Path {
+			oldPathSegments, hasOldPath = splitMatchPathInto(oldPathSegments, change.OldPath, &budget)
+			if budget.incomplete {
+				break
+			}
+		}
+		if !hasPath && !hasOldPath {
 			continue
 		}
-		for _, change := range compiledChanges {
-			if compiled.matchesChange(change) {
-				matched = append(matched, cloneRule(rule))
+		for i := range compiled {
+			if !valid[i] || matched[i] {
+				continue
+			}
+			if !budget.spend(1) {
+				break
+			}
+			if compiled[i].matchesChange(pathSegments, hasPath, oldPathSegments, hasOldPath, &budget) {
+				matched[i] = true
+			}
+			if budget.incomplete {
 				break
 			}
 		}
 	}
+	var result []Rule
+	for i, ok := range matched {
+		if ok {
+			result = append(result, cloneRule(list[i]))
+		}
+	}
+	if budget.incomplete {
+		return result, []string{matchIncompleteLimitation}
+	}
+	return result, nil
+}
+
+// Match evaluates the trusted rule list in order and returns the applicable
+// rules. It is the compatibility wrapper around MatchWithLimitations; callers
+// that must surface incomplete evaluation should use MatchWithLimitations.
+func Match(list []Rule, changes []review.ChangedFile) []Rule {
+	matched, _ := MatchWithLimitations(list, changes)
 	return matched
 }
 
-func matchSegments(pattern, path []string) bool {
+func matchSegments(pattern compiledPattern, path []string, budget *workBudget) bool {
+	segments := pattern.segments
 	pi, ti := 0, 0
 	starPi, starTi := -1, -1
 	for ti < len(path) {
-		if pi < len(pattern) && pattern[pi] == "**" {
+		if !budget.spend(1) {
+			return false
+		}
+		if pi < len(segments) && segments[pi].kind == segmentDoubleStar {
 			starPi = pi
 			starTi = ti
 			pi++
 			continue
 		}
-		if pi < len(pattern) && matchSegment(pattern[pi], path[ti]) {
+		if pi < len(segments) && matchCompiledSegment(segments[pi], path[ti], budget) {
 			pi++
 			ti++
 			continue
 		}
-		if starPi >= 0 {
+		if budget.incomplete {
+			return false
+		}
+		if starTi >= 0 {
 			starTi++
 			ti = starTi
 			pi = starPi + 1
@@ -350,27 +468,40 @@ func matchSegments(pattern, path []string) bool {
 		}
 		return false
 	}
-	for pi < len(pattern) && pattern[pi] == "**" {
+	for pi < len(segments) && segments[pi].kind == segmentDoubleStar {
+		if !budget.spend(1) {
+			return false
+		}
 		pi++
 	}
-	return pi == len(pattern)
+	return pi == len(segments)
 }
 
-func matchSegment(pattern, segment string) bool {
-	if pattern == segment {
-		return true
+func matchCompiledSegment(pattern compiledSegment, segment string, budget *workBudget) bool {
+	if pattern.kind == segmentLiteral {
+		if len(pattern.literal) != len(segment) {
+			budget.spend(1)
+			return false
+		}
+		if !budget.spend(1 + len(pattern.literal)) {
+			return false
+		}
+		return pattern.literal == segment
 	}
-	if !strings.ContainsAny(pattern, "*?") {
+	if pattern.kind != segmentWildcard {
 		return false
 	}
-	p := []rune(pattern)
-	s := []rune(segment)
+	p := pattern.runes
 	pi, si := 0, 0
 	starPi, starSi := -1, -1
-	for si < len(s) {
-		if pi < len(p) && (p[pi] == '?' || p[pi] == s[si]) {
+	for si < len(segment) {
+		if !budget.spend(1) {
+			return false
+		}
+		r, width := utf8.DecodeRuneInString(segment[si:])
+		if pi < len(p) && (p[pi] == '?' || p[pi] == r) {
 			pi++
-			si++
+			si += width
 			continue
 		}
 		if pi < len(p) && p[pi] == '*' {
@@ -380,14 +511,21 @@ func matchSegment(pattern, segment string) bool {
 			continue
 		}
 		if starPi >= 0 {
-			pi = starPi + 1
-			starSi++
+			if starSi >= len(segment) {
+				return false
+			}
+			_, width = utf8.DecodeRuneInString(segment[starSi:])
+			starSi += width
 			si = starSi
+			pi = starPi + 1
 			continue
 		}
 		return false
 	}
 	for pi < len(p) && p[pi] == '*' {
+		if !budget.spend(1) {
+			return false
+		}
 		pi++
 	}
 	return pi == len(p)

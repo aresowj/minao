@@ -26,6 +26,11 @@ func TestValidateRuleBoundsAndPatterns(t *testing.T) {
 		},
 		validRule("spaces", "dir with space/**"),
 		validRule("unicode", "docs/日本語/**"),
+		{
+			ID:           "multiline",
+			Paths:        []string{"src/**"},
+			Instructions: "Check this\trule\ncarefully.",
+		},
 	}
 	for _, rule := range valid {
 		if err := Validate(rule); err != nil {
@@ -52,6 +57,8 @@ func TestValidateRuleBoundsAndPatterns(t *testing.T) {
 		{"double slash", Rule{ID: "x", Paths: []string{"src//foo"}, Instructions: "x"}, "empty segments"},
 		{"backslash", Rule{ID: "x", Paths: []string{`src\\foo`}, Instructions: "x"}, "backslashes"},
 		{"control", Rule{ID: "x", Paths: []string{"src/\nfoo"}, Instructions: "x"}, "control characters"},
+		{"pattern C1 control", Rule{ID: "x", Paths: []string{"src/\u0085foo"}, Instructions: "x"}, "control characters"},
+		{"pattern format control", Rule{ID: "x", Paths: []string{"src/\u202efoo"}, Instructions: "x"}, "format controls"},
 		{"invalid glob", Rule{ID: "x", Paths: []string{"src/[ab]"}, Instructions: "x"}, "only '*', '?', and '**'"},
 		{"brace", Rule{ID: "x", Paths: []string{"src/{a,b}"}, Instructions: "x"}, "only '*', '?', and '**'"},
 		{"bad doublestar", Rule{ID: "x", Paths: []string{"src/**.go"}, Instructions: "x"}, "complete path segment"},
@@ -62,6 +69,9 @@ func TestValidateRuleBoundsAndPatterns(t *testing.T) {
 		{"long instructions", Rule{ID: "x", Paths: []string{"src/**"}, Instructions: strings.Repeat("x", MaxInstructionsRunes+1)}, "at most 4096"},
 		{"instruction NUL", Rule{ID: "x", Paths: []string{"src/**"}, Instructions: "a\x00b"}, "control characters"},
 		{"instruction control", Rule{ID: "x", Paths: []string{"src/**"}, Instructions: "a\x1bb"}, "control characters"},
+		{"instruction carriage return", Rule{ID: "x", Paths: []string{"src/**"}, Instructions: "a\rb"}, "control characters"},
+		{"instruction C1 control", Rule{ID: "x", Paths: []string{"src/**"}, Instructions: "a\u0085b"}, "control characters"},
+		{"instruction format control", Rule{ID: "x", Paths: []string{"src/**"}, Instructions: "a\u200bb"}, "format controls"},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,6 +163,49 @@ func TestMatchPathComplexDoublestarAndSegmentWildcards(t *testing.T) {
 		if err := ValidatePattern(tc.pattern); err != nil {
 			t.Errorf("ValidatePattern(%q) = %v", tc.pattern, err)
 		}
+	}
+}
+
+func TestMatchWithLimitationsBoundsAdversarialLongPathWork(t *testing.T) {
+	paths := make([]string, MaxPatternsPerRule)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("**/nope%02d", i)
+	}
+	list := make([]Rule, MaxEffectiveRules)
+	for i := range list {
+		list[i] = Rule{
+			ID:           fmt.Sprintf("adversarial-%02d", i),
+			Paths:        append([]string(nil), paths...),
+			Instructions: "Check adversarial paths.",
+		}
+	}
+	longPath := strings.Repeat("a/", 2047) + "a"
+	if len(longPath) > review.MaxChangedPathBytes {
+		t.Fatalf("test path length = %d", len(longPath))
+	}
+	matched, limitations := MatchWithLimitations(list, []review.ChangedFile{{Status: "M", Path: longPath}})
+	if len(limitations) != 1 ||
+		!strings.Contains(limitations[0], "bounded work limit") ||
+		!strings.Contains(limitations[0], "incomplete") {
+		t.Fatalf("limitations = %v, want bounded incomplete evaluation limitation", limitations)
+	}
+	for _, rule := range matched {
+		if rule.ID == "" {
+			t.Fatalf("matched rule missing id: %+v", rule)
+		}
+	}
+}
+
+func TestMatchWithLimitationsNormalEvaluationHasNoLimitation(t *testing.T) {
+	matched, limitations := MatchWithLimitations(
+		[]Rule{validRule("src", "src/**")},
+		[]review.ChangedFile{{Status: "M", Path: "src/a.go"}},
+	)
+	if len(limitations) != 0 {
+		t.Fatalf("unexpected limitations = %v", limitations)
+	}
+	if len(matched) != 1 || matched[0].ID != "src" {
+		t.Fatalf("matched = %+v, want src", matched)
 	}
 }
 
@@ -294,9 +347,10 @@ func MatchPath(pattern, path string) bool {
 	if err := ValidatePattern(pattern); err != nil {
 		return false
 	}
-	target, ok := splitMatchPath(path)
+	budget := &workBudget{remaining: MaxMatchWork}
+	target, ok := splitMatchPathInto(nil, path, budget)
 	if !ok {
 		return false
 	}
-	return matchSegments(strings.Split(pattern, "/"), target)
+	return matchSegments(compilePattern(pattern), target, budget)
 }

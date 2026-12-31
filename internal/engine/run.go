@@ -97,7 +97,10 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	material = cloneReviewContext(material)
 
-	composed, matchedRules, err := e.composePromptFor(request, material, profile)
+	composed, matchedRules, matchLimitations, err := e.composePromptFor(request, material, profile)
+	if len(matchLimitations) > 0 {
+		material.Limitations = mergeUniqueStrings(material.Limitations, matchLimitations)
+	}
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
 	}

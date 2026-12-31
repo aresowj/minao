@@ -114,9 +114,11 @@ severities, and locations, and rejects malformed or unknown structured content
 as an `incomplete` error. Omitted `version` is accepted as legacy version 0;
 future versions are rejected until explicitly supported. Trusted top-level
 path-specific review rules are matched from source-collected bounded
-changed-path metadata by one shared matcher used for previews and execution,
-then rendered into the trusted instructions before this fixed output contract;
-rule text cannot alter output validation or trusted result gates. The legacy
+changed-path metadata by one shared matcher used for previews and execution
+with a deterministic work budget that reports incomplete evaluation as a
+limitation, then rendered into the trusted instructions before this fixed
+output contract; rule text cannot alter output validation or trusted result
+gates. The legacy
 `markdown` envelope field is accepted for compatibility but is ignored for
 machine output. `version` and additive Go/JSON fields keep older machine
 consumers compatible; canonical Markdown generation, legacy prose downgrade,

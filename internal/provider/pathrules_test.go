@@ -179,6 +179,41 @@ func TestPathRulesStrictValidationErrors(t *testing.T) {
 			want: "pathRules require config version 2",
 		},
 		{
+			name: "v1 differently cased empty key rejected",
+			doc:  `{"version":1,"PathRules":[]}`,
+			want: "pathRules require config version 2",
+		},
+		{
+			name: "v1 upper case empty key rejected",
+			doc:  `{"version":1,"PATHRULES":[]}`,
+			want: "pathRules require config version 2",
+		},
+		{
+			name: "unversioned differently cased empty key rejected",
+			doc:  `{"PathRules":[]}`,
+			want: "pathRules require config version 2",
+		},
+		{
+			name: "pattern C1 control rejected",
+			doc:  `{"version":2,"pathRules":[{"id":"go","paths":["**/\u0085*.go"],"instructions":"x"}]}`,
+			want: "control characters",
+		},
+		{
+			name: "pattern format control rejected",
+			doc:  `{"version":2,"pathRules":[{"id":"go","paths":["**/\u202e*.go"],"instructions":"x"}]}`,
+			want: "format controls",
+		},
+		{
+			name: "instructions carriage return rejected",
+			doc:  `{"version":2,"pathRules":[{"id":"go","paths":["**/*.go"],"instructions":"a\rb"}]}`,
+			want: "control characters",
+		},
+		{
+			name: "instructions format control rejected",
+			doc:  `{"version":2,"pathRules":[{"id":"go","paths":["**/*.go"],"instructions":"a\u202eb"}]}`,
+			want: "format controls",
+		},
+		{
 			name: "unknown rule field",
 			doc:  `{"version":2,"pathRules":[{"id":"go","paths":["**/*.go"],"instructions":"x","run":"go test"}]}`,
 			want: "unknown field",
@@ -253,6 +288,7 @@ func TestPathRulesSchemaValidation(t *testing.T) {
 	}
 	valid := []string{
 		`{"version":2,"pathRules":[{"id":"go-module","paths":["services/payments/**","**/*.go"],"excludePaths":["**/*_test.go"],"instructions":"Check module boundaries."}]}`,
+		`{"version":2,"pathRules":[{"id":"multiline","paths":["a"],"instructions":"line one\nline two\tindented"}]}`,
 	}
 	for _, doc := range valid {
 		if err := validate(doc); err != nil {
@@ -267,6 +303,9 @@ func TestPathRulesSchemaValidation(t *testing.T) {
 		`{"version":2,"pathRules":[{"id":"x","paths":["a"]}]}`,
 		`{"version":2,"pathRules":[{"id":"x","paths":["a"],"instructions":""}]}`,
 		`{"version":2,"pathRules":[{"id":"x","paths":["` + strings.Repeat("a", 257) + `"],"instructions":"b"}]}`,
+		`{"version":2,"pathRules":[{"id":"x","paths":["a\u0085b"],"instructions":"b"}]}`,
+		`{"version":2,"pathRules":[{"id":"x","paths":["a"],"instructions":"b\u202ec"}]}`,
+		`{"version":2,"pathRules":[{"id":"x","paths":["a"],"instructions":"a\rb"}]}`,
 		`{"version":2,"pathRules":[{"id":"Bad","paths":["a"],"instructions":"b"}]}`,
 		`{"version":2,"profiles":{"security":{"pathRules":[{"id":"auth","paths":["internal/auth/**"],"instructions":"Check authorization."}]}}}`,
 	}

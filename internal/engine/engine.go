@@ -290,17 +290,20 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, []rules.Rule, error) {
-	matched := rules.Match(e.opts.Prompt.PathRules, material.Changes)
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, []rules.Rule, []string, error) {
+	matched, matchLimitations := rules.MatchWithLimitations(e.opts.Prompt.PathRules, material.Changes)
+	if len(matchLimitations) > 0 {
+		material.Limitations = mergeUniqueStrings(material.Limitations, matchLimitations)
+	}
 	effective := e.promptOptionsFor(profile)
 	effective.PathRules = matched
 	cloned := *e
 	cloned.opts.Prompt = effective
 	composed, err := cloned.composePrompt(request, material)
 	if err != nil {
-		return prompt.Composition{}, matched, err
+		return prompt.Composition{}, matched, matchLimitations, err
 	}
-	return composed, matched, nil
+	return composed, matched, matchLimitations, nil
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {

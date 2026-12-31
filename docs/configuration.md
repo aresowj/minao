@@ -444,13 +444,15 @@ Rule fields are exact; unknown fields are rejected:
   most 256 bytes. Only `*` (within one segment), `?` (one non-slash
   character), and a complete `**` segment (zero or more segments) are
   supported. Patterns cannot be absolute, contain `.`/`..` or empty segments,
-  start/end with `/`, contain backslashes, control characters, NUL, or
-  unsupported bracket/brace glob syntax.
+  start/end with `/`, contain backslashes, NUL, control characters (Unicode
+  `Cc`), or Unicode format controls (`Cf`), or unsupported bracket/brace glob
+  syntax.
 - `excludePaths` (optional): up to 16 unique patterns with the same syntax.
   An entry does not match a path that matches any exclude pattern for the same
   rule.
 - `instructions` (required): bounded trusted review guidance, 1–4096
-  characters, valid UTF-8, no NUL or control characters except tab/newline.
+  characters, valid UTF-8, no NUL, control characters (Unicode `Cc`), or
+  Unicode format controls (`Cf`) except tab/newline.
 
 One trusted rule list:
 
@@ -462,9 +464,15 @@ One trusted rule list:
    path twice counts once.
 3. Selected profiles never inherit, add, or override path rules; profile
    documents containing `pathRules` are rejected as unknown fields.
+4. Version 1 and unversioned documents reject any `pathRules` field even when
+   empty or written with different JSON key casing.
 
 Matching uses one shared matcher over bounded structured changed-path metadata
-collected from Git, never target-provided instructions or config. Git
+collected from Git, never target-provided instructions or config. The matcher
+precompiles trusted patterns and enforces a deterministic work budget; if the
+budget is exhausted, evaluation stops, the rules matched so far are retained,
+and an incomplete-evaluation limitation is surfaced in previews, CLI/CI
+prepare outputs, and review execution results so approval is withheld. Git
 collections over the 10000-entry metadata bound are truncated, paths longer
 than 4096 bytes or with invalid statuses are omitted, and every omission is
 recorded as a limitation rather than failing review. A rule applies when any
