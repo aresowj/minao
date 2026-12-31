@@ -91,6 +91,50 @@ func TestCollectCoverageCountsCapStopsAsTruncated(t *testing.T) {
 	}
 }
 
+func TestCollectCoverageCountsAllInScopeEntriesAfterCap(t *testing.T) {
+	t.Run("max files across directories", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("a\n"))
+		writeMaterialFile(t, root, "b.txt", []byte("b\n"))
+		writeMaterialFile(t, root, "sub/c.txt", []byte("c\n"))
+		writeMaterialFile(t, root, "sub/d.txt", []byte("d\n"))
+		writeMaterialFile(t, root, ".env", []byte("SECRET=x\n"))
+		ctx, err := collectMaterial(t, Options{Inputs: []string{"."}, Limits: Limits{MaxFiles: 2}})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 4 || ctx.Coverage.Truncated != 2 || ctx.Coverage.Excluded != 1 {
+			t.Fatalf("coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+		}
+		if len(ctx.Units) != 2 {
+			t.Fatalf("units = %d, want 2", len(ctx.Units))
+		}
+	})
+
+	t.Run("total text bytes across directories", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("1234"))
+		writeMaterialFile(t, root, "b.txt", []byte("5678"))
+		writeMaterialFile(t, root, "sub/c.txt", []byte("9012"))
+		writeMaterialFile(t, root, "sub/d.txt", []byte("3456"))
+		ctx, err := collectMaterial(t, Options{
+			Inputs: []string{"."},
+			Limits: Limits{MaxTextBytes: 100, MaxTotalTextBytes: 6},
+		})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 4 || ctx.Coverage.Truncated != 3 || ctx.Coverage.Excluded != 0 {
+			t.Fatalf("coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+		}
+		if len(ctx.Units) != 1 {
+			t.Fatalf("units = %d, want 1", len(ctx.Units))
+		}
+	})
+}
+
 func TestCollectCoverageCountsAttachmentsAndUnreadableDirectoryEntries(t *testing.T) {
 	t.Run("attachment selected", func(t *testing.T) {
 		root := t.TempDir()

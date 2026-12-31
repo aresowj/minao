@@ -67,7 +67,14 @@ func RedactDiff(diff string) (string, bool) {
 type DiffRedactor struct{ inBlock bool }
 
 // Line masks one diff line, preserving its original line ending.
-func (r *DiffRedactor) Line(line string) (string, bool) {
+func (r *DiffRedactor) Line(line string, truncated bool) (string, bool) {
+	// A discarded suffix may contain a BEGIN marker. Withhold the line and
+	// subsequent content until a complete END marker or the next file.
+	if truncated {
+		r.inBlock = true
+		masked, _, _ := redactLine(line, true, true)
+		return masked + "\n", true
+	}
 	raw := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 	masked, changed, next := redactLine(raw, r.inBlock, true)
 	r.inBlock = next

@@ -12,7 +12,9 @@ or input-byte budget flags are deferred.
   `review.ReviewUnit` entries. Each hunk unit carries its file diff header so a
   hunk remains reviewable as a standalone unit. Large hunks split at line
   boundaries. The stream masks multiline secrets before splitting and marks
-  truncated evidence. Default bounds are 2000 files,
+  truncated evidence. If a single line exceeds the limit, a key marker could
+  be missing. Minao masks that line and following content through a closing
+  marker or the next file. Default bounds are 2000 files,
   16 MiB total patch evidence, 128 KiB per hunk/header, and 1 MiB for the legacy
   joined `git:diff` text string.
 - `internal/input/material` collects directory files deterministically into

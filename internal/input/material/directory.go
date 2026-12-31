@@ -229,9 +229,6 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
 	}
-	if s.stopped {
-		return nil
-	}
 	rules := inherited
 	ignoreLabel := sourceLabel(rootArg, joinRel(relDir, ".gitignore"))
 	ignorePath := filepath.Join(dirAbs, ".gitignore")
@@ -302,9 +299,6 @@ func (s *collectState) walkDirectory(ctx context.Context, rootCanon, dirAbs, rel
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return contextError(op, err)
-		}
-		if s.stopped {
-			return nil
 		}
 		name := entry.Name()
 		if name == ".git" {
@@ -416,6 +410,11 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 	}
 	sourceID := canonicalSourceIdentity(absPath)
 	if s.hasSource(sourceID) {
+		return nil
+	}
+	if s.stopped {
+		s.coverage.Selected++
+		s.coverage.Truncated++
 		return nil
 	}
 	if info.Size() > s.limits.MaxTextBytes {

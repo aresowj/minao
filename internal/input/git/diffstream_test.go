@@ -557,3 +557,82 @@ func TestSplitDiffRedactsEntirePrivateKey(t *testing.T) {
 		t.Fatal("expected following text and redaction limitation")
 	}
 }
+
+func TestSplitDiffRedactsPrivateKeyHiddenAfterLongLineCutoff(t *testing.T) {
+	repo := newTestRepo(t)
+	base := repo.commit(map[string]string{"fixture.txt": "base\n"}, "base")
+	longLine := strings.Repeat("x", 600) + "-----BEGIN PRIVATE KEY-----"
+	body := "base\n" + longLine + "\n" + strings.Repeat("SYNTHETIC_KEY_LINE\n", 20) + "-----END PRIVATE KEY-----\nafter-block\n"
+	head := repo.commit(map[string]string{"fixture.txt": body}, "changed")
+	got, err := DiffCommits(context.Background(), repo.dir, base, head, DiffOptions{
+		MaxHunkBytes:       256,
+		MaxLegacyDiffBytes: 256,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Units) < 2 {
+		t.Fatalf("expected split diff units, got %d", len(got.Units))
+	}
+	for _, unit := range got.Units {
+		if strings.Contains(unit.Text, "SYNTHETIC_KEY_LINE") {
+			t.Fatal("private key body leaked after marker beyond line cutoff")
+		}
+	}
+	if !strings.Contains(got.Units[len(got.Units)-1].Text, "after-block") {
+		t.Fatalf("expected text after block: %q", got.Units[len(got.Units)-1].Text)
+	}
+	if len(got.Limitations) == 0 || got.Coverage == nil || got.Coverage.Truncated != 1 {
+		t.Fatal("missing redaction limitation or truncated coverage")
+	}
+}
+
+func TestDiffNextFileHeaderOverBudgetDoesNotTruncateCompletedFile(t *testing.T) {
+	repo := newTestRepo(t)
+	c1 := repo.commit(map[string]string{"a.txt": "a\n", "b.txt": "b\n"}, "base")
+	repo.writeFile("a.txt", "a2\n")
+	repo.writeFile("b.txt", "b2\n")
+	c2 := repo.commit(nil, "changed")
+	raw, err := repo.runErr("diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", c1, c2)
+	if err != nil {
+		t.Fatalf("git diff: %v\n%s", err, raw)
+	}
+	nextHeader := strings.Index(raw, "diff --git a/b.txt ")
+	if nextHeader <= 0 {
+		t.Fatalf("missing next file header in diff:\n%s", raw)
+	}
+	generous, err := DiffCommits(context.Background(), repo.dir, c1, c2, DiffOptions{
+		MaxTotalPatchBytes: 1 << 20,
+		MaxHunkBytes:       4096,
+		MaxLegacyDiffBytes: 4096,
+	})
+	if err != nil {
+		t.Fatalf("generous DiffCommits: %v", err)
+	}
+	if len(generous.Units) != 2 {
+		t.Fatalf("generous units = %d", len(generous.Units))
+	}
+	budget := len(generous.Units[0].Text)
+	nextLineEnd := strings.IndexByte(raw[nextHeader:], '\n')
+	if nextLineEnd < 0 {
+		t.Fatalf("unterminated next file header in diff:\n%s", raw)
+	}
+	nextHeaderLen := nextLineEnd + 1
+	if budget <= nextHeader || budget >= nextHeader+nextHeaderLen {
+		t.Fatalf("invalid boundary budget %d for raw prefix %d and header %d", budget, nextHeader, nextHeaderLen)
+	}
+	changes, err := DiffCommits(context.Background(), repo.dir, c1, c2, DiffOptions{
+		MaxTotalPatchBytes: int64(budget),
+		MaxHunkBytes:       4096,
+		MaxLegacyDiffBytes: 4096,
+	})
+	if err != nil {
+		t.Fatalf("DiffCommits: %v", err)
+	}
+	if len(changes.Units) != 1 || changes.Units[0].Path != "a.txt" || changes.Units[0].Truncated {
+		t.Fatalf("completed file should not be marked truncated: %+v", changes.Units)
+	}
+	if changes.Coverage == nil || changes.Coverage.Selected != 2 || changes.Coverage.Truncated != 1 {
+		t.Fatalf("coverage = %+v", changes.Coverage)
+	}
+}

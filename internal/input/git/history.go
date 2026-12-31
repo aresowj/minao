@@ -568,7 +568,7 @@ func (r *gitRepo) diff(ctx context.Context, op string, mode diffMode, base, head
 		cs.Files = append(cs.Files, redactedPath)
 	}
 	var targetPaths []string
-	if len(kept) != len(changes) {
+	if selectedTruncated || len(kept) != len(changes) {
 		seen := make(map[string]bool, len(kept)*2)
 		for _, change := range kept {
 			for _, candidate := range []string{change.OldPath, change.Path} {
@@ -655,10 +655,13 @@ func parseNameStatus(data []byte) ([]Change, error) {
 }
 
 // parseNameStatusLenient salvages complete entries from a truncated NUL list.
+// Trailing bytes after the last NUL are an incomplete record and are discarded.
 func parseNameStatusLenient(data []byte) []Change {
-	if len(data) == 0 {
+	lastNul := bytes.LastIndexByte(data, 0)
+	if lastNul < 0 {
 		return nil
 	}
+	data = data[:lastNul]
 	fields := bytes.Split(data, []byte{0})
 	changes := make([]Change, 0, len(fields)/2)
 	for i := 0; i < len(fields); {

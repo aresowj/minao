@@ -638,11 +638,6 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		if current == nil {
 			return
 		}
-		if stop && current.inHunk && len(current.hunks) > 0 {
-			current.markTruncated()
-		} else if stop && !current.inHunk && current.header.Len() > 0 {
-			current.markTruncated()
-		}
 		fileUnits, used, truncated := current.unitsWithin(opts, opts.MaxTotalPatchBytes-stored)
 		if used > 0 {
 			stored += used
@@ -674,7 +669,9 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		if !stop && int64(len(line)) > opts.MaxTotalPatchBytes-collected {
 			stop = true
 			stopByBytes = true
-			if current != nil {
+			// A next-file header over budget means the prior file is already
+			// complete; only mark a file truncated when its own line fails.
+			if current != nil && !strings.HasPrefix(line, "diff --git ") {
 				current.markTruncated()
 			}
 			cancel()
@@ -706,7 +703,7 @@ func (r *gitRepo) collectPatch(ctx context.Context, op string, mode diffMode, ba
 		if strings.HasPrefix(line, "diff --git ") {
 			masker = privacy.DiffRedactor{}
 		}
-		if masked, changed := masker.Line(line); changed {
+		if masked, changed := masker.Line(line, lineTruncated); changed {
 			line = masked
 			redacted = true
 		}
