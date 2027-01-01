@@ -1578,6 +1578,9 @@ func TestCLIModelEffortFormatting(t *testing.T) {
 		{model: review.Model{Provider: "deepseek", ID: "deepseek/deepseek-flash", Effort: "default"}, want: "deepseek/deepseek-flash"},
 		{model: review.Model{Provider: "deepseek", ID: "deepseek/deepseek-flash", Effort: "high"}, want: "deepseek/deepseek-flash#high"},
 		{model: review.Model{Provider: "openrouter", ID: "openrouter/deepseek/deepseek-v4.1-flash#high"}, want: "openrouter/deepseek/deepseek-v4.1-flash#high"},
+		{model: review.Model{Provider: "vercel", ID: "vercel/deepseek/deepseek-v4.1-flash"}, want: "vercel/deepseek/deepseek-v4.1-flash"},
+		{model: review.Model{Provider: "vercel-token-pass", ID: "vercel-token-pass/deepseek/deepseek-v4.1-flash"}, want: "vercel/deepseek/deepseek-v4.1-flash"},
+		{model: review.Model{Provider: "vercel-token-pass", ID: "vercel-token-pass/deepseek/deepseek-v4.1-flash", Effort: "high"}, want: "vercel/deepseek/deepseek-v4.1-flash#high"},
 	}
 	for _, tc := range cases {
 		if got := cliModel(tc.model); got != tc.want {
@@ -1768,6 +1771,67 @@ func TestProfileAuthIsolation(t *testing.T) {
 			}
 			if _, ok := auth["unrelated"]; ok {
 				t.Fatal("unrelated credentials copied")
+			}
+		})
+	}
+}
+
+func TestVercelCredentialSeeding(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		creds map[string]string
+		want  string
+	}{
+		{
+			name:  "ai gateway key",
+			creds: map[string]string{"AI_GATEWAY_API_KEY": "gateway-key"},
+			want:  "gateway-key",
+		},
+		{
+			name:  "oidc token",
+			creds: map[string]string{"VERCEL_OIDC_TOKEN": "oidc-token"},
+			want:  "oidc-token",
+		},
+		{
+			name:  "ai gateway key wins over oidc",
+			creds: map[string]string{"VERCEL_OIDC_TOKEN": "oidc-token", "AI_GATEWAY_API_KEY": "gateway-key"},
+			want:  "gateway-key",
+		},
+		{
+			name:  "token pass key wins over gateway key",
+			creds: map[string]string{"AI_GATEWAY_API_KEY": "gateway-key", "VERCEL_TOKEN_PASS_API_KEY": "token-pass-key"},
+			want:  "token-pass-key",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := New(Config{
+				Home:        t.TempDir(),
+				Source:      []string{},
+				TempParent:  t.TempDir(),
+				Credentials: tc.creds,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env, err := b.buildEnvironment()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer env.Close()
+			childHome, _ := env.Lookup("HOME")
+			data, err := os.ReadFile(filepath.Join(childHome, ".local", "share", "opencode", "auth.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var auth map[string]map[string]string
+			if err := json.Unmarshal(data, &auth); err != nil {
+				t.Fatal(err)
+			}
+			if auth["vercel"]["key"] != tc.want {
+				t.Fatalf("vercel auth = %#v, want key %q", auth["vercel"], tc.want)
+			}
+			if strings.Contains(env.Redactor().Redact(tc.want), tc.want) {
+				t.Fatal("credential not redacted")
 			}
 		})
 	}

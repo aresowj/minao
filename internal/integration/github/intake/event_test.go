@@ -346,7 +346,7 @@ func TestParseCommentJSONContractAndProviders(t *testing.T) {
 			t.Fatalf("CommentCommand JSON missing %q: %s", key, data)
 		}
 	}
-	wantProviders := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter"}
+	wantProviders := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter", "vercel", "vercel-token-pass"}
 	if got := SupportedProviders(); !reflect.DeepEqual(got, wantProviders) {
 		t.Fatalf("SupportedProviders() = %v, want %v", got, wantProviders)
 	}

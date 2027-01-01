@@ -177,7 +177,18 @@ Automatic selection tries the available providers in fallback order.
 | `opencode-go` | `opencode` | `opencode-go/deepseek-v4.1-flash` | fallback 3 |
 | `openrouter` | `opencode` | `openrouter/deepseek/deepseek-v4.1-flash` | fallback 4 |
 | `deepseek` | `opencode` | `deepseek/deepseek-flash` | fallback 5, zero-token balance check |
+| `vercel` | `opencode` | `vercel/deepseek/deepseek-v4.1-flash` | fallback 6, Vercel AI Gateway |
+| `vercel-token-pass` | `opencode` | `vercel-token-pass/deepseek/deepseek-v4.1-flash` | fallback 7, Vercel Token Pass |
 | `anthropic` | `claude` | `opus` | `manualOnly: true`; never automatic |
+
+Vercel providers use OpenCode's first-party `vercel` provider and seed its
+saved credential from `AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN`,
+`VERCEL_AI_GATEWAY_API_KEY`, or `VERCEL_TOKEN`. `vercel-token-pass` also accepts
+`VERCEL_TOKEN_PASS_API_KEY` and `TOKEN_PASS_API_KEY`; when several credentials
+are set, a Token Pass key takes precedence over an AI Gateway API key, which
+takes precedence over OIDC. The aliases `vercel-ai-gateway` and `ai-gateway`
+select `vercel`, and `token-pass` selects `vercel-token-pass`. OpenCode receives
+the underlying `vercel/<model>` selector for both providers.
 
 `ai-review:anthropic` and `/review provider=anthropic` manually pin Anthropic
 Opus. Model overrides in PR comments remain ignored

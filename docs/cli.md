@@ -259,6 +259,7 @@ content):
 - Credentials: only environment variable **names** declared by the selected
   trusted provider entry (for example `OPENCODE_API_KEY`,
   `COMMANDCODE_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`,
+  `AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN`, `VERCEL_TOKEN_PASS_API_KEY`,
   `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`) are consulted. Values are
   forwarded only to that backend's isolated environment and registered for
   redaction; they are never logged or written into configuration output.

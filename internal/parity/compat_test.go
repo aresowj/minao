@@ -127,6 +127,8 @@ func TestRoutingCompatibility(t *testing.T) {
 		{Provider: "opencode-go", Model: "opencode-go/deepseek-v4.1-flash"},
 		{Provider: "openrouter", Model: "openrouter/deepseek/deepseek-v4.1-flash"},
 		{Provider: "deepseek", Model: "deepseek/deepseek-flash"},
+		{Provider: "vercel", Model: "vercel/deepseek/deepseek-v4.1-flash"},
+		{Provider: "vercel-token-pass", Model: "vercel-token-pass/deepseek/deepseek-v4.1-flash"},
 	}
 	if reg.DefaultProvider != "opencode" || reg.AllowCommentModelOverride {
 		t.Fatalf("unexpected registry defaults: default=%q override=%v", reg.DefaultProvider, reg.AllowCommentModelOverride)

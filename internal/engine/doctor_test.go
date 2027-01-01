@@ -48,10 +48,10 @@ func TestDoctorDiscoveryOnlyReportsAllProvidersWithoutLiveProbes(t *testing.T) {
 	if !report.OK() || report.ExitCode() != ExitSuccess {
 		t.Fatalf("report not OK: %+v", report)
 	}
-	if len(report.Providers) != 6 {
-		t.Fatalf("providers = %d, want 6", len(report.Providers))
+	if len(report.Providers) != 8 {
+		t.Fatalf("providers = %d, want 8", len(report.Providers))
 	}
-	wantOrder := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter"}
+	wantOrder := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter", "vercel", "vercel-token-pass"}
 	for i, entry := range report.Providers {
 		if entry.Provider != wantOrder[i] {
 			t.Fatalf("providers[%d] = %q, want %q", i, entry.Provider, wantOrder[i])
@@ -69,8 +69,8 @@ func TestDoctorDiscoveryOnlyReportsAllProvidersWithoutLiveProbes(t *testing.T) {
 			t.Fatalf("%s missing routing metadata: %+v", entry.Provider, entry)
 		}
 	}
-	if binaryCalls != 6 || localCalls != 6 {
-		t.Fatalf("binaryCalls=%d localCalls=%d, want 6/6", binaryCalls, localCalls)
+	if binaryCalls != 8 || localCalls != 8 {
+		t.Fatalf("binaryCalls=%d localCalls=%d, want 8/8", binaryCalls, localCalls)
 	}
 	if claude.callCount() != 0 || opencode.callCount() != 0 {
 		t.Fatalf("discovery-only executed probes: claude=%d opencode=%d", claude.callCount(), opencode.callCount())
