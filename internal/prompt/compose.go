@@ -201,16 +201,21 @@ func ComposeParts(input Input) (Composition, error) {
 }
 
 func gitInstructionsFor(authorizedFix bool) string {
+	return replaceGitInstructionsFor(gitInstructions, authorizedFix)
+}
+
+func replaceGitInstructionsFor(raw string, authorizedFix bool) string {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
 	if !authorizedFix {
-		return gitInstructions
+		return normalized
 	}
 	const readOnlyRule = "- Do not modify files, commit, push, or run destructive Git commands unless\n  the trusted instructions explicitly authorize fixes and provide a validated\n  Git target."
 	const fixRule = "- Do not commit, push, switch branches, or run destructive Git commands. Fix\n  mode edits are limited to the validated target and trusted fix scope above."
-	return strings.Replace(gitInstructions, readOnlyRule, fixRule, 1)
+	return strings.Replace(normalized, readOnlyRule, fixRule, 1)
 }
 
 func writeSection(b *strings.Builder, text string) {
-	trimmed := strings.TrimSpace(text)
+	trimmed := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
 	if trimmed == "" {
 		return
 	}

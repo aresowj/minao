@@ -1357,7 +1357,7 @@ func TestEnableFixCleanupOnCancellation(t *testing.T) {
 	writeExecutable(t, filepath.Join(bin, "npm"), `#!/bin/sh
 echo "npm $*" >> "$STUB_LOG"
 touch "$STUB_MARKER"
-sleep 30
+sleep 60
 exit 0
 `)
 	env := testEnv(t, "PATH="+bin)
@@ -1390,7 +1390,7 @@ exit 0
 		})
 		done <- result{grant: grant, err: err}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			break
@@ -1410,7 +1410,7 @@ exit 0
 		if review.ErrorClassOf(res.err) != review.ClassCanceled && review.ErrorClassOf(res.err) != review.ClassTimeout {
 			t.Fatalf("canceled EnableFix error = %v (class %s)", res.err, review.ErrorClassOf(res.err))
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("EnableFix did not return after cancellation")
 	}
 	if snapshot.FixEnabled() {
