@@ -142,6 +142,10 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 	}
 
 	originURL, _ := p.gitRemoteOrigin(ctx, p.repoDir())
+	sourceEnv := p.opts.Environ
+	if len(sourceEnv) == 0 {
+		sourceEnv = nil
+	}
 	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
 		SourceDir:           p.repoDir(),
 		HeadOID:             pr.HeadSHA,
@@ -149,6 +153,7 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		OriginURL:           safeOriginURL(originURL),
 		PushToken:           p.pushToken(),
 		TempParent:          p.opts.TempParent,
+		SourceEnv:           sourceEnv,
 		ScrubOpenCodeConfig: true,
 	})
 	if err != nil {

@@ -128,9 +128,21 @@ fork/cross-repository fix targets are rejected. `--fix` resolves a
 `policy.FixGrant` against trusted PR metadata, uses an isolated snapshot, and
 downgrades to a read-only review with a limitation when metadata, protected
 paths, refs, or the target are not authorized. It never modifies the source
-checkout directly; when a successful guarded run leaves changes, the isolated
-branch is pushed only through the validated snapshot push path. Backends that
-are not fix-capable fail with an unavailable-capability exit.
+checkout directly. Backends that are not fix-capable fail with an
+unavailable-capability exit.
+
+For local CLI and CI fixes, the runner checks the branch, ancestry, Git
+configuration, hooks, origin and changed paths. It rejects unrelated,
+protected and excluded files. It commits pending edits in the isolated
+snapshot, runs `git diff --check` and checks changed Go files with `gofmt -l`.
+It requests a read-only re-review of the committed patch before pushing.
+These checks do not run repository scripts. A failed pre-push check stops
+delivery. The runner also verifies the remote SHA after pushing. If that
+verification fails, the push may already have succeeded. Protected paths include `.github/workflows/**`, `.claude`, `.husky`,
+`.opencode`, `opencode.json`, `opencode.jsonc`, reviewer prompt/config files,
+`scripts/pr-review*`, and `patches/**`. CI Action auto-fix edits remain in the
+workspace: the Claude action cannot commit or push, and any PR head advance
+outside the runner-owned push is rejected before review.
 
 Git reviews (`--changes`, `--staged`, `--base`, `--pr`) never load executable
 settings or extensions authored by the target. PR and `<rev>` reviews use

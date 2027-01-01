@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aresowj/minao/internal/app"
+	"github.com/aresowj/minao/internal/autofix"
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
@@ -192,15 +193,55 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	}
 	if prepared.fix.snapshot != nil && prepared.fix.state.enabled && !opts.DryRun &&
 		outcome.Result.Status == review.StatusCompleted {
-		changes, changesErr := prepared.fix.snapshot.Changes(ctx)
-		if changesErr == nil && !changes.Empty() {
-			if err := prepared.fix.snapshot.Push(ctx); err != nil {
-				app.fail(err)
-				return ExitExecution
-			}
+		original := autofix.OriginalReviewFromResult(outcome.Result)
+		err := autofix.Deliver(ctx, autofix.Options{
+			Exclusions:     reviewExclusions(cfg, opts),
+			Snapshot:       prepared.fix.snapshot,
+			Grant:          prepared.fix.state.grant,
+			OriginalReview: original,
+			ReReview: func(reviewCtx context.Context, patch workspace.FixPatch, original *autofix.OriginalReview) (review.ReviewResult, error) {
+				return app.reReviewFixPatch(reviewCtx, cfg, reg, opts, bs, profile, profileName, promptOptions, prepared.request, prepared.fix.snapshot.Dir(), patch, original, observer)
+			},
+		})
+		if err != nil {
+			app.fail(err)
+			return ExitExecution
 		}
 	}
 	return exit
+}
+
+func (a *App) reReviewFixPatch(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings, profile *provider.ResolvedProfile, profileName string, promptOptions engine.PromptOptions, baseRequest review.ReviewRequest, workspaceDir string, patch workspace.FixPatch, original *autofix.OriginalReview, observer review.Observer) (review.ReviewResult, error) {
+	selection := backendSelection{
+		Provider:         cfg.Settings.Provider,
+		Model:            cfg.Settings.Model,
+		RequestedBackend: opts.Backend,
+	}
+	eng, err := engine.New(engine.Options{
+		Registry:    reg,
+		Discovery:   a.Discovery(),
+		Source:      autofix.StaticSource{Context: autofix.PatchContext(workspaceDir, patch, original)},
+		BackendFor:  a.backendFactory(cfg, reg, selection, fixState{}, bs),
+		Diagnostics: a.Stderr(),
+		Observer:    observer,
+		Profile:     profile,
+		ProfileName: profileName,
+		Prompt:      promptOptions,
+	})
+	if err != nil {
+		return review.ReviewResult{}, err
+	}
+	repoProvider, repoModel := cfg.RepoOverride()
+	outcome, runErr := eng.Run(ctx, autofix.ReReviewRequest(baseRequest, patch), engine.RunOptions{
+		Check:            provider.CheckOptions{FreshOpenCode: bs.freshOpenCode, DisableProfileAuth: !bs.allowProfileAuth},
+		ExplicitProvider: opts.Provider,
+		ExplicitModel:    opts.Model,
+		RepoProvider:     repoProvider,
+		RepoModel:        repoModel,
+		Profile:          profile,
+		ProfileName:      profileName,
+	}, observer)
+	return outcome.Result, runErr
 }
 
 func (a *App) prepareReview(ctx context.Context, cfg provider.Config, reg *provider.Registry, opts ReviewOptions, bs backendSettings) (*preparedReview, error) {

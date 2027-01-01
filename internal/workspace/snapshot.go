@@ -43,29 +43,36 @@ type SnapshotOptions struct {
 	GitPath string
 	// Env is the complete child environment for git and setup commands. Nil
 	// constructs an isolated minimal environment under the private root.
-	Env     []string
-	Timeout time.Duration
-	Runner  runtime.Runner
+	Env []string
+	// SourceEnv optionally supplies the parent environment for constructing
+	// the isolated child environment when Env is nil. Only allowlisted safe
+	// variables (such as PATH) are forwarded.
+	SourceEnv []string
+	Timeout   time.Duration
+	Runner    runtime.Runner
 }
 
 // Snapshot is a private, read-only-by-default Git checkout at an immutable
 // commit. Close restores git hooks and removes the private root.
 type Snapshot struct {
-	mu        sync.Mutex
-	root      *runtime.TempRoot
-	dir       string
-	env       []string
-	cmd       commandSpec
-	headOID   string
-	baseOID   string
-	headRef   string
-	baseRef   string
-	hooks     *HookIsolation
-	pushToken string
-	closed    bool
-	manager   *Manager
-	fixState  fixState
-	last      ChangeSet
+	mu             sync.Mutex
+	root           *runtime.TempRoot
+	dir            string
+	env            []string
+	cmd            commandSpec
+	headOID        string
+	baseOID        string
+	headRef        string
+	baseRef        string
+	hooks          *HookIsolation
+	trustedConfig  []byte
+	originURL      string
+	pushToken      string
+	closed         bool
+	manager        *Manager
+	fixState       fixState
+	protectedPaths []string
+	last           ChangeSet
 }
 
 type fixState struct {
@@ -114,7 +121,7 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		}
 	}()
 
-	env, err := buildIsolatedEnv(root, opts.Env)
+	env, err := buildIsolatedEnv(root, opts.Env, opts.SourceEnv)
 	if err != nil {
 		return nil, review.WrapError(review.ClassInternal, op, err)
 	}
@@ -160,6 +167,14 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		return nil, review.WrapError(review.ClassUnavailable, op, fmt.Errorf("checked-out commit %q does not match %s", head, opts.HeadOID))
 	}
 
+	originURL, err := cmd.gitOutput(ctx, workDir, "remote", "get-url", "origin")
+	if err != nil {
+		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, review.WrapError(review.ClassUnavailable, op, errors.New("snapshot origin remote could not be resolved"))
+	}
+
 	hooks, err := IsolateHooks(ctx, HookIsolationOptions{
 		RepoDir:  workDir,
 		HooksDir: hooksDir,
@@ -179,7 +194,12 @@ func NewSnapshot(ctx context.Context, opts SnapshotOptions) (*Snapshot, error) {
 		headOID:   opts.HeadOID,
 		baseOID:   opts.BaseOID,
 		hooks:     hooks,
+		originURL: strings.TrimSpace(originURL),
 		pushToken: strings.TrimSpace(opts.PushToken),
+	}
+	if err := snapshot.captureTrustedGitConfig(); err != nil {
+		_ = snapshot.Close()
+		return nil, review.WrapError(review.ClassUnavailable, op, err)
 	}
 	if opts.ScrubOpenCodeConfig {
 		if err := snapshot.ScrubOpenCodeProjectConfig(ctx); err != nil {
@@ -401,9 +421,33 @@ func (c ChangeSet) Empty() bool {
 }
 
 // DetectChanges inspects dir with git and reports changes to HEAD, index,
-// tracked files, and untracked files relative to expectedHeadOID.
+// tracked files, and untracked files relative to expectedHeadOID. Git runs
+// with a minimal isolated environment and a private HOME so model-writable
+// global/system Git config, replace refs, or profile files are never honored.
 func DetectChanges(ctx context.Context, dir, expectedHeadOID string) (ChangeSet, error) {
-	cmd := commandSpec{env: runtime.BaseEnvironment(os.Environ())}
+	root, err := runtime.NewTempRoot("")
+	if err != nil {
+		return ChangeSet{}, review.WrapError(review.ClassInternal, "DetectChanges", err)
+	}
+	defer func() { _ = root.Cleanup() }()
+	home, err := root.Dir("home")
+	if err != nil {
+		return ChangeSet{}, review.WrapError(review.ClassInternal, "DetectChanges", err)
+	}
+	env := runtime.BaseEnvironment(os.Environ())
+	env = append(env,
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_PAGER=cat",
+		"LC_ALL=C",
+	)
+	cmd := commandSpec{env: env}
 	return detectChanges(ctx, cmd, dir, expectedHeadOID)
 }
 

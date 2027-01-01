@@ -5,7 +5,7 @@ import (
 	"github.com/aresowj/minao/internal/review"
 )
 
-func (e *Engine) composePrompt(request review.ReviewRequest, material review.ReviewContext) (prompt.Composition, error) {
+func (e *Engine) composePrompt(request review.ReviewRequest, material review.ReviewContext, fixAuthorized bool) (prompt.Composition, error) {
 	input := prompt.Input{
 		Request:             request,
 		Context:             material,
@@ -15,6 +15,7 @@ func (e *Engine) composePrompt(request review.ReviewRequest, material review.Rev
 		Criteria:            e.opts.Prompt.Criteria,
 		InstructionsFile:    e.opts.Prompt.InstructionsFile,
 		BackendGuidance:     e.opts.Prompt.BackendGuidance,
+		AuthorizedFix:       fixAuthorized,
 	}
 	composed, err := e.compose(input)
 	if err != nil {

@@ -345,6 +345,11 @@ func (s *Snapshot) EnableFix(ctx context.Context, req FixRequest) (policy.FixGra
 		_, _ = s.cmd.git(ctx, s.dir, "config", "--local", "user.email", "41898282+github-actions[bot]@users.noreply.github.com")
 	}
 
+	if err := s.captureTrustedGitConfig(); err != nil {
+		s.detachReadOnly()
+		return s.downgrade(grant, policy.DowngradeHookIsolationFailed, "trusted git configuration could not be captured"), nil
+	}
+
 	if !req.SkipSetup {
 		reason, message, setupErr := s.runDependencySetup(ctx, setup)
 		if setupErr != nil {
@@ -359,9 +364,14 @@ func (s *Snapshot) EnableFix(ctx context.Context, req FixRequest) (policy.FixGra
 			return s.downgrade(grant, reason, message), nil
 		}
 	}
+	if err := s.verifyTrustedGitState(); err != nil {
+		s.detachReadOnly()
+		return s.downgrade(grant, policy.DowngradeHookIsolationFailed, "git hook isolation could not be verified"), nil
+	}
 
 	s.mu.Lock()
 	s.fixState = fixState{enabled: true, grant: grant}
+	s.protectedPaths = append([]string(nil), normalizedPatterns...)
 	s.headRef = grant.HeadRef
 	s.baseRef = grant.BaseRef
 	s.mu.Unlock()
@@ -478,6 +488,33 @@ func verifyLocalExecutable(root, execPath string) error {
 	return nil
 }
 
+// PushVerificationError reports that git push was acknowledged but the
+// post-push remote branch verification could not confirm the pushed commit.
+// Callers must treat delivery as failed-closed while retaining CommitSHA as
+// the pushed commit for accurate reporting.
+type PushVerificationError struct {
+	CommitSHA         string
+	ObservedRemoteSHA string
+	Err               error
+}
+
+func (e *PushVerificationError) Error() string {
+	if e == nil {
+		return "remote verification failed after push"
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "remote verification failed after push"
+}
+
+func (e *PushVerificationError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // Push publishes the guarded fix branch. It refuses read-only snapshots,
 // unsafe or base targets, a moved remote head, or a modified hooks path.
 func (s *Snapshot) Push(ctx context.Context) error {
@@ -500,6 +537,9 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	s.mu.Unlock()
 	if !enabled || !grant.AllowFix {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("snapshot is read-only; auto-fix is not enabled"))
+	}
+	if err := s.verifyTrustedGitState(); err != nil {
+		return review.WrapError(review.ClassUnsupported, op, err)
 	}
 	if err := wrapContextError(op, ctx); err != nil {
 		return err
@@ -524,11 +564,22 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	if err != nil || hooksPath != hooks.HooksPath() {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("git hook isolation was modified; refusing to push"))
 	}
+	if s.originURL != "" {
+		for _, args := range [][]string{{"remote", "get-url", "origin"}, {"remote", "get-url", "--push", "origin"}} {
+			got, err := s.cmd.gitOutput(ctx, s.dir, args...)
+			if err != nil || strings.TrimSpace(got) != s.originURL {
+				return review.WrapError(review.ClassUnsupported, op, errors.New("git origin remote was modified; refusing to push"))
+			}
+		}
+	}
 	authCmd := s.cmd
 	if s.pushToken != "" {
 		authCmd.env = gitAuthEnvironment(authCmd.env, s.pushToken)
 	}
 	headRef := "refs/remotes/origin/" + grant.HeadRef
+	if err := s.verifyTrustedGitState(); err != nil {
+		return review.WrapError(review.ClassUnsupported, op, err)
+	}
 	fetchResult, err := authCmd.git(ctx, s.dir, "fetch", "--no-tags", "origin", "+refs/heads/"+grant.HeadRef+":"+headRef)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
@@ -551,12 +602,73 @@ func (s *Snapshot) Push(ctx context.Context) error {
 	if target == baseTarget {
 		return review.WrapError(review.ClassUnsupported, op, errors.New("refusing to push to the base branch"))
 	}
-	pushResult, err := authCmd.git(ctx, s.dir, "push", "origin", target+":"+target)
+	localHead, err := s.cmd.gitOutput(ctx, s.dir, "rev-parse", "HEAD")
+	if err != nil || !policy.ValidCommitOID(localHead) {
+		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
+			return ctxErr
+		}
+		return review.WrapError(review.ClassPublish, op, errors.New("local fix commit could not be resolved before push"))
+	}
+	if err := s.verifyTrustedGitState(); err != nil {
+		return review.WrapError(review.ClassUnsupported, op, err)
+	}
+	pushResult, err := authCmd.git(ctx, s.dir, "push", "--no-verify", "origin", target+":"+target)
 	if err != nil {
 		if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
 			return ctxErr
 		}
 		return review.WrapError(review.ClassPublish, op, commandFailure("git push", pushResult, err))
 	}
-	return nil
+	var (
+		observedRemote string
+		verifyErr      error
+	)
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			var waitErr error
+			select {
+			case <-ctx.Done():
+				waitErr = wrapContextError(op, ctx)
+			case <-time.After(25 * time.Millisecond):
+			}
+			if waitErr != nil {
+				verifyErr = waitErr
+				break
+			}
+		}
+		remoteRefs, err := authCmd.git(ctx, s.dir, "ls-remote", "origin", target)
+		if err != nil {
+			if ctxErr := wrapContextError(op, ctx); ctxErr != nil {
+				verifyErr = ctxErr
+				break
+			}
+			verifyErr = commandFailure("git ls-remote", remoteRefs, err)
+			continue
+		}
+		observed := ""
+		for _, line := range strings.Split(strings.ReplaceAll(string(remoteRefs.Stdout), "\r\n", "\n"), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 2 && fields[1] == target {
+				observed = fields[0]
+				break
+			}
+		}
+		observedRemote = observed
+		if policy.ValidCommitOID(observed) && strings.EqualFold(observed, localHead) {
+			return nil
+		}
+		verifyErr = fmt.Errorf("remote branch %s does not match pushed commit %s", grant.HeadRef, localHead)
+	}
+	class := review.ClassPublish
+	switch review.ErrorClassOf(verifyErr) {
+	case review.ClassCanceled:
+		class = review.ClassCanceled
+	case review.ClassTimeout:
+		class = review.ClassTimeout
+	}
+	return review.WrapError(class, op, &PushVerificationError{
+		CommitSHA:         strings.ToLower(localHead),
+		ObservedRemoteSHA: strings.ToLower(observedRemote),
+		Err:               verifyErr,
+	})
 }

@@ -70,12 +70,18 @@ func TestBuildClaudePromptAndArgsAutoFixContract(t *testing.T) {
 	denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
 	for _, want := range []string{
 		"Read", "Grep", "Glob", "Edit", "Write", "TodoWrite", "Agent", "Skill",
-		"Bash(git status:*)", "Bash(git add:*)", "Bash(git commit:*)",
-		"Bash(git rev-parse:*)", "Bash(npm test:*)", "Bash(go test:*)", "Bash(gofmt:*)",
-		"Bash(git push)",
+		"Bash(git status:*)", "Bash(git rev-parse:*)",
 	} {
 		if !containsToken(allowed, want) {
 			t.Errorf("auto-fix allowedTools missing %q", want)
+		}
+	}
+	for _, banned := range []string{
+		"Bash(git push)", "Bash(git push:*)", "Bash(git add:*)", "Bash(git commit:*)",
+		"Bash(go test:*)", "Bash(npm test:*)", "Bash(npm run *)", "Bash(gofmt:*)",
+	} {
+		if containsToken(allowed, banned) {
+			t.Errorf("auto-fix allowlist must not include %s", banned)
 		}
 	}
 	for _, banned := range []string{
@@ -119,14 +125,23 @@ func TestBuildClaudePromptAndArgsAutoFixContract(t *testing.T) {
 		"Edit(//home/runner/work/repo/repo/scripts/pr-review*)",
 		"Bash(curl:*)", "Bash(gh api:*)", "Bash(git remote:*)",
 		"Bash(git checkout:*)", "Bash(git push -*)", "Bash(git push origin:*)",
+		"Bash(git push:*)",
+		"Bash(git add:*)",
+		"Bash(git commit:*)",
+		"Bash(go test:*)",
+		"Bash(npm test:*)",
+		"Bash(npm run *)",
+		"Bash(gofmt:*)",
 		"Bash(npm ci:*)", "Bash(npx:*)", "Bash(node:*)",
 	} {
 		if !containsToken(denied, want) {
 			t.Errorf("auto-fix disallowedTools missing %q", want)
 		}
 	}
-	if containsToken(denied, "Bash(git push:*)") {
-		t.Fatal("git push prefix deny would shadow the allowed bare git push")
+	for _, want := range []string{"Bash(git push)", "Bash(git push:*)"} {
+		if !containsToken(denied, want) {
+			t.Errorf("auto-fix deny list missing git push guard %s", want)
+		}
 	}
 	settings := tokensForFlag(t, tokens, "--settings", "--permission-mode")
 	if len(settings) != 1 || settings[0] != `{"disableAllHooks":true}` {

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/aresowj/minao/internal/backend"
+	"github.com/aresowj/minao/internal/backend/claude"
 	ci "github.com/aresowj/minao/internal/integration/github/ci"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/provider"
@@ -740,5 +741,65 @@ func TestReadGitHubOutputsMatchesRunnerEqualsPrecedence(t *testing.T) {
 	parsed := readGitHubOutputs(t, path)
 	if parsed["plain"] != "value<<notdelimiter" || parsed["other"] != "ok" {
 		t.Fatalf("parsed outputs = %#v", parsed)
+	}
+}
+
+func TestPlanClaudeActionAutoFixPreventsExternalPush(t *testing.T) {
+	plan, err := planClaudeAction(ci.ActionPlanInput{
+		PRNumber:             "42",
+		AutoFix:              true,
+		Model:                "opus",
+		Effort:               "high",
+		GitHubRepository:     "example/review",
+		GitHubWorkspace:      "/work/repo",
+		Home:                 "/home/runner",
+		ShellMode:            "read-only",
+		AllowedShellCommands: nil,
+	})
+	if err != nil {
+		t.Fatalf("planClaudeAction: %v", err)
+	}
+	for _, want := range []string{
+		"Do not commit, push, or change branches",
+		"canonical structured result",
+		"fenced code block tagged",
+		"minao-review",
+		"\"findings\":[",
+		"Guarded fix mode",
+	} {
+		if !strings.Contains(plan.Prompt, want) {
+			t.Fatalf("auto-fix action prompt missing %q: %q", want, plan.Prompt)
+		}
+	}
+	tokens, err := claude.SplitShellWords(plan.Args)
+	if err != nil {
+		t.Fatalf("SplitShellWords: %v", err)
+	}
+	allowedStart := -1
+	deniedStart := -1
+	for i, token := range tokens {
+		switch token {
+		case "--allowedTools":
+			allowedStart = i + 1
+		case "--disallowedTools":
+			deniedStart = i + 1
+		}
+	}
+	if allowedStart < 0 || deniedStart < 0 {
+		t.Fatalf("missing tool lists in args: %v", tokens)
+	}
+	for i := allowedStart; i < len(tokens) && tokens[i] != "--disallowedTools"; i++ {
+		if tokens[i] == "Bash(git push)" {
+			t.Fatalf("auto-fix action remains allowed to push: %v", tokens)
+		}
+	}
+	foundDeny := false
+	for i := deniedStart; i < len(tokens) && !strings.HasPrefix(tokens[i], "--"); i++ {
+		if tokens[i] == "Bash(git push)" {
+			foundDeny = true
+		}
+	}
+	if !foundDeny {
+		t.Fatalf("auto-fix action missing explicit push deny: %v", tokens)
 	}
 }
