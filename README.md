@@ -338,3 +338,7 @@ The [release workflow](.github/workflows/release.yml) uses
 [GoReleaser v2](.goreleaser.yaml) to build and verify archives. Publishing
 requires an authorized `v*` tag on tested `main` and the protected `release`
 environment. The [release guide](docs/release.md) covers verification and rollback.
+
+## License
+
+Minao is licensed under the [MIT License](LICENSE).
