@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -43,7 +44,7 @@ func TestActionFinalizePreservesPreExistingHooksAndDropsPlanted(t *testing.T) {
 		t.Fatalf("pre-existing hook = %q err=%v, want preserved", body, err)
 	}
 	info, err := os.Stat(hook)
-	if err != nil || info.Mode().Perm()&0o111 == 0 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0) {
 		t.Fatalf("pre-existing hook mode lost: %+v err=%v", info, err)
 	}
 }
