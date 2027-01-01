@@ -198,6 +198,13 @@ consume them.
   fail before status comments or model calls. Building a trigger policy
   rejects any registry whose `allowedCommentAssociations` narrows or otherwise
   differs from the fixed gate association set.
+- In CI, non-empty trusted `MINAO_PROVIDER` / `MINAO_MODEL` environment
+  settings provide the provider/model defaults. Non-empty workflow dispatch
+  inputs override them. Each layer uses pair semantics: provider-only selects
+  that provider's default model; model-only infers its provider. The reference
+  workflow maps matching GitHub repository variables into these environment
+  names. Legacy `PR_REVIEW_PROVIDER` / `PR_REVIEW_MODEL` remain supported when
+  the Minao variables are unset.
 - Automatic PR triggers never pin a provider, manual-only providers never
   become the default or enter automatic routing, and comment model/effort
   overrides remain ignored.
