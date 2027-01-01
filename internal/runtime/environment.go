@@ -775,35 +775,6 @@ func DiscoverTools(home, pathEnv string, names []string) []ToolStatus {
 	return statuses
 }
 
-// DiscoverAuthEnv reports which listed environment variables are non-empty.
-// It returns names only, never values, and does not inspect native profiles.
-func DiscoverAuthEnv(source []string, names []string) []string {
-	found := make([]string, 0, len(names))
-	for _, name := range names {
-		if value, ok := lookupEnvValue(source, name); ok && value != "" {
-			found = append(found, name)
-		}
-	}
-	return found
-}
-
-// DiscoverProfilePaths expands listed profile path patterns (~ included) and
-// returns only existing paths. It never reads environment credentials; callers
-// decide separately whether native profile auth is allowed.
-func DiscoverProfilePaths(home string, patterns []string) []string {
-	found := make([]string, 0, len(patterns))
-	for _, pattern := range patterns {
-		if strings.TrimSpace(pattern) == "" {
-			continue
-		}
-		expanded := ExpandTilde(home, pattern)
-		if _, err := os.Lstat(expanded); err == nil {
-			found = append(found, expanded)
-		}
-	}
-	return found
-}
-
 func dedupeStrings(values []string) []string {
 	seen := make(map[string]struct{}, len(values))
 	out := make([]string, 0, len(values))
@@ -904,12 +875,4 @@ func (r *Redactor) Redact(text string) string {
 		text = pattern.re.ReplaceAllString(text, pattern.repl)
 	}
 	return text
-}
-
-// RedactBytes applies Redact to a byte slice.
-func (r *Redactor) RedactBytes(data []byte) []byte {
-	if len(data) == 0 {
-		return nil
-	}
-	return []byte(r.Redact(string(data)))
 }
