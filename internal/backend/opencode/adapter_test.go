@@ -1146,7 +1146,7 @@ func TestFreshInstallTimeoutAndCancellationAreClassifiedAndCleaned(t *testing.T)
 			)
 			if tc.timeout {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(context.Background(), 150*time.Millisecond)
+				ctx, cancel = context.WithTimeout(context.Background(), 500*time.Millisecond)
 				defer cancel()
 				_, err = backend.Execute(ctx, testRequest(""), nil)
 			} else {

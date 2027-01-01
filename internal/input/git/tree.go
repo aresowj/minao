@@ -120,15 +120,25 @@ func (t *IndexTree) Read(ctx context.Context, filePath string, maxBytes int64) (
 
 func (t *IndexTree) resolveIndexBlob(ctx context.Context, cleaned string) (string, error) {
 	const op = "git.IndexTree.Read"
-	out, truncated, err := t.repo.execLimited(ctx, op, listOutputLimit(16),
-		"ls-files", "-z", "--stage", "--", ":(literal)"+cleaned)
+	args := []string{"ls-files", "-z", "--stage"}
+	limit := listOutputLimit(16)
+	if !strings.Contains(cleaned, ":") {
+		args = append(args, "--", ":(literal)"+cleaned)
+	} else {
+		// Paths containing ':' (such as "0:credentials.json") can be rejected
+		// as Windows drive-letter paths when passed as Git pathspecs; scan the
+		// bounded stage listing instead.
+		limit = listOutputLimit(repoctx.DefaultMaxFilesListed)
+	}
+	out, truncated, err := t.repo.execLimited(ctx, op, limit, args...)
 	if err != nil {
 		return "", err
 	}
+	records := out
 	if truncated {
-		return "", review.WrapError(review.ClassUnavailable, op, errors.New("git ls-files output exceeded limit"))
+		records = completeNulOutput(out, true)
 	}
-	for _, record := range bytes.Split(out, []byte{0}) {
+	for _, record := range bytes.Split(records, []byte{0}) {
 		if len(record) == 0 {
 			continue
 		}
@@ -149,6 +159,9 @@ func (t *IndexTree) resolveIndexBlob(ctx context.Context, cleaned string) (strin
 			return "", repoctx.ErrNotFound
 		}
 		return strings.ToLower(oid), nil
+	}
+	if truncated {
+		return "", review.WrapError(review.ClassUnavailable, op, errors.New("git ls-files output exceeded limit"))
 	}
 	return "", repoctx.ErrNotFound
 }
