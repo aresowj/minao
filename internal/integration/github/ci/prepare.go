@@ -188,8 +188,21 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.origin",
 			errors.New("workspace origin remote could not be resolved"))
 	}
-	originFetch, fetchErr := r.gitOutput(ctx, workspaceDir, nil, "config", "--local", "--get", "remote.origin.fetch")
-	if fetchErr != nil || strings.TrimSpace(originFetch) == "" {
+	rawFetches, fetchErr := r.gitRawOutput(ctx, workspaceDir, nil, "config", "--local", "--null", "--get-all", "remote.origin.fetch")
+	var originFetches []string
+	if fetchErr == nil {
+		for _, item := range strings.Split(string(rawFetches), "\x00") {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if err := validateSafeConfigValue("remote.origin.fetch", trimmed); err != nil {
+				return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.origin", err)
+			}
+			originFetches = append(originFetches, trimmed)
+		}
+	}
+	if fetchErr != nil || len(originFetches) == 0 {
 		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.origin",
 			errors.New("workspace origin fetch refspec could not be resolved"))
 	}
@@ -199,7 +212,8 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 			errors.New("workspace origin remote contained unsafe or credential-bearing content"))
 	}
 	state.OriginURL = sanitizedOrigin
-	state.OriginFetch = strings.TrimSpace(originFetch)
+	state.OriginFetch = originFetches[len(originFetches)-1]
+	state.OriginFetches = originFetches
 
 	snapshot, err := r.newSnapshot(ctx, stateDir, workspaceDir, state.HeadSHA, state.BaseSHA)
 	if err != nil {

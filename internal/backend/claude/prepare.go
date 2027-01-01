@@ -329,7 +329,6 @@ func claudeAllowedRules() []string {
 		"Bash(git rev-parse:*)",
 		"Bash(git merge-base:*)",
 		"Bash(git ls-files:*)",
-		"Bash(gofmt:*)",
 	}
 	return rules
 }
@@ -383,6 +382,7 @@ func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
 		"Bash(npm test:*)",
 		"Bash(npm run *)",
 		"Bash(go test:*)",
+		"Bash(gofmt:*)",
 		"Bash(gh api:*)",
 		"Bash(gh secret:*)",
 		"Bash(gh workflow:*)",

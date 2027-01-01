@@ -78,7 +78,7 @@ func TestBuildClaudePromptAndArgsAutoFixContract(t *testing.T) {
 	}
 	for _, banned := range []string{
 		"Bash(git push)", "Bash(git push:*)", "Bash(git add:*)", "Bash(git commit:*)",
-		"Bash(go test:*)", "Bash(npm test:*)", "Bash(npm run *)",
+		"Bash(go test:*)", "Bash(npm test:*)", "Bash(npm run *)", "Bash(gofmt:*)",
 		"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
 	} {
 		if find(allowed, banned) >= 0 {
@@ -99,6 +99,7 @@ func TestBuildClaudePromptAndArgsAutoFixContract(t *testing.T) {
 		"Bash(go test:*)",
 		"Bash(npm test:*)",
 		"Bash(npm run *)",
+		"Bash(gofmt:*)",
 	} {
 		if find(denied, required) < 0 {
 			t.Errorf("auto-fix deny list missing %s", required)

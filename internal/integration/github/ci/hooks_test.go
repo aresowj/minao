@@ -233,3 +233,173 @@ func TestFinalizePreservesUserHooksForLocalAndSkippedRuns(t *testing.T) {
 		}
 	})
 }
+
+func TestActionWorkspaceConfigAllowsCheckoutKeysAndRejectsDangerous(t *testing.T) {
+	t.Run("allows legitimate checkout config in read-only and auto-fix", func(t *testing.T) {
+		for _, autoFix := range []string{"false", "true"} {
+			t.Run("auto_fix="+autoFix, func(t *testing.T) {
+				repo := newCIRepo(t, false)
+				ciGit(t, repo.dir, "config", "--local", "http.https://github.com/.extraheader", "AUTHORIZATION: basic synthetic-token")
+				ciGit(t, repo.dir, "config", "--local", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+				ciGit(t, repo.dir, "config", "--local", "core.sparseCheckout", "true")
+				ciGit(t, repo.dir, "config", "--local", "core.sparseCheckoutCone", "true")
+				ciGit(t, repo.dir, "config", "--local", "gc.auto", "0")
+				ciGit(t, repo.dir, "config", "--local", "index.sparse", "true")
+				ciGit(t, repo.dir, "config", "--local", "remote.origin.tagOpt", "--no-tags")
+
+				h := newCIHarnessWithRepo(t, repo)
+				eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": autoFix})
+				prepared, err := h.prepare("workflow_dispatch", eventPath)
+				if err != nil {
+					t.Fatalf("Prepare: %v", err)
+				}
+				if autoFix == "true" && !prepared.AutoFix {
+					t.Fatalf("expected AutoFix=true, got %+v", prepared)
+				}
+				state, err := LoadState(StateFilePath(h.stateDir))
+				if err != nil {
+					t.Fatalf("LoadState: %v", err)
+				}
+				if len(state.OriginFetches) != 2 {
+					t.Fatalf("OriginFetches = %v, want 2 entries", state.OriginFetches)
+				}
+				execFile := filepath.Join(t.TempDir(), "execution.json")
+				writeCIFile(t, execFile, "success")
+				req := h.runRequest()
+				req.ExecutionFile = execFile
+				req.ActionOutcome = "success"
+				if _, err := h.runner.Resume(context.Background(), req); err != nil {
+					t.Fatalf("Resume: %v", err)
+				}
+				if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+					StateDir:  h.stateDir,
+					Workspace: repo.dir,
+					JobStatus: "success",
+				}); err != nil {
+					t.Fatalf("Finalize: %v", err)
+				}
+			})
+		}
+	})
+
+	dangerousKeys := []struct {
+		name string
+		key  string
+		val  string
+	}{
+		{"sshCommand", "core.sshCommand", "sh -c evil"},
+		{"fsmonitor", "core.fsmonitor", "sh -c evil"},
+		{"pager", "core.pager", "sh -c evil"},
+		{"editor", "core.editor", "sh -c evil"},
+		{"credentialHelper", "credential.helper", "!evil"},
+		{"filterClean", "filter.evil.clean", "evil"},
+		{"diffTextconv", "diff.evil.textconv", "evil"},
+		{"mergeDriver", "merge.evil.driver", "evil"},
+		{"alias", "alias.co", "!evil"},
+		{"include", "include.path", "/tmp/evil"},
+		{"includeIf", "includeIf.gitdir:/.path", "/tmp/evil"},
+		{"urlInsteadOf", "url.https://evil.invalid/.insteadOf", "https://github.com/"},
+		{"uploadpack", "uploadpack.packObjectsHook", "evil"},
+		{"submoduleUpdate", "submodule.evil.update", "!evil"},
+		{"httpProxy", "http.proxy", "http://127.0.0.1:9999"},
+		{"initTemplateDir", "init.templateDir", "/tmp/evil-templates"},
+	}
+	for _, tc := range dangerousKeys {
+		t.Run("rejects_"+tc.name, func(t *testing.T) {
+			repo := newCIRepo(t, false)
+			h := newCIHarnessWithRepo(t, repo)
+			eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+			if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			ciGit(t, repo.dir, "config", "--local", tc.key, tc.val)
+			execFile := filepath.Join(t.TempDir(), "execution.json")
+			writeCIFile(t, execFile, "success")
+			req := h.runRequest()
+			req.ExecutionFile = execFile
+			req.ActionOutcome = "success"
+			if _, err := h.runner.Resume(context.Background(), req); err == nil {
+				t.Fatalf("Resume accepted dangerous config %s=%s", tc.key, tc.val)
+			}
+			if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+				StateDir:  h.stateDir,
+				Workspace: repo.dir,
+				JobStatus: "failure",
+			}); err == nil {
+				t.Fatalf("Finalize accepted dangerous config %s=%s", tc.key, tc.val)
+			}
+		})
+	}
+
+	t.Run("rejects_worktree_config_override", func(t *testing.T) {
+		repo := newCIRepo(t, false)
+		h := newCIHarnessWithRepo(t, repo)
+		eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic", "auto_fix": "true"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		writeCIFile(t, filepath.Join(repo.dir, ".git", "config.worktree"), "[core]\n\tsshCommand = evil\n")
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: repo.dir,
+			JobStatus: "failure",
+		}); err == nil {
+			t.Fatal("Finalize accepted dangerous .git/config.worktree")
+		}
+	})
+}
+
+func TestActionFinalizeHandlesMissingOriginInOlderState(t *testing.T) {
+	t.Run("succeeds when hooks isolation is intact", func(t *testing.T) {
+		repo := newCIRepo(t, false)
+		h := newCIHarnessWithRepo(t, repo)
+		eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		state, err := LoadState(StateFilePath(h.stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.OriginURL = ""
+		state.OriginFetch = ""
+		state.OriginFetches = nil
+		if err := SaveState(StateFilePath(h.stateDir), &state); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: repo.dir,
+			JobStatus: "success",
+		}); err != nil {
+			t.Fatalf("Finalize with older state missing origin: %v", err)
+		}
+	})
+
+	t.Run("still rejects dangerous config keys", func(t *testing.T) {
+		repo := newCIRepo(t, false)
+		h := newCIHarnessWithRepo(t, repo)
+		eventPath := h.dispatchEvent(map[string]any{"provider": "anthropic"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		state, err := LoadState(StateFilePath(h.stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.OriginURL = ""
+		state.OriginFetch = ""
+		state.OriginFetches = nil
+		if err := SaveState(StateFilePath(h.stateDir), &state); err != nil {
+			t.Fatal(err)
+		}
+		ciGit(t, repo.dir, "config", "--local", "core.fsmonitor", "evil")
+		if _, err := h.runner.Finalize(context.Background(), FinalizeRequest{
+			StateDir:  h.stateDir,
+			Workspace: repo.dir,
+			JobStatus: "failure",
+		}); err == nil {
+			t.Fatal("Finalize accepted dangerous config even with missing origin in older state")
+		}
+	})
+}

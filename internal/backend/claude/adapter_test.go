@@ -526,13 +526,13 @@ func TestPrepareNegativeCapabilityChecks(t *testing.T) {
 				t.Errorf("fix allowedTools missing %s", want)
 			}
 		}
-		for _, forbidden := range []string{"Bash(git push)", "Bash(git commit:*)", "Bash(go test:*)", "Bash(npm test:*)"} {
+		for _, forbidden := range []string{"Bash(git push)", "Bash(git commit:*)", "Bash(go test:*)", "Bash(npm test:*)", "Bash(gofmt:*)"} {
 			if hasArg(allowed, forbidden) {
 				t.Errorf("fix allowedTools must not include %s", forbidden)
 			}
 		}
 		denied := flagValues(prepared.Args, "--disallowedTools")
-		if !hasArg(denied, "Edit(.git/**)") || !hasArg(denied, "Bash(git push -*)") {
+		if !hasArg(denied, "Edit(.git/**)") || !hasArg(denied, "Bash(git push -*)") || !hasArg(denied, "Bash(gofmt:*)") {
 			t.Errorf("fix deny rules missing core guards: %v", denied)
 		}
 		absWorkspace, _ := filepath.Abs(workspace)

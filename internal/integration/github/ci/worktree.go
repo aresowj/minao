@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -513,11 +514,106 @@ func validateSafeConfigValue(key, value string) error {
 	return nil
 }
 
-func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir, expectedHooksPath, expectedOriginURL, expectedOriginFetch string) error {
-	if strings.TrimSpace(expectedOriginURL) == "" || strings.TrimSpace(expectedOriginFetch) == "" {
-		return errors.New("trusted action workspace origin is unavailable")
+func isSafeCoreActionConfigKey(lowerKey string) bool {
+	switch lowerKey {
+	case "core.repositoryformatversion",
+		"core.filemode",
+		"core.logallrefupdates",
+		"core.ignorecase",
+		"core.precomposeunicode",
+		"core.autocrlf",
+		"core.safecrlf",
+		"core.eol",
+		"core.symlinks",
+		"core.longpaths",
+		"core.fscache",
+		"core.protectntfs",
+		"core.protecthfs",
+		"core.quotepath",
+		"core.sparsecheckout",
+		"core.sparsecheckoutcone",
+		"core.splitindex",
+		"core.untrackedcache",
+		"core.commitgraph",
+		"core.multipackindex",
+		"core.preloadindex",
+		"core.hidedotfiles",
+		"core.checkstat",
+		"core.trustctime",
+		"core.abbrev":
+		return true
+	default:
+		return false
 	}
+}
+
+func isSafeOriginActionConfigKey(lowerKey string) bool {
+	switch lowerKey {
+	case "remote.origin.promisor",
+		"remote.origin.partialclonefilter",
+		"remote.origin.tagopt",
+		"remote.origin.prune",
+		"remote.origin.prunetags",
+		"remote.origin.followremotetag",
+		"remote.origin.skipfetchall":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSafePushDefault(value string) bool {
+	switch value {
+	case "nothing", "current", "upstream", "tracking", "simple", "matching":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSafeActionConfigSectionKey(lowerKey string) bool {
+	for _, prefix := range []string{
+		"extensions.",
+		"gc.",
+		"index.",
+		"pack.",
+		"fetch.",
+		"checkout.",
+		"feature.",
+		"advice.",
+	} {
+		if strings.HasPrefix(lowerKey, prefix) && len(lowerKey) > len(prefix) {
+			return true
+		}
+	}
+	return lowerKey == "init.defaultbranch" || lowerKey == "safe.directory"
+}
+
+func isSafeHTTPExtraHeaderKey(lowerKey string) bool {
+	if !strings.HasPrefix(lowerKey, "http.") || !strings.HasSuffix(lowerKey, ".extraheader") {
+		return false
+	}
+	urlPart := lowerKey[len("http.") : len(lowerKey)-len(".extraheader")]
+	return strings.HasPrefix(urlPart, "https://") || strings.HasPrefix(urlPart, "http://")
+}
+
+func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir, expectedHooksPath, expectedOriginURL, expectedOriginFetch string, expectedOriginFetches []string, autoFix bool) error {
 	configPath := filepath.Join(workspaceDir, ".git", "config")
+	if err := r.validateActionGitConfigFile(ctx, workspaceDir, configPath, true, expectedHooksPath, expectedOriginURL, expectedOriginFetch, expectedOriginFetches, autoFix); err != nil {
+		return err
+	}
+	worktreeConfigPath := filepath.Join(workspaceDir, ".git", "config.worktree")
+	if _, err := os.Lstat(worktreeConfigPath); err == nil {
+		if err := r.validateActionGitConfigFile(ctx, workspaceDir, worktreeConfigPath, false, expectedHooksPath, expectedOriginURL, expectedOriginFetch, expectedOriginFetches, autoFix); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect action workspace worktree git config: %w", err)
+	}
+	return nil
+}
+
+func (r *Runner) validateActionGitConfigFile(ctx context.Context, workspaceDir, configPath string, requireMainKeys bool, expectedHooksPath, expectedOriginURL, expectedOriginFetch string, expectedOriginFetches []string, autoFix bool) error {
 	info, err := os.Lstat(configPath)
 	if err != nil {
 		return fmt.Errorf("inspect action workspace git config: %w", err)
@@ -537,8 +633,7 @@ func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir
 	foundHooksPath := false
 	originURL := ""
 	originURLCount := 0
-	originFetch := ""
-	originFetchCount := 0
+	var originFetches []string
 	for _, entry := range strings.Split(out, "\x00") {
 		if entry == "" {
 			continue
@@ -552,10 +647,12 @@ func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir
 		}
 		lowerKey := strings.ToLower(key)
 		switch {
-		case lowerKey == "core.repositoryformatversion" || lowerKey == "core.filemode" ||
-			lowerKey == "core.bare" || lowerKey == "core.logallrefupdates" ||
-			lowerKey == "core.ignorecase" || lowerKey == "core.precomposeunicode":
-			// Standard repository format keys written by git init/clone.
+		case isSafeCoreActionConfigKey(lowerKey):
+			// Standard repository format and checkout keys.
+		case lowerKey == "core.bare":
+			if !ok || !strings.EqualFold(strings.TrimSpace(value), "false") {
+				return fmt.Errorf("unexpected local git configuration value for %s", key)
+			}
 		case lowerKey == "core.hookspath":
 			if value != expectedHooksPath {
 				return errors.New("action workspace git hook isolation was modified")
@@ -567,15 +664,26 @@ func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir
 				return fmt.Errorf("unexpected local git configuration value for %s", key)
 			}
 		case lowerKey == "push.default":
-			if value != "current" {
+			if autoFix {
+				if value != "current" {
+					return errors.New("action workspace git config modified push.default")
+				}
+			} else if !isSafePushDefault(value) {
 				return errors.New("action workspace git config modified push.default")
 			}
 		case lowerKey == "remote.origin.url":
 			originURL = value
 			originURLCount++
 		case lowerKey == "remote.origin.fetch":
-			originFetch = value
-			originFetchCount++
+			originFetches = append(originFetches, value)
+		case isSafeOriginActionConfigKey(lowerKey):
+			// Safe partial-clone / fetch settings on origin.
+		case isSafeHTTPExtraHeaderKey(lowerKey):
+			if len(value) > 16384 {
+				return fmt.Errorf("unexpected local git configuration value for %s", key)
+			}
+		case isSafeActionConfigSectionKey(lowerKey):
+			// Safe non-executable repository settings (extensions, gc, index, pack, fetch, etc.).
 		case strings.HasPrefix(lowerKey, "branch.") && strings.HasSuffix(lowerKey, ".remote"):
 			if value != "origin" {
 				return errors.New("action workspace git config modified branch remote")
@@ -588,14 +696,34 @@ func (r *Runner) validateActionWorkspaceConfig(ctx context.Context, workspaceDir
 			return fmt.Errorf("unexpected local git configuration key %q", key)
 		}
 	}
+	if !requireMainKeys {
+		if originURLCount > 0 || len(originFetches) > 0 {
+			return errors.New("action workspace worktree config modified origin remote")
+		}
+		return nil
+	}
 	if !foundHooksPath || hooksPath != expectedHooksPath {
 		return errors.New("action workspace git hook isolation is not active")
 	}
-	if originURLCount != 1 || sanitizeOriginURL(originURL) != expectedOriginURL {
+	if originURLCount > 1 {
 		return errors.New("action workspace git config modified remote.origin.url")
 	}
-	if originFetchCount != 1 || originFetch != expectedOriginFetch {
-		return errors.New("action workspace git config modified remote.origin.fetch")
+	if strings.TrimSpace(expectedOriginURL) != "" {
+		if originURLCount != 1 || sanitizeOriginURL(originURL) != expectedOriginURL {
+			return errors.New("action workspace git config modified remote.origin.url")
+		}
+	} else if originURLCount == 1 && sanitizeOriginURL(originURL) == "" {
+		return errors.New("action workspace git config modified remote.origin.url")
+	}
+	switch {
+	case len(expectedOriginFetches) > 0:
+		if !slices.Equal(originFetches, expectedOriginFetches) {
+			return errors.New("action workspace git config modified remote.origin.fetch")
+		}
+	case strings.TrimSpace(expectedOriginFetch) != "":
+		if len(originFetches) == 0 || !slices.Contains(originFetches, expectedOriginFetch) {
+			return errors.New("action workspace git config modified remote.origin.fetch")
+		}
 	}
 	return nil
 }
@@ -827,7 +955,7 @@ func (r *Runner) validateActionWorkspace(ctx context.Context, stateDir string, s
 	if err := verifyEmptyHooksDir(expectedHooks); err != nil {
 		return fmt.Errorf("action workspace git hook isolation was modified: %w", err)
 	}
-	if err := r.validateActionWorkspaceConfig(ctx, state.Workspace, expectedHooks, state.OriginURL, state.OriginFetch); err != nil {
+	if err := r.validateActionWorkspaceConfig(ctx, state.Workspace, expectedHooks, state.OriginURL, state.OriginFetch, state.OriginFetches, state.AutoFix); err != nil {
 		return err
 	}
 	branch, err := r.gitOutput(ctx, state.Workspace, nil, "symbolic-ref", "--short", "HEAD")

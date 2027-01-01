@@ -159,7 +159,7 @@ func (r *Runner) Finalize(ctx context.Context, req FinalizeRequest) (FinalizeRes
 	var restoreErr error
 	if workspaceDir != "" && (state.AuthMode == AuthModeOAuth || state.AuthMode == AuthModeWIF) {
 		if err := r.validateActionWorkspaceConfig(finalizeCtx, workspaceDir,
-			filepath.Join(stateDir, "empty-hooks"), state.OriginURL, state.OriginFetch); err != nil && restoreErr == nil {
+			filepath.Join(stateDir, "empty-hooks"), state.OriginURL, state.OriginFetch, state.OriginFetches, state.AutoFix); err != nil && restoreErr == nil {
 			restoreErr = err
 		}
 	}

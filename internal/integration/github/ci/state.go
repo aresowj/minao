@@ -188,16 +188,17 @@ type PhaseState struct {
 	TitleRedacted bool   `json:"title_redacted,omitempty"`
 	Author        string `json:"author,omitempty"`
 
-	HeadSHA        string `json:"head_sha"`
-	BaseSHA        string `json:"base_sha,omitempty"`
-	HeadRef        string `json:"head_ref,omitempty"`
-	BaseRef        string `json:"base_ref,omitempty"`
-	HeadRepository string `json:"head_repository,omitempty"`
-	OriginURL      string `json:"origin_url,omitempty"`
-	OriginFetch    string `json:"origin_fetch,omitempty"`
-	Fork           bool   `json:"fork,omitempty"`
-	TrustedHead    bool   `json:"trusted_head,omitempty"`
-	CheckoutRef    string `json:"checkout_ref,omitempty"`
+	HeadSHA        string   `json:"head_sha"`
+	BaseSHA        string   `json:"base_sha,omitempty"`
+	HeadRef        string   `json:"head_ref,omitempty"`
+	BaseRef        string   `json:"base_ref,omitempty"`
+	HeadRepository string   `json:"head_repository,omitempty"`
+	OriginURL      string   `json:"origin_url,omitempty"`
+	OriginFetch    string   `json:"origin_fetch,omitempty"`
+	OriginFetches  []string `json:"origin_fetches,omitempty"`
+	Fork           bool     `json:"fork,omitempty"`
+	TrustedHead    bool     `json:"trusted_head,omitempty"`
+	CheckoutRef    string   `json:"checkout_ref,omitempty"`
 
 	Provider        string           `json:"provider,omitempty"`
 	Harness         string           `json:"harness,omitempty"`
@@ -525,6 +526,11 @@ func validateStateFields(state *PhaseState) error {
 		case "file", "symlink", "dir":
 		default:
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: invalid hook entry kind %q", ErrStateInvalid, entry.Kind))
+		}
+	}
+	for _, fetch := range state.OriginFetches {
+		if strings.TrimSpace(fetch) == "" || validateSafeConfigValue("remote.origin.fetch", fetch) != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: invalid origin_fetches entry", ErrStateInvalid))
 		}
 	}
 	return nil
