@@ -43,7 +43,8 @@ const (
 // ReviewProfile is one named, trusted review profile record. Profiles select a
 // provider/model/effort, optional ordered fallback candidates, trusted focus
 // and criteria text, and bounded attempt time limits. They never declare
-// executable hooks, binaries, endpoints, credentials, or permission changes.
+// executable hooks, binaries, endpoints, credentials, path rules, or
+// permission changes.
 type ReviewProfile struct {
 	Provider              string          `json:"provider,omitempty"`
 	Model                 string          `json:"model,omitempty"`

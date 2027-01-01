@@ -423,9 +423,6 @@ func TestRedactorMasksSecretsAndTokens(t *testing.T) {
 	if !strings.Contains(masked, "Bearer <redacted>") && !strings.Contains(masked, "<redacted>") {
 		t.Fatalf("expected masked marker in %q", masked)
 	}
-	if got := string(r.RedactBytes([]byte("sk-abcdefgh123456"))); strings.Contains(got, "sk-abcdefgh") {
-		t.Fatalf("RedactBytes leaked: %q", got)
-	}
 	if got := NewRedactor().Redact("nothing secret"); got != "nothing secret" {
 		t.Fatalf("unexpected change: %q", got)
 	}
@@ -537,50 +534,8 @@ func TestPlatformExecutableNames(t *testing.T) {
 	}
 }
 
-func TestDiscoveryAuthAndProfilesStaySeparate(t *testing.T) {
+func TestExpandTildeAndPathHelpers(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
-	authFile := filepath.Join(home, ".local", "share", "opencode", "auth.json")
-	if err := os.MkdirAll(filepath.Dir(authFile), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(authFile, []byte(`{"deepseek":{"type":"api","key":"sk-profile-secret"}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	claudeDir := filepath.Join(home, ".claude")
-	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	envNames := DiscoverAuthEnv([]string{
-		"DEEPSEEK_API_KEY=sk-env-secret-123",
-		"OPENCODE_API_KEY=",
-		"GH_TOKEN=ghp_token1234567890",
-	}, []string{"DEEPSEEK_API_KEY", "OPENCODE_API_KEY", "GH_TOKEN", "MISSING_KEY"})
-	if strings.Join(envNames, ",") != "DEEPSEEK_API_KEY,GH_TOKEN" {
-		t.Fatalf("DiscoverAuthEnv = %v", envNames)
-	}
-	for _, name := range envNames {
-		if strings.Contains(name, "secret") || strings.Contains(name, "ghp_") {
-			t.Fatalf("DiscoverAuthEnv returned a value: %v", envNames)
-		}
-	}
-
-	profiles := DiscoverProfilePaths(home, []string{
-		"~/.local/share/opencode/auth.json",
-		"~/.claude",
-		"~/missing-profile",
-		filepath.Join(home, ".local", "share", "opencode", "auth.json"),
-	})
-	if len(profiles) != 3 || !samePath(profiles[0], authFile) || !samePath(profiles[1], claudeDir) || !samePath(profiles[2], authFile) {
-		t.Fatalf("DiscoverProfilePaths = %v", profiles)
-	}
-	// Profile discovery does not depend on env credentials, and vice versa.
-	if found := DiscoverProfilePaths(home, []string{"~/.missing"}); len(found) != 0 {
-		t.Fatalf("unexpected profiles: %v", found)
-	}
-	if found := DiscoverAuthEnv(nil, []string{"DEEPSEEK_API_KEY"}); len(found) != 0 {
-		t.Fatalf("unexpected env auth without env: %v", found)
-	}
 	if got := ExpandTilde(home, "~/x"); !samePath(got, filepath.Join(home, "x")) {
 		t.Fatalf("ExpandTilde = %q", got)
 	}

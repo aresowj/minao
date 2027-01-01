@@ -68,31 +68,63 @@ func TestBuildClaudePromptAndArgsAutoFixContract(t *testing.T) {
 	}
 	allowed := tokensForFlag(t, tokens, "--allowedTools", "--disallowedTools")
 	denied := tokensForFlag(t, tokens, "--disallowedTools", "--model")
-	find := func(list []string, value string) int {
-		for i, item := range list {
-			if item == value {
-				return i
-			}
+	for _, want := range []string{
+		"Read", "Grep", "Glob", "Edit", "Write", "TodoWrite", "Agent", "Skill",
+		"Bash(git status:*)", "Bash(git rev-parse:*)",
+	} {
+		if !containsToken(allowed, want) {
+			t.Errorf("auto-fix allowedTools missing %q", want)
 		}
-		return -1
 	}
 	for _, banned := range []string{
 		"Bash(git push)", "Bash(git push:*)", "Bash(git add:*)", "Bash(git commit:*)",
 		"Bash(go test:*)", "Bash(npm test:*)", "Bash(npm run *)", "Bash(gofmt:*)",
-		"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
 	} {
-		if find(allowed, banned) >= 0 {
+		if containsToken(allowed, banned) {
 			t.Errorf("auto-fix allowlist must not include %s", banned)
 		}
 	}
-	for _, required := range []string{
-		"Edit(.git/**)",
-		"Edit(//home/runner/.gitconfig)",
+	for _, banned := range []string{
+		"Bash(git push:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
+		"Bash(node:*)", "Bash(npx:*)",
+	} {
+		if containsToken(allowed, banned) {
+			t.Errorf("auto-fix allowedTools must not include %q", banned)
+		}
+	}
+
+	for _, want := range []string{
+		"ScheduleWakeup", "WebFetch", "WebSearch",
+		"Edit(.git/**)", "Edit(**/.git/**)",
+		"Edit(.claude/**)", "Edit(**/.claude/**)",
+		"Edit(.husky/**)", "Edit(**/.husky/**)",
+		"Edit(.mcp.json)", "Edit(**/.mcp.json)",
+		"Edit(.claude.json)", "Edit(**/.claude.json)",
+		"Edit(.github/actions/**)", "Edit(.github/path-filters.json)",
+		"Edit(.github/pr-reviewer-*.json)", "Edit(**/.github/pr-reviewer-*.json)",
+		"Edit(.github/prompts/**)", "Edit(**/.github/prompts/**)",
+		"Edit(scripts/pr-review*)", "Edit(**/scripts/pr-review*)",
+		"Edit(patches/**)", "Edit(**/patches/**)",
+		"Edit(//home/runner/.bashrc)", "Edit(//home/runner/.bash_profile)",
+		"Edit(//home/runner/.profile)", "Edit(//home/runner/.zshrc)",
+		"Edit(//home/runner/.zprofile)", "Edit(//home/runner/.gitconfig)",
+		"Edit(//home/runner/.git-credentials)", "Edit(//home/runner/.npmrc)",
+		"Edit(//home/runner/.claude.json)", "Edit(//home/runner/.config/**)",
+		"Edit(//home/runner/.claude/**)", "Edit(//home/runner/.ssh/**)",
+		"Edit(//home/runner/.local/**)", "Edit(//home/runner/.opencode/**)",
 		"Edit(//home/runner/work/repo/repo/.git/**)",
+		"Edit(//home/runner/work/repo/repo/.claude/**)",
+		"Edit(//home/runner/work/repo/repo/.husky/**)",
+		"Edit(//home/runner/work/repo/repo/.github/actions/**)",
+		"Edit(//home/runner/work/repo/repo/.github/prompts/**)",
+		"Edit(//home/runner/work/repo/repo/patches/**)",
+		"Edit(//home/runner/work/repo/repo/.mcp.json)",
+		"Edit(//home/runner/work/repo/repo/.claude.json)",
+		"Edit(//home/runner/work/repo/repo/.github/path-filters.json)",
 		"Edit(//home/runner/work/repo/repo/.github/pr-reviewer-*.json)",
 		"Edit(//home/runner/work/repo/repo/scripts/pr-review*)",
-		"Bash(git push -*)",
-		"Bash(git push origin:*)",
+		"Bash(curl:*)", "Bash(gh api:*)", "Bash(git remote:*)",
+		"Bash(git checkout:*)", "Bash(git push -*)", "Bash(git push origin:*)",
 		"Bash(git push:*)",
 		"Bash(git add:*)",
 		"Bash(git commit:*)",
@@ -100,13 +132,14 @@ func TestBuildClaudePromptAndArgsAutoFixContract(t *testing.T) {
 		"Bash(npm test:*)",
 		"Bash(npm run *)",
 		"Bash(gofmt:*)",
+		"Bash(npm ci:*)", "Bash(npx:*)", "Bash(node:*)",
 	} {
-		if find(denied, required) < 0 {
-			t.Errorf("auto-fix deny list missing %s", required)
+		if !containsToken(denied, want) {
+			t.Errorf("auto-fix disallowedTools missing %q", want)
 		}
 	}
 	for _, want := range []string{"Bash(git push)", "Bash(git push:*)"} {
-		if find(denied, want) < 0 {
+		if !containsToken(denied, want) {
 			t.Errorf("auto-fix deny list missing git push guard %s", want)
 		}
 	}

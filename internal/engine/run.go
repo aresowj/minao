@@ -97,7 +97,10 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	material = cloneReviewContext(material)
 
-	composed, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
+	composed, matchedRules, matchLimitations, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
+	if len(matchLimitations) > 0 {
+		material.Limitations = mergeUniqueStrings(material.Limitations, matchLimitations)
+	}
 	if err != nil {
 		return RunOutcome{Result: failedReviewResult(nil, &material), ExitCode: ExitCodeFor(err)}, err
 	}
@@ -150,7 +153,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	route.TimeoutSeconds = baseTimeout
 
 	if opts.DryRun {
-		preview := e.buildPreview(route, composed.Full, instructions, material, opts, profile)
+		preview := e.buildPreview(route, composed.Full, instructions, material, opts, profile, matchedRules)
 		result := review.ReviewResult{Status: review.StatusSkipped}
 		notify("dry_run", "preview only; no model call or publication performed", 0, &route)
 		return RunOutcome{Result: result, Preview: &preview, ExitCode: ExitSuccess}, nil

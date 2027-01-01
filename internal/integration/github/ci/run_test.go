@@ -40,6 +40,10 @@ type fakeCIHub struct {
 	isCross              bool
 	prTitle              string
 	nextCommentID        int64
+	postedReviewID       int64
+	postedReviewBody     string
+	postedReviewCommit   string
+	postedReviewEvent    string
 	requests             []ciRequestRecord
 }
 
@@ -119,8 +123,37 @@ func (h *fakeCIHub) handle(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode([]any{map[string]any{"user": map[string]string{"login": intake.ReviewBotLogin}, "commit_id": commit, "body": h.previousBody}})
 			return
 		}
+		h.mu.Lock()
+		postedID, postedBody, postedCommit, postedEvent := h.postedReviewID, h.postedReviewBody, h.postedReviewCommit, h.postedReviewEvent
+		h.mu.Unlock()
+		if postedID != 0 {
+			state := "COMMENTED"
+			switch postedEvent {
+			case "APPROVE":
+				state = "APPROVED"
+			case "REQUEST_CHANGES":
+				state = "CHANGES_REQUESTED"
+			}
+			_ = json.NewEncoder(w).Encode([]any{map[string]any{
+				"id": postedID, "user": map[string]any{"login": intake.ReviewBotLogin},
+				"state": state, "commit_id": postedCommit, "body": postedBody,
+			}})
+			return
+		}
 		_, _ = w.Write([]byte("[]"))
 	case r.Method == http.MethodPost && path == "/repos/example/minao/pulls/42/reviews":
+		var payload struct {
+			Body     string `json:"body"`
+			Event    string `json:"event"`
+			CommitID string `json:"commit_id"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		h.mu.Lock()
+		h.postedReviewID = 2001
+		h.postedReviewBody = payload.Body
+		h.postedReviewCommit = payload.CommitID
+		h.postedReviewEvent = payload.Event
+		h.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 2001, "user": map[string]any{"login": "github-actions[bot]"}})
 	case r.Method == http.MethodPost && path == "/repos/example/minao/pulls/42/requested_reviewers":
 		_, _ = w.Write([]byte(`{}`))
@@ -1797,4 +1830,90 @@ func TestNonIncrementalReviewOmitsPreviousReviewBlock(t *testing.T) {
 	if len(h.backend.contexts[0].Limitations) != 0 {
 		t.Fatalf("limitations = %q, want none", h.backend.contexts[0].Limitations)
 	}
+}
+
+func TestCIApprovalPolicyPinsTrustedPolicyAndPassVerdict(t *testing.T) {
+	t.Run("advisory default publishes pass as COMMENT", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		h.backend.execute = func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Clean.",
+				Markdown:       "## Review\n\nClean.\n\nReview verdict: APPROVE\n",
+			}, nil
+		}
+		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		state, err := LoadState(StateFilePath(h.stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.ApprovalPolicy != "advisory" {
+			t.Fatalf("state approval policy = %q", state.ApprovalPolicy)
+		}
+		result, err := h.runner.Execute(context.Background(), h.runRequest())
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if result.RequestedEvent != "COMMENT" || result.SubmittedEvent != "COMMENT" {
+			t.Fatalf("result = %+v", result)
+		}
+		posts := h.hub.reviewPosts()
+		if len(posts) != 1 || !strings.Contains(posts[0].Body, "Review verdict: COMMENT") ||
+			strings.Contains(posts[0].Body, "Review verdict: APPROVE") ||
+			!strings.Contains(posts[0].Body, `"commit_id":"`+h.repo.headOID+`"`) {
+			t.Fatalf("advisory review posts = %+v", posts)
+		}
+	})
+
+	t.Run("explicit dispatch approval policy submits APPROVE", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		h.backend.execute = func(context.Context, review.ExecutionRequest, review.Observer) (review.ExecutionResult, error) {
+			return review.ExecutionResult{
+				Status:         review.StatusCompleted,
+				ResponseFormat: review.ResponseFormatStructured,
+				Verdict:        review.VerdictPass,
+				Summary:        "Clean.",
+				Markdown:       "## Review\n\nClean.\n\nReview verdict: APPROVE\n",
+			}, nil
+		}
+		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek", "approval_policy": "approve"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err != nil {
+			t.Fatalf("Prepare: %v", err)
+		}
+		state, err := LoadState(StateFilePath(h.stateDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.ApprovalPolicy != "approve" {
+			t.Fatalf("state approval policy = %q", state.ApprovalPolicy)
+		}
+		result, err := h.runner.Execute(context.Background(), h.runRequest())
+		if err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+		if result.RequestedEvent != "APPROVE" || result.SubmittedEvent != "APPROVE" {
+			t.Fatalf("result = %+v", result)
+		}
+		posts := h.hub.reviewPosts()
+		if len(posts) != 1 || !strings.Contains(posts[0].Body, `"event":"APPROVE"`) ||
+			!strings.Contains(posts[0].Body, `"commit_id":"`+h.repo.headOID+`"`) {
+			t.Fatalf("approval review posts = %+v", posts)
+		}
+	})
+
+	t.Run("invalid dispatch approval policy is rejected before writes", func(t *testing.T) {
+		h := newCIHarness(t, false)
+		eventPath := h.dispatchEvent(map[string]any{"provider": "deepseek", "approval_policy": "always"})
+		if _, err := h.prepare("workflow_dispatch", eventPath); err == nil {
+			t.Fatal("invalid approval_policy was accepted")
+		}
+		if len(h.hub.commentPosts()) != 0 || len(h.hub.reviewPosts()) != 0 {
+			t.Fatalf("rejected prepare wrote to GitHub: %+v", h.hub.writes())
+		}
+	})
 }

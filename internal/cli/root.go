@@ -15,6 +15,7 @@ import (
 	"github.com/aresowj/minao/internal/output"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 	rt "github.com/aresowj/minao/internal/runtime"
 )
 
@@ -697,6 +698,16 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 		profileView["focusConfigured"] = strings.TrimSpace(profile.Focus) != ""
 		profileView["criteriaConfigured"] = strings.TrimSpace(profile.Criteria) != ""
 	}
+	effectivePathRules := rules.Clone(cfg.PathRules)
+	pathRuleViews := make([]any, 0, len(effectivePathRules))
+	for _, rule := range effectivePathRules {
+		pathRuleViews = append(pathRuleViews, map[string]any{
+			"id":                rule.ID,
+			"paths":             append([]string(nil), rule.Paths...),
+			"excludePaths":      append([]string(nil), rule.ExcludePaths...),
+			"instructionsBytes": len(rule.Instructions),
+		})
+	}
 	routing := make([]any, 0, len(policy.FallbackList)+1)
 	repoProvider, repoModel := cfg.RepoOverride()
 	if repoProvider != "" || repoModel != "" {
@@ -749,9 +760,11 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 			"exclusions":       append([]string(nil), cfg.Exclusions...),
 			"includeUntracked": cfg.IncludeUntrackedEnabled(),
 		},
-		"profile": profileView,
-		"routing": routing,
-		"limits":  limits,
+		"profile":     profileView,
+		"pathRules":   pathRuleViews,
+		"routing":     routing,
+		"limits":      limits,
+		"publication": map[string]any{"approval": cfg.Publication.Approval},
 		"registry": map[string]any{
 			"defaultProvider": reg.DefaultProvider,
 			"fallbackList":    reg.FallbackList,
@@ -779,6 +792,7 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 	fmt.Fprintf(app.Stdout(), "- Effort: %s\n", nonEmptyOr(cfg.Settings.Effort, "(provider default)"))
 	fmt.Fprintf(app.Stdout(), "- Include untracked: %t\n", cfg.IncludeUntrackedEnabled())
 	fmt.Fprintf(app.Stdout(), "- Trusted exclusions: %d\n", len(cfg.Exclusions))
+	fmt.Fprintf(app.Stdout(), "- Publication approval: %s\n", nonEmptyOr(cfg.Publication.Approval, provider.PublicationApprovalAdvisory))
 	fmt.Fprintf(app.Stdout(), "\n## Effective Routing\n\n")
 	if len(routing) == 0 {
 		fmt.Fprintln(app.Stdout(), "- (none)")
@@ -791,6 +805,17 @@ func runConfig(ctx context.Context, app *App, args []string) int {
 	fmt.Fprintf(app.Stdout(), "- Max attempts: %d\n", policy.MaxAttempts)
 	fmt.Fprintf(app.Stdout(), "- Attempt timeout seconds: %d\n", policy.AttemptTimeoutSeconds)
 	fmt.Fprintf(app.Stdout(), "- Total budget seconds: %d\n", policy.TotalBudgetSeconds)
+	fmt.Fprintf(app.Stdout(), "\n## Path Rules\n\n")
+	if len(effectivePathRules) == 0 {
+		fmt.Fprintln(app.Stdout(), "- (none)")
+	}
+	for _, rule := range effectivePathRules {
+		fmt.Fprintf(app.Stdout(), "- `%s` — paths: %s", markdownCell(rule.ID), markdownCell(strings.Join(rule.Paths, ", ")))
+		if len(rule.ExcludePaths) > 0 {
+			fmt.Fprintf(app.Stdout(), "; excluded: %s", markdownCell(strings.Join(rule.ExcludePaths, ", ")))
+		}
+		fmt.Fprintf(app.Stdout(), " (%d instruction bytes)\n", len(rule.Instructions))
+	}
 	fmt.Fprintf(app.Stdout(), "\n## Providers\n\n")
 	for _, name := range sortedProviderNames(reg) {
 		rp, err := reg.ValidateProvider(name)
@@ -933,6 +958,7 @@ Review flags:
   --preview-files        With --dry-run, include bounded redacted material previews.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
   --publish              Explicitly publish the PR review and status comment.
+  --approval-policy <advisory|approve> Trusted publication policy; advisory is the default and never APPROVE.
   --reviewer <@user|@org/team> Explicit human reviewer; repeatable; requires --publish.
   --fix                  Request guarded auto-fix on a validated PR target.
   --help, -h             Show this help.

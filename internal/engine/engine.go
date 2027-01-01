@@ -13,6 +13,7 @@ import (
 	"github.com/aresowj/minao/internal/prompt"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 const (
@@ -88,8 +89,11 @@ func NormalizeBackendResolver(value any) (BackendResolver, error) {
 }
 
 // PromptOptions configures the trusted layers supplied to the prompt composer.
+// PathRules are the single trusted rule list matched against the review
+// context's changed paths per run; named profiles cannot add or override rules.
 type PromptOptions struct {
 	ProjectInstructions string
+	PathRules           []rules.Rule
 	Focus               string
 	Criteria            string
 	InstructionsFile    *prompt.InstructionsFile
@@ -286,17 +290,20 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized bool) (prompt.Composition, error) {
-	if profile == nil {
-		return e.composePrompt(request, material, fixAuthorized)
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized bool) (prompt.Composition, []rules.Rule, []string, error) {
+	matched, matchLimitations := rules.MatchWithLimitations(e.opts.Prompt.PathRules, material.Changes)
+	if len(matchLimitations) > 0 {
+		material.Limitations = mergeUniqueStrings(material.Limitations, matchLimitations)
 	}
 	effective := e.promptOptionsFor(profile)
-	if effective.Focus == e.opts.Prompt.Focus && effective.Criteria == e.opts.Prompt.Criteria {
-		return e.composePrompt(request, material, fixAuthorized)
-	}
+	effective.PathRules = matched
 	cloned := *e
 	cloned.opts.Prompt = effective
-	return cloned.composePrompt(request, material, fixAuthorized)
+	composed, err := cloned.composePrompt(request, material, fixAuthorized)
+	if err != nil {
+		return prompt.Composition{}, matched, matchLimitations, err
+	}
+	return composed, matched, matchLimitations, nil
 }
 
 func deadlineExpired(hasDeadline bool, deadline, now time.Time) bool {
@@ -416,6 +423,10 @@ func New(opts Options) (*Engine, error) {
 	if opts.Run.MaxAttempts < 0 || opts.Run.StepBudget < 0 || opts.Run.TimeoutOverride < 0 {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, errors.New("run limits must not be negative"))
 	}
+	if err := rules.ValidateEffective(opts.Prompt.PathRules); err != nil {
+		return nil, review.WrapError(review.ClassInvalidRequest, op, fmt.Errorf("prompt pathRules: %w", err))
+	}
+	opts.Prompt.PathRules = rules.Clone(opts.Prompt.PathRules)
 	opts.Run = cloneRunOptions(opts.Run)
 	if opts.Run.Profile != nil {
 		resolved, err := resolveEffectiveProfile(reg, *opts.Run.Profile)
@@ -480,6 +491,11 @@ func (e *Engine) Defaults() Options {
 	if e.opts.Profile != nil {
 		profile := e.opts.Profile.Clone()
 		copied.Profile = &profile
+	}
+	copied.Prompt.PathRules = rules.Clone(e.opts.Prompt.PathRules)
+	if e.opts.Prompt.InstructionsFile != nil {
+		file := *e.opts.Prompt.InstructionsFile
+		copied.Prompt.InstructionsFile = &file
 	}
 	copied.Run = cloneRunOptions(e.opts.Run)
 	return copied
@@ -548,6 +564,7 @@ func cloneReviewContext(context review.ReviewContext) review.ReviewContext {
 	copy(out.Text, context.Text)
 	out.Attachments = make([]review.Attachment, len(context.Attachments))
 	copy(out.Attachments, context.Attachments)
+	out.Changes = append([]review.ChangedFile(nil), context.Changes...)
 	out.Limitations = append([]string(nil), context.Limitations...)
 	out.Git = cloneGitScope(context.Git)
 	return out

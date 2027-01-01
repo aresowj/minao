@@ -20,9 +20,11 @@ import (
 const testRepo = "example/minao"
 
 type fakeReview struct {
-	ID    int64
-	Login string
-	State string
+	ID       int64
+	Login    string
+	State    string
+	Body     string
+	CommitID string
 }
 
 type recordedRequest struct {
@@ -52,6 +54,10 @@ type fakeGitHub struct {
 	reviewEventStatus    map[ReviewEvent]int
 	reviewDefaultStatus  int
 	reviewResponseAuthor string
+	postReviewExtras     []fakeReview
+	omitPostedReview     bool
+	headAfterReviewPost  string
+	headAfterReviewsPage string
 	reviewsListStatus    int
 	reviewSubmitStatus   int
 
@@ -173,8 +179,9 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 
 	case r.Method == http.MethodPost && path == prefix+"/pulls/42/reviews":
 		var body struct {
-			Body  string      `json:"body"`
-			Event ReviewEvent `json:"event"`
+			Body     string      `json:"body"`
+			Event    ReviewEvent `json:"event"`
+			CommitID string      `json:"commit_id"`
 		}
 		_ = json.Unmarshal(raw, &body)
 		g.mu.Lock()
@@ -188,6 +195,25 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		author := g.reviewResponseAuthor
 		id := g.nextRevID
+		if status == 0 {
+			state := "COMMENTED"
+			switch body.Event {
+			case EventApprove:
+				state = "APPROVED"
+			case EventRequestChanges:
+				state = "CHANGES_REQUESTED"
+			}
+			if !g.omitPostedReview {
+				g.reviews = append(g.reviews, fakeReview{
+					ID: id, Login: author, State: state, Body: body.Body, CommitID: body.CommitID,
+				})
+			}
+			g.reviews = append(g.reviews, g.postReviewExtras...)
+			g.postReviewExtras = nil
+			if g.headAfterReviewPost != "" {
+				g.headSHA = g.headAfterReviewPost
+			}
+		}
 		g.mu.Unlock()
 		if status != 0 {
 			w.WriteHeader(status)
@@ -208,6 +234,7 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			pages[i] = append([]fakeReview(nil), g.reviewsPages[i]...)
 		}
 		single := append([]fakeReview(nil), g.reviews...)
+		headAfterPage := g.headAfterReviewsPage
 		g.mu.Unlock()
 		if listStatus != 0 {
 			w.WriteHeader(listStatus)
@@ -233,12 +260,19 @@ func (g *fakeGitHub) handle(w http.ResponseWriter, r *http.Request) {
 			next := fmt.Sprintf("<%s%s?per_page=100&page=%d>; rel=\"next\"", g.server.URL, path, page+1)
 			w.Header().Set("Link", next)
 		}
+		if page == 1 && headAfterPage != "" {
+			g.mu.Lock()
+			g.headSHA = headAfterPage
+			g.mu.Unlock()
+		}
 		var out []map[string]any
 		for _, rev := range pages[index] {
 			out = append(out, map[string]any{
-				"id":    rev.ID,
-				"user":  map[string]any{"login": rev.Login},
-				"state": rev.State,
+				"id":        rev.ID,
+				"user":      map[string]any{"login": rev.Login},
+				"state":     rev.State,
+				"body":      rev.Body,
+				"commit_id": rev.CommitID,
 			})
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -345,6 +379,7 @@ func completedResult(verdict review.Verdict, markdown string) review.ReviewResul
 	return review.ReviewResult{
 		Status:   review.StatusCompleted,
 		Verdict:  verdict,
+		Summary:  markdown,
 		Markdown: markdown,
 		Attempts: []review.Attempt{{Backend: "test", Status: review.StatusCompleted}},
 	}
@@ -359,10 +394,10 @@ func TestNormalizeReviewEventAndEventForVerdict(t *testing.T) {
 	if _, err := NormalizeReviewEvent("DISMISS"); err == nil || !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("invalid event error = %v", err)
 	}
-	if EventForVerdict(review.VerdictPass) != EventApprove ||
-		EventForVerdict(review.VerdictChangesRequested) != EventRequestChanges ||
-		EventForVerdict(review.VerdictComment) != EventComment ||
-		EventForVerdict("bogus") != EventComment {
+	if EventForVerdict(review.VerdictPass, ApprovalPolicyApprove) != EventApprove ||
+		EventForVerdict(review.VerdictChangesRequested, ApprovalPolicyApprove) != EventRequestChanges ||
+		EventForVerdict(review.VerdictComment, ApprovalPolicyApprove) != EventComment ||
+		EventForVerdict("bogus", ApprovalPolicyApprove) != EventComment {
 		t.Fatal("unexpected verdict mapping")
 	}
 }
@@ -429,14 +464,18 @@ func TestSubmitReviewSubmitsExactPayloadAndTruncates(t *testing.T) {
 		t.Fatalf("review POSTs = %d, want 1", len(posts))
 	}
 	var payload struct {
-		Body  string      `json:"body"`
-		Event ReviewEvent `json:"event"`
+		Body     string      `json:"body"`
+		Event    ReviewEvent `json:"event"`
+		CommitID string      `json:"commit_id"`
 	}
 	if err := json.Unmarshal(posts[0].Body, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Event != EventRequestChanges {
-		t.Fatalf("event = %q", payload.Event)
+	if payload.Event != EventRequestChanges || payload.CommitID != testHeadSHA {
+		t.Fatalf("payload event=%q commit_id=%q", payload.Event, payload.CommitID)
+	}
+	if !IsMinaoOwnedReviewBody(payload.Body) || strings.Count(payload.Body, ReviewOwnershipMarker) != 1 {
+		t.Fatalf("review body missing single ownership marker: %q", payload.Body)
 	}
 	if len(payload.Body) != MaxReviewBytes+len(TruncatedReviewNotice) || !strings.HasSuffix(payload.Body, TruncatedReviewNotice) {
 		t.Fatalf("truncated body length = %d, suffix ok=%v", len(payload.Body), strings.HasSuffix(payload.Body, TruncatedReviewNotice))
@@ -495,8 +534,9 @@ func TestSubmitReviewFallsBackToCommentOnRejectedEvent(t *testing.T) {
 		t.Fatalf("review POSTs = %d, want 2 (original + COMMENT fallback)", len(posts))
 	}
 	var first, second struct {
-		Event ReviewEvent `json:"event"`
-		Body  string      `json:"body"`
+		Event    ReviewEvent `json:"event"`
+		Body     string      `json:"body"`
+		CommitID string      `json:"commit_id"`
 	}
 	if err := json.Unmarshal(posts[0].Body, &first); err != nil {
 		t.Fatal(err)
@@ -504,8 +544,14 @@ func TestSubmitReviewFallsBackToCommentOnRejectedEvent(t *testing.T) {
 	if err := json.Unmarshal(posts[1].Body, &second); err != nil {
 		t.Fatal(err)
 	}
-	if first.Event != EventRequestChanges || second.Event != EventComment || first.Body != second.Body {
+	if first.Event != EventRequestChanges || second.Event != EventComment ||
+		first.CommitID != testHeadSHA || second.CommitID != testHeadSHA {
 		t.Fatalf("fallback payloads = %+v / %+v", first, second)
+	}
+	if first.Body == second.Body || strings.Contains(second.Body, "Review verdict: REQUEST_CHANGES") ||
+		!strings.HasSuffix(second.Body, "Review verdict: COMMENT") ||
+		!strings.Contains(second.Body, fallbackEventLimitation(EventRequestChanges, EventComment)) {
+		t.Fatalf("fallback body did not reflect COMMENT: first=%q second=%q", first.Body, second.Body)
 	}
 }
 
@@ -573,20 +619,26 @@ func TestSubmitReviewDoesNotReplayAmbiguousOrPermissionFailures(t *testing.T) {
 
 func TestDismissSupersededRestrictsToBotAndPaginates(t *testing.T) {
 	g := newFakeGitHub(t)
+	oldSHA := strings.Repeat("1", 40)
+	secondSHA := strings.Repeat("2", 40)
 	g.update(func(g *fakeGitHub) {
 		g.reviewsPages = [][]fakeReview{
 			{
-				{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED"},
-				{ID: 222, Login: "human-reviewer", State: "CHANGES_REQUESTED"},
-				{ID: 333, Login: intake.ReviewBotLogin, State: "APPROVED"},
+				{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking", CommitID: oldSHA},
+				{ID: 222, Login: "human-reviewer", State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nforged", CommitID: oldSHA},
+				{ID: 333, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\napproved", CommitID: oldSHA},
+				{ID: 555, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: "other workflow blocking review", CommitID: oldSHA},
+				{ID: 666, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: "", CommitID: oldSHA},
 			},
 			{
-				{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED"},
+				{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking two", CommitID: secondSHA},
+				{ID: 777, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\napproving", CommitID: testHeadSHA},
 			},
 		}
 	})
 	client := g.client(t, 0)
-	out, err := DismissSuperseded(context.Background(), client, testRepo, 42, intake.ReviewBotLogin)
+	dismissOpts := DismissOptions{ApprovingReviewID: 777, HeadSHA: testHeadSHA}
+	out, err := DismissSuperseded(context.Background(), client, testRepo, 42, intake.ReviewBotLogin, dismissOpts)
 	if err != nil {
 		t.Fatalf("DismissSuperseded() error: %v", err)
 	}
@@ -647,20 +699,24 @@ func TestDismissSupersededRestrictsToBotAndPaginates(t *testing.T) {
 func TestDismissSupersededFailures(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.update(func(g *fakeGitHub) { g.reviewsListStatus = http.StatusInternalServerError })
-	_, err := DismissSuperseded(context.Background(), g.client(t, 3), testRepo, 42, intake.ReviewBotLogin)
+	_, err := DismissSuperseded(context.Background(), g.client(t, 3), testRepo, 42, intake.ReviewBotLogin,
+		DismissOptions{ApprovingReviewID: 777, HeadSHA: testHeadSHA})
 	if err == nil || !errors.Is(err, review.ErrPublish) {
 		t.Fatalf("list failure error = %v", err)
 	}
 
 	g2 := newFakeGitHub(t)
+	oldSHA := strings.Repeat("1", 40)
 	g2.update(func(g *fakeGitHub) {
 		g2.reviews = []fakeReview{
-			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED"},
-			{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED"},
+			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking", CommitID: oldSHA},
+			{ID: 444, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking two", CommitID: oldSHA},
+			{ID: 777, Login: intake.ReviewBotLogin, State: "APPROVED", Body: ReviewOwnershipMarker + "\napproving", CommitID: testHeadSHA},
 		}
 		g2.dismissStatusByID[444] = http.StatusForbidden
 	})
-	out, err := DismissSuperseded(context.Background(), g2.client(t, 0), testRepo, 42, intake.ReviewBotLogin)
+	out, err := DismissSuperseded(context.Background(), g2.client(t, 0), testRepo, 42, intake.ReviewBotLogin,
+		DismissOptions{ApprovingReviewID: 777, HeadSHA: testHeadSHA})
 	if err == nil || !errors.Is(err, review.ErrPublish) {
 		t.Fatalf("dismiss failure error = %v", err)
 	}
@@ -714,7 +770,8 @@ func TestPublisherLifecycleStatusSubmissionAndStamping(t *testing.T) {
 	if err := json.Unmarshal(reviewPosts[0].Body, &reviewPayload); err != nil {
 		t.Fatal(err)
 	}
-	if reviewPayload.Event != EventRequestChanges || reviewPayload.Body != "Blocking finding" {
+	if reviewPayload.Event != EventRequestChanges || !strings.Contains(reviewPayload.Body, "Blocking finding") ||
+		!strings.HasSuffix(reviewPayload.Body, "Review verdict: REQUEST_CHANGES") {
 		t.Fatalf("review payload = %+v", reviewPayload)
 	}
 	if len(filterRequests(requests, http.MethodGet, "/reviews")) != 0 {
@@ -745,7 +802,7 @@ func TestPublisherFallbackCommentDismissesStaleAndStamps(t *testing.T) {
 	g.update(func(g *fakeGitHub) {
 		g.reviewEventStatus[EventRequestChanges] = http.StatusUnprocessableEntity
 		g.reviews = []fakeReview{
-			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED"},
+			{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nold blocker"},
 			{ID: 222, Login: "human-reviewer", State: "CHANGES_REQUESTED"},
 		}
 	})
@@ -755,19 +812,18 @@ func TestPublisherFallbackCommentDismissesStaleAndStamps(t *testing.T) {
 		t.Fatalf("PublishWithOutcome() error: %v", err)
 	}
 	if !outcome.ReviewSubmitted || !outcome.Fallback || outcome.RequestedEvent != EventRequestChanges ||
-		outcome.SubmittedEvent != EventComment || outcome.Dismissed != 1 || outcome.DismissalFailed {
+		outcome.SubmittedEvent != EventComment || outcome.Dismissed != 0 || outcome.DismissalFailed {
 		t.Fatalf("outcome = %+v", outcome)
 	}
 	requests := g.requestSnapshot()
 	if len(filterRequests(requests, http.MethodPost, "/reviews")) != 2 {
 		t.Fatalf("review POSTs = %d, want 2", len(filterRequests(requests, http.MethodPost, "/reviews")))
 	}
-	if len(filterRequests(requests, http.MethodGet, "/reviews")) != 1 {
-		t.Fatal("COMMENT submission must look up stale reviews")
+	if len(filterRequests(requests, http.MethodGet, "/reviews")) != 0 {
+		t.Fatal("COMMENT fallback must not look up or clear prior blockers")
 	}
-	puts := filterRequests(requests, http.MethodPut, "/dismissals")
-	if len(puts) != 1 || puts[0].Path != "/repos/example/minao/pulls/42/reviews/111/dismissals" {
-		t.Fatalf("dismissal PUTs = %+v", puts)
+	if len(filterRequests(requests, http.MethodPut, "/dismissals")) != 0 {
+		t.Fatal("COMMENT fallback must not dismiss stale reviews")
 	}
 	status := filterRequests(requests, http.MethodPost, "/issues/42/comments")
 	if len(status) != 1 {
@@ -777,11 +833,13 @@ func TestPublisherFallbackCommentDismissesStaleAndStamps(t *testing.T) {
 	for _, want := range []string{
 		"- **Review verdict:** REQUEST_CHANGES",
 		"- **Submitted review event:** COMMENT (GitHub did not accept REQUEST_CHANGES).",
-		"- **Previous AI verdict:** Cleared 1 stale changes-requested review(s).",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("status body missing %q:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "Cleared") || strings.Contains(body, "Previous AI verdict") {
+		t.Fatalf("fallback status must not claim blockers were cleared:\n%s", body)
 	}
 	if !strings.HasSuffix(body, intake.FormatReviewStamp(testHeadSHA)+"\n") {
 		t.Fatal("successful fallback submission must still stamp the reviewed SHA")
@@ -886,14 +944,14 @@ func TestPublisherAmbiguousSubmissionNoReplayNoStamp(t *testing.T) {
 func TestPublisherDismissalFailurePreservesSubmittedReview(t *testing.T) {
 	g := newFakeGitHub(t)
 	g.update(func(g *fakeGitHub) {
-		g.reviews = []fakeReview{{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED"}}
+		g.reviews = []fakeReview{{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking", CommitID: strings.Repeat("1", 40)}}
 		g.dismissStatus = http.StatusForbidden
 	})
-	p := newTestPublisher(t, g, PublisherOptions{})
+	p := newTestPublisher(t, g, PublisherOptions{ApprovalPolicy: ApprovalPolicyApprove})
 	if err := p.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), completedResult(review.VerdictComment, "Non-blocking"))
+	outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), completedResult(review.VerdictPass, "Looks good"))
 	if err == nil || !errors.Is(err, review.ErrPublish) {
 		t.Fatalf("error = %v", err)
 	}
@@ -913,7 +971,7 @@ func TestPublisherDismissalFailurePreservesSubmittedReview(t *testing.T) {
 		t.Fatalf("status patches = %d, want 1", len(patches))
 	}
 	body := decodeBodyField(t, patches[0].Body)
-	if !strings.Contains(body, "- **Review verdict:** COMMENT") ||
+	if !strings.Contains(body, "- **Review verdict:** APPROVE") ||
 		!strings.Contains(body, "Could not clear stale changes-requested reviews; manual dismissal may be required.") {
 		t.Fatalf("dismissal failure status:\n%s", body)
 	}
@@ -1053,9 +1111,9 @@ func TestPublisherFailedSkippedAndIncompleteResults(t *testing.T) {
 		}
 	})
 
-	t.Run("approved pass submits APPROVE", func(t *testing.T) {
+	t.Run("approved pass submits APPROVE only with explicit approval policy", func(t *testing.T) {
 		g := newFakeGitHub(t)
-		p := newTestPublisher(t, g, PublisherOptions{})
+		p := newTestPublisher(t, g, PublisherOptions{ApprovalPolicy: ApprovalPolicyApprove})
 		result := completedResult(review.VerdictPass, "Looks good")
 		outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), result)
 		if err != nil {
@@ -1063,6 +1121,44 @@ func TestPublisherFailedSkippedAndIncompleteResults(t *testing.T) {
 		}
 		if !outcome.ReviewResult.Approved() || outcome.RequestedEvent != EventApprove || outcome.SubmittedEvent != EventApprove {
 			t.Fatalf("outcome = %+v", outcome)
+		}
+	})
+
+	t.Run("advisory default publishes pass as COMMENT without dismissing", func(t *testing.T) {
+		g := newFakeGitHub(t)
+		g.update(func(g *fakeGitHub) {
+			g.reviews = []fakeReview{{ID: 111, Login: intake.ReviewBotLogin, State: "CHANGES_REQUESTED", Body: ReviewOwnershipMarker + "\nblocking"}}
+		})
+		p := newTestPublisher(t, g, PublisherOptions{})
+		result := completedResult(review.VerdictPass, "Review verdict: APPROVE")
+		outcome, err := p.PublishWithOutcome(context.Background(), validReviewRequest(), result)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if outcome.RequestedEvent != EventComment || outcome.SubmittedEvent != EventComment || outcome.Dismissed != 0 {
+			t.Fatalf("outcome = %+v", outcome)
+		}
+		if len(filterRequests(g.requestSnapshot(), http.MethodGet, "/reviews")) != 0 ||
+			len(filterRequests(g.requestSnapshot(), http.MethodPut, "/dismissals")) != 0 {
+			t.Fatal("advisory COMMENT must not clear prior blockers")
+		}
+		posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
+		if len(posts) != 1 {
+			t.Fatalf("review POSTs = %d", len(posts))
+		}
+		var payload struct {
+			Body     string      `json:"body"`
+			Event    ReviewEvent `json:"event"`
+			CommitID string      `json:"commit_id"`
+		}
+		if err := json.Unmarshal(posts[0].Body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload.Event != EventComment || payload.CommitID != testHeadSHA ||
+			strings.Contains(payload.Body, "Review verdict: APPROVE") ||
+			!strings.HasSuffix(payload.Body, "Review verdict: COMMENT") ||
+			!strings.Contains(payload.Body, advisoryApprovalLimitation) {
+			t.Fatalf("advisory payload = %+v", payload)
 		}
 	})
 

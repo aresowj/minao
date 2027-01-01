@@ -11,10 +11,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/input/privacy"
+	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 const (
@@ -29,10 +30,6 @@ const (
 	ReviewShellReadOnly  = "read-only"
 	ReviewShellAllowlist = "allowlist"
 	ReviewShellFull      = "full"
-	// maxReviewAllowedCommands and maxReviewAllowedCommandChars bound the
-	// trusted shell allowlist.
-	maxReviewAllowedCommands     = 64
-	maxReviewAllowedCommandChars = 256
 )
 
 // ReviewPermissions is the trusted shell policy for review runs. The zero
@@ -65,68 +62,11 @@ func permissionsSpecified(p ReviewPermissions) bool {
 // an allowlist requires between 1 and 64 bounded command patterns and every
 // other mode must not carry allowedCommands.
 func NormalizeReviewPermissions(p ReviewPermissions) (ReviewPermissions, error) {
-	shell := strings.TrimSpace(p.Shell)
-	switch shell {
-	case "", ReviewShellReadOnly, ReviewShellAllowlist, ReviewShellFull:
-	default:
-		return ReviewPermissions{}, fmt.Errorf("permissions.shell must be read-only, allowlist, or full")
-	}
-	if len(p.AllowedCommands) > maxReviewAllowedCommands {
-		return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands must contain at most %d entries", maxReviewAllowedCommands)
-	}
-	var commands []string
-	if len(p.AllowedCommands) > 0 {
-		commands = make([]string, 0, len(p.AllowedCommands))
-		for i, raw := range p.AllowedCommands {
-			if containsReviewControlChar(raw) {
-				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] contains control characters", i)
-			}
-			command := strings.TrimSpace(raw)
-			if command == "" {
-				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must not be empty", i)
-			}
-			if utf8.RuneCountInString(command) > maxReviewAllowedCommandChars {
-				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must be at most %d characters", i, maxReviewAllowedCommandChars)
-			}
-			if strings.ContainsAny(command, "():") {
-				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must not contain '(', ')', or ':'", i)
-			}
-			if isWildcardOnlyCommand(command) {
-				return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands[%d] must not be wildcard-only; use shell \"full\" for unrestricted shell", i)
-			}
-			commands = append(commands, command)
-		}
-	}
-	switch shell {
-	case ReviewShellAllowlist:
-		if len(commands) == 0 {
-			return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands must not be empty when shell is \"allowlist\"")
-		}
-	default:
-		if len(commands) > 0 {
-			return ReviewPermissions{}, fmt.Errorf("permissions.allowedCommands requires shell \"allowlist\"")
-		}
-		commands = nil
+	shell, commands, err := policy.NormalizeShellPermissions(p.Shell, p.AllowedCommands)
+	if err != nil {
+		return ReviewPermissions{}, err
 	}
 	return ReviewPermissions{Shell: shell, AllowedCommands: commands}, nil
-}
-
-func isWildcardOnlyCommand(command string) bool {
-	for _, r := range command {
-		if r != '*' && r != ' ' && r != '\t' {
-			return false
-		}
-	}
-	return command != ""
-}
-
-func containsReviewControlChar(value string) bool {
-	for _, r := range value {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
 }
 
 // Settings is the selection and model-options layer. It merges from personal
@@ -145,6 +85,10 @@ type Config struct {
 	Registry            *Registry
 	ProjectInstructions string `json:"-"`
 	Settings            Settings
+	// PathRules holds the combined top-level trusted path-scoped review rules
+	// from trusted config layers in ascending precedence. Duplicate ids are
+	// rejected rather than overridden, and profiles cannot declare rules.
+	PathRules []rules.Rule `json:"-"`
 	// Exclusions are trusted narrowing path exclusions loaded from trusted
 	// configuration and a trusted .minaoignore file. Untrusted repository files
 	// are never interpreted as policy.
@@ -157,6 +101,7 @@ type Config struct {
 	Profiles map[string]ReviewProfile
 	// ResolvedProfiles holds validated, canonicalized copies of Profiles.
 	ResolvedProfiles map[string]ResolvedProfile
+	Publication      PublicationPolicy
 	Sources          []string
 
 	// providerFromProfile tracks whether the final merged provider/model pair
@@ -204,8 +149,10 @@ type configDocument struct {
 	Effort       string                   `json:"effort,omitempty"`
 	Profile      string                   `json:"profile,omitempty"`
 	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
+	PathRules    []rules.Rule             `json:"pathRules,omitempty"`
 	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
 	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
+	Publication  PublicationPolicy        `json:"publication,omitempty"`
 	// Exclusions are trusted narrowing path exclusions. IncludeUntracked
 	// controls whether local working-tree collection adds untracked files.
 	Exclusions       []string            `json:"exclusions,omitempty"`
@@ -217,6 +164,9 @@ type configDocument struct {
 	// key, including {} or {"shell":""}, so an explicit record can narrow a
 	// lower-precedence policy to the read-only default.
 	permissionsSet bool
+	// publicationSet records whether the document contained a publication key,
+	// including {} that resets a lower layer to advisory.
+	publicationSet bool
 }
 
 type providerOverlay struct {
@@ -250,8 +200,13 @@ func Load(opts LoadOptions) (Config, error) {
 		doc    *configDocument
 	}
 	var layers []configLayer
+	loadedConfigPaths := make(map[string]bool)
 
 	loadConfigFile := func(path, source string) error {
+		pathKey := cleanAbsPath(path)
+		if loadedConfigPaths[pathKey] {
+			return nil
+		}
 		doc, ok, err := readConfigDocument(path)
 		if err != nil {
 			return err
@@ -259,6 +214,7 @@ func Load(opts LoadOptions) (Config, error) {
 		if !ok {
 			return nil
 		}
+		loadedConfigPaths[pathKey] = true
 		if err := applyRegistryOverlay(reg, builtinProviders, builtinAliases, doc.Providers, doc.Aliases, source); err != nil {
 			return err
 		}
@@ -311,6 +267,20 @@ func Load(opts LoadOptions) (Config, error) {
 	if err := reg.Validate(); err != nil {
 		return Config{}, err
 	}
+
+	// Path rules concatenate across trusted config layers in ascending
+	// precedence. Duplicate ids fail validation instead of overriding.
+	var combinedPathRules []rules.Rule
+	for _, layer := range layers {
+		if len(layer.doc.PathRules) == 0 {
+			continue
+		}
+		combinedPathRules = append(combinedPathRules, rules.Clone(layer.doc.PathRules)...)
+	}
+	if err := rules.ValidateEffective(combinedPathRules); err != nil {
+		return Config{}, fmt.Errorf("pathRules: %w", err)
+	}
+	config.PathRules = combinedPathRules
 
 	var exclusions []string
 	var includeUntracked *bool
@@ -427,6 +397,13 @@ func Load(opts LoadOptions) (Config, error) {
 			}
 		}
 	}
+	publication := PublicationPolicy{Approval: PublicationApprovalAdvisory}
+	for _, layer := range layers {
+		if layer.doc.publicationSet {
+			publication = layer.doc.Publication
+		}
+	}
+	config.Publication = publication
 	merged, err = applyProfileSelection(merged, opts.Explicit.Profile)
 	if err != nil {
 		return Config{}, err
@@ -463,6 +440,7 @@ func Load(opts LoadOptions) (Config, error) {
 func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
 	out := c
 	out.Sources = append([]string(nil), c.Sources...)
+	out.PathRules = rules.Clone(c.PathRules)
 	out.Exclusions = append([]string(nil), c.Exclusions...)
 	if c.IncludeUntracked != nil {
 		value := *c.IncludeUntracked
@@ -570,6 +548,15 @@ func cleanAbsPath(path string) string {
 	return filepath.Clean(path)
 }
 
+func hasJSONKeyFold(keys map[string]json.RawMessage, name string) bool {
+	for key := range keys {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func readConfigDocument(path string) (*configDocument, bool, error) {
 	data, ok, err := readBoundedFile(path)
 	if err != nil || !ok {
@@ -599,12 +586,29 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 	if _, err := NormalizeReviewPermissions(doc.Permissions); err != nil {
 		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	hasPathRules := hasJSONKeyFold(rawKeys, "pathRules")
+	if doc.Version <= ConfigVersionV1 && (hasPathRules || len(doc.PathRules) > 0) {
+		return nil, false, fmt.Errorf("parse config %s: pathRules require config version %d", path, ConfigVersion)
+	}
+	if err := rules.ValidateList(doc.PathRules); err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
 	doc.permissionsSet = hasPermissions
 	if hasPermissions && strings.TrimSpace(doc.Permissions.Shell) == "" && len(doc.Permissions.AllowedCommands) == 0 {
 		// An explicit empty record ({} or {"shell":""}) means read-only and
 		// must still replace a lower-precedence policy rather than be ignored.
 		doc.Permissions.Shell = ReviewShellReadOnly
 	}
+	_, hasPublication := rawKeys["publication"]
+	if doc.Version <= ConfigVersionV1 && (hasPublication || publicationSpecified(doc.Publication)) {
+		return nil, false, fmt.Errorf("parse config %s: publication requires config version %d", path, ConfigVersion)
+	}
+	publication, err := NormalizePublicationPolicy(doc.Publication)
+	if err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	doc.Publication = publication
+	doc.publicationSet = hasPublication
 	_, hasExclusions := rawKeys["exclusions"]
 	_, hasIncludeUntracked := rawKeys["includeUntracked"]
 	if doc.Version <= ConfigVersionV1 && (hasExclusions || hasIncludeUntracked || len(doc.Exclusions) > 0 || doc.IncludeUntracked != nil) {

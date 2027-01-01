@@ -1,13 +1,11 @@
-// Package policy holds the trusted decision rules for guarded auto-fix and
-// backend tool permissions. Target-provided files are never consulted here.
+// Package policy holds the trusted decision rules for guarded auto-fix and review shell permissions.
+// Target-provided files are never consulted here.
 package policy
 
 import (
 	"fmt"
 	"sort"
 	"strings"
-
-	"github.com/aresowj/minao/internal/review"
 )
 
 // DowngradeReason is the stable machine-readable reason auto-fix is disabled.
@@ -397,13 +395,6 @@ func ValidateFixForBackend(grant FixGrant, requested, authorized bool, backendID
 		return downgraded(grant, DowngradeCrossRepository, ReasonCrossRepository)
 	}
 	return grant
-}
-
-// BackendCapabilitiesFixCompatible reports whether declared capabilities allow
-// the caller to request fix at all. Existing v0.1 harnesses declare bounded
-// read-only defaults, so the explicit backend ID allowlist is authoritative.
-func BackendCapabilitiesFixCompatible(_ review.Capabilities, backendID string) bool {
-	return BackendFixCapable(backendID)
 }
 
 func downgraded(grant FixGrant, reason DowngradeReason, message string) FixGrant {

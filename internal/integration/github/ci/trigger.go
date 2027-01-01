@@ -179,6 +179,34 @@ func (r *Runner) parseEvent(eventName, path string, data []byte) (intake.Event, 
 	return event, nil
 }
 
+func parseDispatchApprovalPolicy(eventName string, payload []byte) (string, error) {
+	if eventName != intake.EventWorkflowDispatch || len(payload) == 0 {
+		return "", nil
+	}
+	var raw struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		return "", fmt.Errorf("decode dispatch inputs: %w", err)
+	}
+	value, ok := raw.Inputs["approval_policy"]
+	if !ok {
+		return "", nil
+	}
+	var text string
+	if err := json.Unmarshal(value, &text); err != nil || strings.ContainsAny(text, "\x00\r\n") {
+		return "", fmt.Errorf("invalid approval_policy input")
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", nil
+	}
+	policy, err := publish.NormalizeApprovalPolicy(text)
+	if err != nil {
+		return "", fmt.Errorf("invalid approval_policy input: %w", err)
+	}
+	return string(policy), nil
+}
+
 func parseDispatchReviewers(eventName string, payload []byte) ([]string, error) {
 	if eventName != intake.EventWorkflowDispatch || len(payload) == 0 {
 		return nil, nil
