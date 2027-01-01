@@ -316,3 +316,138 @@ func TestCollectDeduplicatesSymlinkedDirectoryAndFilePaths(t *testing.T) {
 		})
 	}
 }
+
+func TestCollectDeduplicatesPostCapRepeatedDirectoriesAndSymlinks(t *testing.T) {
+	t.Run("repeated directory after MaxFiles with two files", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("a\n"))
+		writeMaterialFile(t, root, "b.txt", []byte("b\n"))
+
+		ctx, err := collectMaterial(t, Options{
+			Inputs: []string{".", "."},
+			Limits: Limits{MaxFiles: 1},
+		})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 2 || ctx.Coverage.Truncated != 1 || ctx.Coverage.Excluded != 0 || ctx.Coverage.Failed != 0 {
+			t.Fatalf("coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+		}
+		if len(ctx.Units) != 1 {
+			t.Fatalf("units = %d, want 1", len(ctx.Units))
+		}
+	})
+
+	t.Run("overlapping directory and explicit file after MaxFiles", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("a\n"))
+		writeMaterialFile(t, root, "b.txt", []byte("b\n"))
+		writeMaterialFile(t, root, "sub/c.txt", []byte("c\n"))
+		writeMaterialFile(t, root, "sub/d.txt", []byte("d\n"))
+
+		ctx, err := collectMaterial(t, Options{
+			Inputs: []string{".", "sub", "sub/c.txt", "."},
+			Limits: Limits{MaxFiles: 1},
+		})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 4 || ctx.Coverage.Truncated != 3 || ctx.Coverage.Excluded != 0 || ctx.Coverage.Failed != 0 {
+			t.Fatalf("coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+		}
+		if len(ctx.Units) != 1 {
+			t.Fatalf("units = %d, want 1", len(ctx.Units))
+		}
+	})
+
+	t.Run("repeated and overlapping directory after MaxTotalTextBytes", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			maxTotal   int64
+			wantSelect int
+			wantTrunc  int
+		}{
+			{name: "exact boundary", maxTotal: 4, wantSelect: 4, wantTrunc: 3},
+			{name: "partial read boundary", maxTotal: 6, wantSelect: 4, wantTrunc: 3},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				t.Chdir(root)
+				writeMaterialFile(t, root, "a.txt", []byte("1234"))
+				writeMaterialFile(t, root, "b.txt", []byte("5678"))
+				writeMaterialFile(t, root, "sub/c.txt", []byte("9012"))
+				writeMaterialFile(t, root, "sub/d.txt", []byte("3456"))
+
+				ctx, err := collectMaterial(t, Options{
+					Inputs: []string{".", "sub", "."},
+					Limits: Limits{MaxTextBytes: 100, MaxTotalTextBytes: tc.maxTotal},
+				})
+				if err != nil {
+					t.Fatalf("Collect: %v", err)
+				}
+				if ctx.Coverage == nil || ctx.Coverage.Selected != tc.wantSelect || ctx.Coverage.Truncated != tc.wantTrunc || ctx.Coverage.Excluded != 0 || ctx.Coverage.Failed != 0 {
+					t.Fatalf("coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+				}
+				if len(ctx.Units) != 1 {
+					t.Fatalf("units = %d, want 1", len(ctx.Units))
+				}
+			})
+		}
+	})
+
+	t.Run("post-cap symlink alias to uncollected file", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("a\n"))
+		writeMaterialFile(t, root, "b.txt", []byte("b\n"))
+		writeMaterialFile(t, root, "c.txt", []byte("c\n"))
+		if err := os.Symlink(filepath.Join(root, "b.txt"), filepath.Join(root, "z-link-b.txt")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if err := os.Symlink(filepath.Join(root, "c.txt"), filepath.Join(root, "z-link-c.txt")); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+
+		ctx, err := collectMaterial(t, Options{
+			Inputs: []string{"."},
+			Limits: Limits{MaxFiles: 1},
+		})
+		if err != nil {
+			t.Fatalf("Collect MaxFiles: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 3 || ctx.Coverage.Truncated != 2 || ctx.Coverage.Excluded != 0 || ctx.Coverage.Failed != 0 {
+			t.Fatalf("MaxFiles coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+		}
+
+		ctxBytes, err := collectMaterial(t, Options{
+			Inputs: []string{"."},
+			Limits: Limits{MaxTextBytes: 100, MaxTotalTextBytes: 2},
+		})
+		if err != nil {
+			t.Fatalf("Collect MaxTotalTextBytes: %v", err)
+		}
+		if ctxBytes.Coverage == nil || ctxBytes.Coverage.Selected != 3 || ctxBytes.Coverage.Truncated != 2 || ctxBytes.Coverage.Excluded != 0 || ctxBytes.Coverage.Failed != 0 {
+			t.Fatalf("MaxTotalTextBytes coverage = %+v limitations=%v", ctxBytes.Coverage, ctxBytes.Limitations)
+		}
+	})
+
+	t.Run("repeated directory with oversized file", func(t *testing.T) {
+		root := t.TempDir()
+		t.Chdir(root)
+		writeMaterialFile(t, root, "a.txt", []byte("ok\n"))
+		writeMaterialFile(t, root, "big.txt", []byte("1234567890"))
+
+		ctx, err := collectMaterial(t, Options{
+			Inputs: []string{".", "."},
+			Limits: Limits{MaxTextBytes: 5},
+		})
+		if err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		if ctx.Coverage == nil || ctx.Coverage.Selected != 2 || ctx.Coverage.Truncated != 1 || ctx.Coverage.Excluded != 0 || ctx.Coverage.Failed != 0 {
+			t.Fatalf("coverage = %+v limitations=%v", ctx.Coverage, ctx.Limitations)
+		}
+	})
+}

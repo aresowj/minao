@@ -413,17 +413,20 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		return nil
 	}
 	if s.stopped {
+		s.markSource(sourceID)
 		s.coverage.Selected++
 		s.coverage.Truncated++
 		return nil
 	}
 	if info.Size() > s.limits.MaxTextBytes {
+		s.markSource(sourceID)
 		s.coverage.Selected++
 		s.coverage.Truncated++
 		s.addLimitation("skipped oversized file %q: %d bytes exceeds the %d-byte limit", label, info.Size(), s.limits.MaxTextBytes)
 		return nil
 	}
 	if s.fileCount >= s.limits.MaxFiles {
+		s.markSource(sourceID)
 		s.coverage.Selected++
 		s.coverage.Truncated++
 		s.addLimitation("stopped collecting after %d files; further entries were skipped", s.limits.MaxFiles)
@@ -432,6 +435,7 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 	}
 	remaining := s.limits.MaxTotalTextBytes - s.textBytes
 	if remaining <= 0 {
+		s.markSource(sourceID)
 		s.coverage.Selected++
 		s.coverage.Truncated++
 		s.addLimitation("stopped collecting at the %d-byte total text limit", s.limits.MaxTotalTextBytes)
@@ -444,6 +448,7 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 	}
 	f, err := os.Open(absPath)
 	if err != nil {
+		s.markSource(sourceID)
 		s.coverage.Selected++
 		s.coverage.Failed++
 		s.addLimitation("skipped unreadable file %q: %v", label, err)
@@ -455,12 +460,14 @@ func (s *collectState) collectWalkFile(ctx context.Context, absPath, label strin
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return contextError(op, ctxErr)
 		}
+		s.markSource(sourceID)
 		s.coverage.Selected++
 		s.coverage.Failed++
 		s.addLimitation("skipped unreadable file %q: %v", label, err)
 		return nil
 	}
 	if tooLarge {
+		s.markSource(sourceID)
 		s.coverage.Selected++
 		s.coverage.Truncated++
 		if readLimit < s.limits.MaxTextBytes {
