@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aresowj/minao/internal/autofix"
 	"github.com/aresowj/minao/internal/engine"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
@@ -96,38 +97,20 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	if err != nil {
 		return RunResult{Phase: phase}, wrapClass(err, review.ClassInvalidRequest, "ci."+phase)
 	}
-	// Delayed SHA changes must fail closed before any model work or publication.
-	// A successful Claude auto-fix action is the one expected writer; allow the
-	// PR head to advance only to a pushed commit descended from the prepared
-	// head and checked out as the workspace HEAD.
+	// Delayed SHA changes must fail closed before any model work or
+	// publication. Any remote head advance outside the trusted runner-owned
+	// push is a security failure, including a push made by the Claude action.
 	live, err := intake.FetchPullRequest(ctx, client, state.Repository, state.PRNumber)
 	if err != nil {
 		return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci."+phase+".head", err)
 	}
-	actionSucceeded := false
-	if actionMode {
-		outcome := strings.ToLower(strings.TrimSpace(req.ActionOutcome))
-		actionSucceeded = outcome == "" || outcome == "success"
-	}
 	expectedHeadSHA := state.HeadSHA
 	if live.HeadSHA != state.HeadSHA {
-		var verifyErr error
-		if actionMode && state.AutoFix && state.FixGrant.AllowFix && actionSucceeded {
-			verifyErr = r.verifyPushedFixHead(ctx, state.Workspace, state.HeadSHA, live.HeadSHA)
-		} else {
-			verifyErr = errors.New("head advanced without an eligible successful auto-fix action")
-		}
-		if verifyErr != nil {
-			reason := fmt.Sprintf("PR head moved from %s to %s; review was not run", state.HeadSHA, live.HeadSHA)
-			r.markFailure(ctx, stateDir, &state, publish.StatusFailed, reason, 3)
-			headErr := fmt.Errorf("%w: %s", ErrHeadMoved, reason)
-			if actionMode && state.AutoFix && actionSucceeded {
-				headErr = fmt.Errorf("%w (auto-fix head check: %v)", headErr, verifyErr)
-			}
-			return RunResult{Phase: phase, Status: "failed", Reason: reason},
-				review.WrapError(review.ClassUnavailable, "ci."+phase+".head", headErr)
-		}
-		expectedHeadSHA = live.HeadSHA
+		reason := fmt.Sprintf("PR head moved from %s to %s; review was not run", state.HeadSHA, live.HeadSHA)
+		r.markFailure(ctx, stateDir, &state, publish.StatusFailed, reason, 3)
+		headErr := fmt.Errorf("%w: %s", ErrHeadMoved, reason)
+		return RunResult{Phase: phase, Status: "failed", Reason: reason},
+			review.WrapError(review.ClassUnavailable, "ci."+phase+".head", headErr)
 	}
 
 	reg := cfg.Registry.Clone()
@@ -146,20 +129,23 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		}
 	}
 
+	// Validate any action-mode fix checkout target before building snapshots or
+	// running remote verification. Local commits or working-tree edits are
+	// accepted only on the vetted branch and descended from the pinned head;
+	// delivery still routes through runner validation, checks, re-review,
+	// commit, and verified push.
+	if actionMode && state.AutoFix {
+		if err := r.validateActionWorkspace(ctx, stateDir, &state); err != nil {
+			return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci.resume.fix",
+				fmt.Errorf("auto-fix workspace is not a valid guarded target: %w", err))
+		}
+	}
+
 	snapshot, source, err := r.buildPhaseSource(ctx, stateDir, &state, client, cfg)
 	if err != nil {
 		return RunResult{Phase: phase}, err
 	}
 	defer func() { _ = snapshot.Close() }()
-
-	// Validate any action-mode fix checkout target before running.
-	if actionMode && state.AutoFix {
-		head, headErr := r.gitOutput(ctx, state.Workspace, nil, "rev-parse", "HEAD")
-		if headErr != nil || !strings.EqualFold(head, expectedHeadSHA) {
-			return RunResult{Phase: phase}, review.WrapError(review.ClassUnavailable, "ci.resume.fix",
-				errors.New("auto-fix workspace is not at the vetted PR head"))
-		}
-	}
 
 	fixAuth := FixAuthorization{Requested: state.AutoFixRequested, Authorized: false, Grant: state.FixGrant}
 	if !actionMode && state.AutoFix && state.FixGrant.AllowFix {
@@ -312,17 +298,15 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	}
 	if runErr == nil && outcome.Result.Status == review.StatusCompleted {
 		if !actionMode && state.AutoFix && snapshot.FixEnabled() {
-			changes, changesErr := snapshot.Changes(ctx)
-			if changesErr == nil && !changes.Empty() {
-				if pushErr := snapshot.Push(ctx); pushErr != nil {
-					r.markFinish(stateDir, &state, PhaseFailed, &ResultState{
-						Status:   string(review.StatusFailed),
-						Verdict:  string(outcome.Result.Verdict),
-						ExitCode: engine.ExitCodeFor(pushErr),
-						Reason:   safeMessage(pushErr, r.secretValues()),
-					}, wrappedPub.statusUpdated())
-					return runResult, pushErr
-				}
+			original := autofix.OriginalReviewFromResult(outcome.Result)
+			if pushErr := r.deliverLocalFix(ctx, &state, cfg, reg, profile, profileName, promptOptions, snapshot, fixAuth, original, observer); pushErr != nil {
+				r.markFinish(stateDir, &state, PhaseFailed, &ResultState{
+					Status:   string(review.StatusFailed),
+					Verdict:  string(outcome.Result.Verdict),
+					ExitCode: engine.ExitCodeFor(pushErr),
+					Reason:   safeMessage(pushErr, r.secretValues()),
+				}, wrappedPub.statusUpdated())
+				return runResult, pushErr
 			}
 		}
 		state.Phase = PhaseCompleted

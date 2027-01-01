@@ -66,6 +66,21 @@ func (c commandSpec) gitOutput(ctx context.Context, dir string, args ...string) 
 	return strings.TrimSpace(string(result.Stdout)), nil
 }
 
+func readScopedGitConfig(dir string) ([]byte, error) {
+	configPath := filepath.Join(dir, ".git", "config")
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return nil, errors.New("git config is not a regular file")
+	}
+	if info.Size() > 1<<20 {
+		return nil, errors.New("git config exceeds the size limit")
+	}
+	return os.ReadFile(configPath)
+}
+
 // gitAuthEnvironment returns a copy of env with a transient GitHub HTTP
 // extraheader for the guarded fetch/push path. The token is never persisted in
 // repository or global git config, so the untrusted review checkout cannot read
@@ -127,7 +142,7 @@ func commandFailure(name string, result runtime.Result, err error) error {
 	return fmt.Errorf("%s: %w: %s", name, err, detail)
 }
 
-func buildIsolatedEnv(root *runtime.TempRoot, provided []string) ([]string, error) {
+func buildIsolatedEnv(root *runtime.TempRoot, provided, source []string) ([]string, error) {
 	if provided != nil {
 		return append([]string(nil), provided...), nil
 	}
@@ -147,23 +162,24 @@ func buildIsolatedEnv(root *runtime.TempRoot, provided []string) ([]string, erro
 	if _, err := root.Dir("home/.cache"); err != nil {
 		return nil, err
 	}
-	gitConfig, err := root.WriteFile("gitconfig", nil, 0o600)
-	if err != nil {
-		return nil, err
-	}
 	tmpDir, err := root.Dir("tmp")
 	if err != nil {
 		return nil, err
 	}
-	env := runtime.BaseEnvironment(os.Environ())
+	if source == nil {
+		source = os.Environ()
+	}
+	env := runtime.BaseEnvironment(source)
 	env = append(env,
 		"HOME="+home,
 		"XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"),
 		"XDG_STATE_HOME="+filepath.Join(home, ".local", "state"),
 		"XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
-		"GIT_CONFIG_GLOBAL="+gitConfig,
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_CONFIG_SYSTEM="+os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"TMPDIR="+tmpDir,
 		"TEMP="+tmpDir,
@@ -308,6 +324,38 @@ func (h *HookIsolation) Active() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.active
+}
+
+// VerifyEmpty verifies that the isolated hooks directory still exists as a
+// regular directory and contains no entries. It never invokes git, so it can
+// be used to inspect untrusted checkouts before running runner-owned Git
+// commands.
+func (h *HookIsolation) VerifyEmpty() error {
+	if h == nil {
+		return errors.New("git hook isolation is not active")
+	}
+	h.mu.Lock()
+	active := h.active
+	hooksDir := h.hooksDir
+	h.mu.Unlock()
+	if !active || hooksDir == "" {
+		return errors.New("git hook isolation is not active")
+	}
+	info, err := os.Lstat(hooksDir)
+	if err != nil {
+		return fmt.Errorf("hooks directory is unavailable: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return errors.New("hooks path is not a trusted directory")
+	}
+	entries, err := os.ReadDir(hooksDir)
+	if err != nil {
+		return fmt.Errorf("read hooks directory: %w", err)
+	}
+	if len(entries) != 0 {
+		return fmt.Errorf("hooks directory contains %d unexpected entries", len(entries))
+	}
+	return nil
 }
 
 // Restore puts the repository's prior core.hooksPath back, even when ctx has

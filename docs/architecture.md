@@ -18,7 +18,8 @@ API. Production dependencies point inward toward shared contracts:
 | --- | --- | --- |
 | Shared contracts | `internal/review`, `internal/rules`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants, and declarative path-rule validation/matching/rendering. `review` depends only on the standard library and image decoder. The matcher in `rules` consumes `review.ChangedFile` directly. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
-| Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
+| Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix checkout/commit/verified-push primitives. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
+| Guarded fix verification | `internal/autofix` | Validates candidate fix branches, protected paths, and patch scope; runs runner-owned static checks in the isolated snapshot; requires read-only re-review; and drives runner-owned commit and verified push for local CLI and CI execution. |
 | Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, canonical structured response parsing, location validation, central result normalization, generated Markdown/JSON rendering. |
 | Orchestration | `internal/engine` | Selects and runs backends through injected ports, aggregates attempts, applies trusted profiles and routing policy, normalizes results once at the boundary, and invokes an optional publisher only when explicitly authorized. |
 | Trusted policy and data | `internal/provider` | Embedded provider/harness/skill defaults, JSON configuration merging, versioned review profiles, routing validation. Target content cannot select binaries, endpoints, credentials, or code. |
@@ -62,8 +63,12 @@ and that `internal/workspace` does not import forge integrations or launch `gh`.
   structured result and approval gates.
 - **Explicit side effects.** Collection and model execution never publish.
   Publication and fixes require explicit caller gates and adapter-owned
-  credential checks. Diagnostics and phase state are credential-free and
-  redacted.
+  credential checks. The runner checks the branch, hooks, configuration and
+  patch scope before committing candidate edits locally. It runs static checks
+  and a read-only re-review before pushing, then verifies the remote SHA. Action
+  workflows may edit the checkout but cannot commit or push; any PR head
+  advance outside the runner-owned push is rejected. Diagnostics and phase
+  state are credential-free and redacted.
 - **Explicit composition.** Backends are selected through an instance-owned
   catalog created and injected by the composition root; only the CLI path
   currently constructs a `TargetPreparer` directly (the GitHub preparer in

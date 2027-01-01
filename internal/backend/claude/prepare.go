@@ -192,7 +192,11 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if pathRules != "" {
 		prompt += "\n\n## Scope-Specific Review Rules\n\n" + pathRules
 	}
-	prompt += "\n\n" + reviewprompt.OutputContractText()
+	if in.AutoFix {
+		prompt += "\n\n" + reviewprompt.OutputContractTextForFix()
+	} else {
+		prompt += "\n\n" + reviewprompt.OutputContractText()
+	}
 
 	args := buildClaudeArgsString(in)
 	return PromptArgs{ClaudePrompt: prompt, ClaudeArgs: args}, nil
@@ -220,7 +224,7 @@ func buildClaudeArgsString(in PrepareInput) string {
 	switch {
 	case in.AutoFix:
 		parts = append(parts, "--allowedTools")
-		for _, rule := range claudeAllowedRules(true) {
+		for _, rule := range claudeAllowedRules() {
 			parts = append(parts, quoteShell(rule))
 		}
 		parts = append(parts, "--disallowedTools")
@@ -312,9 +316,9 @@ func claudeActionReviewRules(in PrepareInput) ([]string, []string) {
 
 const claudeSettingsJSON = `{"disableAllHooks":true}`
 
-// claudeAllowedRules returns the exact auto-fix allowlist from the legacy
-// contract. Read-only legacy arguments do not pass an allowlist.
-func claudeAllowedRules(autoFix bool) []string {
+// claudeAllowedRules lists the tools available for candidate edits.
+// The runner owns commit and push operations.
+func claudeAllowedRules() []string {
 	rules := []string{
 		"Read",
 		"Grep",
@@ -325,27 +329,12 @@ func claudeAllowedRules(autoFix bool) []string {
 		"Agent",
 		"Skill",
 		"Bash(git status:*)",
-		"Bash(git add:*)",
-		"Bash(git commit:*)",
 		"Bash(gh pr view:*)",
 		"Bash(gh pr diff:*)",
 		"Bash(gh pr list:*)",
 		"Bash(git rev-parse:*)",
 		"Bash(git merge-base:*)",
 		"Bash(git ls-files:*)",
-		"Bash(npm test:*)",
-		"Bash(npm run test)",
-		"Bash(npm run lint)",
-		"Bash(npm run typecheck)",
-		"Bash(npm run test:behaviors)",
-		"Bash(npm run test:e2e)",
-		"Bash(npm run test:preflight)",
-		"Bash(npm run test:release-tools)",
-		"Bash(go test:*)",
-		"Bash(gofmt:*)",
-	}
-	if autoFix {
-		rules = append(rules, "Bash(git push)")
 	}
 	return rules
 }
@@ -375,6 +364,14 @@ func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
 		"Edit(**/.github/pr-reviewer-*.json)",
 		"Edit(.github/prompts/**)",
 		"Edit(**/.github/prompts/**)",
+		"Edit(.github/workflows/**)",
+		"Edit(**/.github/workflows/**)",
+		"Edit(opencode.json)",
+		"Edit(opencode.jsonc)",
+		"Edit(**/opencode.json)",
+		"Edit(**/opencode.jsonc)",
+		"Edit(.opencode/**)",
+		"Edit(**/.opencode/**)",
 		"Edit(scripts/pr-review*)",
 		"Edit(**/scripts/pr-review*)",
 		"Edit(patches/**)",
@@ -384,6 +381,14 @@ func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
 		"Bash(ssh:*)",
 		"Bash(scp:*)",
 		"Bash(nc:*)",
+		"Bash(git add:*)",
+		"Bash(git commit:*)",
+		"Bash(git push:*)",
+		"Bash(git push)",
+		"Bash(npm test:*)",
+		"Bash(npm run *)",
+		"Bash(go test:*)",
+		"Bash(gofmt:*)",
 		"Bash(gh api:*)",
 		"Bash(gh secret:*)",
 		"Bash(gh workflow:*)",
@@ -442,6 +447,7 @@ func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
 			".husky",
 			".github/actions",
 			".github/prompts",
+			".github/workflows",
 			"patches",
 		} {
 			rules = append(rules, fmt.Sprintf("Edit(%s/%s/**)", workspaceRoot, sensitiveDir))
@@ -450,6 +456,8 @@ func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
 			".mcp.json",
 			".claude.json",
 			".github/path-filters.json",
+			"opencode.json",
+			"opencode.jsonc",
 		} {
 			rules = append(rules, fmt.Sprintf("Edit(%s/%s)", workspaceRoot, sensitiveFile))
 		}
@@ -458,6 +466,13 @@ func claudeDisallowedRules(autoFix bool, home, workspace string) []string {
 			fmt.Sprintf("Edit(%s/scripts/pr-review*)", workspaceRoot),
 		)
 	}
+	writeRules := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		if strings.HasPrefix(rule, "Edit(") {
+			writeRules = append(writeRules, "Write("+strings.TrimPrefix(rule, "Edit("))
+		}
+	}
+	rules = append(rules, writeRules...)
 	return rules
 }
 

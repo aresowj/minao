@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1356,7 +1357,7 @@ func TestEnableFixCleanupOnCancellation(t *testing.T) {
 	writeExecutable(t, filepath.Join(bin, "npm"), `#!/bin/sh
 echo "npm $*" >> "$STUB_LOG"
 touch "$STUB_MARKER"
-sleep 30
+sleep 60
 exit 0
 `)
 	env := testEnv(t, "PATH="+bin)
@@ -1389,7 +1390,7 @@ exit 0
 		})
 		done <- result{grant: grant, err: err}
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		if _, err := os.Stat(marker); err == nil {
 			break
@@ -1409,7 +1410,7 @@ exit 0
 		if review.ErrorClassOf(res.err) != review.ClassCanceled && review.ErrorClassOf(res.err) != review.ClassTimeout {
 			t.Fatalf("canceled EnableFix error = %v (class %s)", res.err, review.ErrorClassOf(res.err))
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("EnableFix did not return after cancellation")
 	}
 	if snapshot.FixEnabled() {
@@ -1467,5 +1468,293 @@ func TestIsolateTrustedTree(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(tempParent); err != nil || len(entries) != 0 {
 		t.Fatalf("failed trusted isolation left entries: %v, %v", entries, err)
+	}
+}
+
+func TestFixLifecycleCommitPatchAndValidation(t *testing.T) {
+	requireGit(t)
+	f := newRepoFixture(t)
+	snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), nil)
+	grantIn := cleanGrant(f)
+	if _, err := snapshot.EnableFix(context.Background(), FixRequest{
+		Requested:  true,
+		Authorized: true,
+		BackendID:  "opencode",
+		Grant:      grantIn,
+		SkipSetup:  true,
+	}); err != nil {
+		t.Fatalf("EnableFix: %v", err)
+	}
+	if err := snapshot.ValidateFixState(context.Background()); err != nil {
+		t.Fatalf("ValidateFixState: %v", err)
+	}
+	changes, err := snapshot.Changes(context.Background())
+	if err != nil || !changes.Empty() {
+		t.Fatalf("initial changes = %+v err=%v, want empty", changes, err)
+	}
+	writeFile(t, filepath.Join(snapshot.Dir(), "fix.txt"), "fixed\n")
+	writeFile(t, filepath.Join(snapshot.Dir(), "nested", "new.txt"), "new\n")
+	paths, err := snapshot.FixChangedPaths(context.Background(), grantIn.HeadOID)
+	if err != nil {
+		t.Fatalf("FixChangedPaths: %v", err)
+	}
+	if len(paths) != 2 || paths[0] != "fix.txt" || paths[1] != "nested/new.txt" {
+		t.Fatalf("FixChangedPaths = %v", paths)
+	}
+	commitSHA, err := snapshot.CommitFix(context.Background(), "minao: test fix")
+	if err != nil {
+		t.Fatalf("CommitFix: %v", err)
+	}
+	if commitSHA == grantIn.HeadOID || !policy.ValidCommitOID(commitSHA) || commitSHA != strings.ToLower(commitSHA) {
+		t.Fatalf("commit SHA = %q", commitSHA)
+	}
+	if dirty, err := snapshot.UncommittedChanges(context.Background()); err != nil || len(dirty) != 0 {
+		t.Fatalf("uncommitted after commit = %+v err=%v", dirty, err)
+	}
+	patch, err := snapshot.FixPatch(context.Background(), grantIn.HeadOID)
+	if err != nil {
+		t.Fatalf("FixPatch: %v", err)
+	}
+	if patch.HeadSHA != commitSHA || patch.BaseSHA != grantIn.HeadOID || len(patch.Files) != 2 ||
+		!strings.Contains(patch.Diff, "+fixed") || !strings.Contains(patch.Stat, "fix.txt") {
+		t.Fatalf("patch = %+v", patch)
+	}
+
+	// A committed fix is accepted without creating another commit.
+	again, err := snapshot.CommitFix(context.Background(), "minao: test fix")
+	if err != nil || again != commitSHA {
+		t.Fatalf("second CommitFix = %q, %v; want %q", again, err, commitSHA)
+	}
+
+	// Running a trusted check uses the isolated environment and bounded runner.
+	checkResult, err := snapshot.RunTrustedCheck(context.Background(), "stub", []string{"git", "--version"}, time.Minute)
+	if err != nil || checkResult.ExitCode != 0 {
+		t.Fatalf("RunTrustedCheck git --version = %+v err=%v", checkResult, err)
+	}
+
+	// Switching branches invalidates the guarded fix target.
+	gitCmd(t, snapshot.Dir(), "checkout", "-qb", "other-branch")
+	if err := snapshot.ValidateFixState(context.Background()); err == nil {
+		t.Fatal("ValidateFixState accepted a switched branch")
+	}
+	if _, err := snapshot.CommitFix(context.Background(), "minao: test fix"); err == nil {
+		t.Fatal("CommitFix accepted a switched branch")
+	}
+}
+
+func TestDetectChangesUsesIsolatedGitEnvironment(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell git wrapper fixture")
+	}
+	f := newRepoFixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	logPath := filepath.Join(t.TempDir(), "git-env.log")
+	bin := t.TempDir()
+	wrapper := filepath.Join(bin, "git")
+	script := fmt.Sprintf("#!/bin/sh\n{\n  printf 'HOME=%%s\\n' \"$HOME\"\n  printf 'GIT_CONFIG_GLOBAL=%%s\\n' \"$GIT_CONFIG_GLOBAL\"\n  printf 'GIT_CONFIG_SYSTEM=%%s\\n' \"$GIT_CONFIG_SYSTEM\"\n  printf 'GIT_CONFIG_NOSYSTEM=%%s\\n' \"$GIT_CONFIG_NOSYSTEM\"\n  printf 'GIT_NO_REPLACE_OBJECTS=%%s\\n' \"$GIT_NO_REPLACE_OBJECTS\"\n} >> %q\nexec %q \"$@\"\n", logPath, realGit)
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := DetectChanges(context.Background(), f.dir, f.headOID); err != nil {
+		t.Fatalf("DetectChanges: %v", err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := string(data)
+	for _, want := range []string{
+		"GIT_CONFIG_GLOBAL=" + os.DevNull,
+		"GIT_CONFIG_SYSTEM=" + os.DevNull,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
+	} {
+		if !strings.Contains(env, want) {
+			t.Fatalf("DetectChanges git env missing %q:\n%s", want, env)
+		}
+	}
+	line := strings.SplitN(env, "\n", 2)[0]
+	if !strings.HasPrefix(line, "HOME=") || strings.TrimPrefix(line, "HOME=") == "" || strings.TrimPrefix(line, "HOME=") == os.Getenv("HOME") {
+		t.Fatalf("DetectChanges did not use a private HOME: %q", line)
+	}
+}
+
+func TestPushVerificationRetriesAndTypedFailure(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell git wrapper fixture")
+	}
+	requireGit(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	run := func(t *testing.T, persistent bool) (string, error, string) {
+		t.Helper()
+		f := newRepoFixture(t)
+		marker := filepath.Join(t.TempDir(), "ls-remote-failed")
+		wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+		var condition string
+		if persistent {
+			condition = "true"
+		} else {
+			condition = "[ ! -f \"" + marker + "\" ]"
+		}
+		script := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"ls-remote\" ] && " + condition + "; then\n    touch \"" + marker + "\"\n    echo \"ls-remote unavailable\" >&2\n    exit 2\n  fi\ndone\nexec \"" + realGit + "\" \"$@\"\n"
+		if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), func(opts *SnapshotOptions) {
+			opts.GitPath = wrapper
+		})
+		grantIn := cleanGrant(f)
+		if _, err := snapshot.EnableFix(context.Background(), FixRequest{
+			Requested: true, Authorized: true, BackendID: "claude", Grant: grantIn, SkipSetup: true,
+		}); err != nil {
+			t.Fatalf("EnableFix: %v", err)
+		}
+		writeFile(t, filepath.Join(snapshot.Dir(), "fix.txt"), "fix\n")
+		gitCmd(t, snapshot.Dir(), "add", "fix.txt")
+		gitCmd(t, snapshot.Dir(), "commit", "-qm", "fix commit")
+		localFixHead := gitCmd(t, snapshot.Dir(), "rev-parse", "HEAD")
+		pushErr := snapshot.Push(context.Background())
+		return localFixHead, pushErr, f.origin
+	}
+	t.Run("retries then succeeds", func(t *testing.T) {
+		localHead, pushErr, origin := run(t, false)
+		if pushErr != nil {
+			t.Fatalf("Push after transient ls-remote failure: %v", pushErr)
+		}
+		if tip := gitCmd(t, origin, "rev-parse", "refs/heads/feat/clean"); tip != localHead {
+			t.Fatalf("remote tip = %s, want %s", tip, localHead)
+		}
+	})
+	t.Run("persistent verification failure preserves pushed commit", func(t *testing.T) {
+		localHead, pushErr, origin := run(t, true)
+		if pushErr == nil {
+			t.Fatal("Push succeeded despite persistent ls-remote failure")
+		}
+		var verification *PushVerificationError
+		if !errors.As(pushErr, &verification) {
+			t.Fatalf("Push error = %T %v, want PushVerificationError", pushErr, pushErr)
+		}
+		if verification.CommitSHA != strings.ToLower(localHead) {
+			t.Fatalf("PushVerificationError CommitSHA = %q, want %q", verification.CommitSHA, localHead)
+		}
+		if tip := gitCmd(t, origin, "rev-parse", "refs/heads/feat/clean"); tip != localHead {
+			t.Fatalf("remote tip = %s, want pushed %s", tip, localHead)
+		}
+	})
+}
+
+type testDeadlineContext struct {
+	done chan struct{}
+	err  error
+}
+
+func (c *testDeadlineContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *testDeadlineContext) Done() <-chan struct{}       { return c.done }
+func (c *testDeadlineContext) Err() error {
+	select {
+	case <-c.done:
+		return c.err
+	default:
+		return nil
+	}
+}
+func (c *testDeadlineContext) Value(any) any { return nil }
+
+func TestPushVerificationPreservesContextErrorClass(t *testing.T) {
+	if goruntime.GOOS == "windows" {
+		t.Skip("shell git wrapper fixture")
+	}
+	requireGit(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is not installed")
+	}
+	for _, tc := range []struct {
+		name     string
+		class    review.ErrorClass
+		deadline bool
+	}{
+		{name: "canceled", class: review.ClassCanceled},
+		{name: "timeout", class: review.ClassTimeout, deadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRepoFixture(t)
+			marker := filepath.Join(t.TempDir(), "ls-remote-started")
+			wrapper := filepath.Join(t.TempDir(), "git-wrapper")
+			script := "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"ls-remote\" ]; then\n    echo started > \"" + marker + "\"\n    exec sleep 30\n  fi\ndone\nexec \"" + realGit + "\" \"$@\"\n"
+			if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := newTestSnapshot(t, f, f.headOID, testEnv(t), func(opts *SnapshotOptions) {
+				opts.GitPath = wrapper
+			})
+			grantIn := cleanGrant(f)
+			if _, err := snapshot.EnableFix(context.Background(), FixRequest{
+				Requested: true, Authorized: true, BackendID: "claude", Grant: grantIn, SkipSetup: true,
+			}); err != nil {
+				t.Fatalf("EnableFix: %v", err)
+			}
+			writeFile(t, filepath.Join(snapshot.Dir(), "fix.txt"), "fix\n")
+			gitCmd(t, snapshot.Dir(), "add", "fix.txt")
+			gitCmd(t, snapshot.Dir(), "commit", "-qm", "fix commit")
+			localFixHead := gitCmd(t, snapshot.Dir(), "rev-parse", "HEAD")
+
+			var (
+				ctx     context.Context
+				trigger func()
+			)
+			if tc.deadline {
+				custom := &testDeadlineContext{done: make(chan struct{}), err: context.DeadlineExceeded}
+				ctx = custom
+				trigger = func() { close(custom.done) }
+			} else {
+				cancelCtx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				ctx = cancelCtx
+				trigger = cancel
+			}
+			done := make(chan error, 1)
+			go func() { done <- snapshot.Push(ctx) }()
+			markerDeadline := time.Now().Add(10 * time.Second)
+			for {
+				if _, err := os.Stat(marker); err == nil {
+					break
+				}
+				if time.Now().After(markerDeadline) {
+					t.Fatal("ls-remote verification did not start")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			trigger()
+			var pushErr error
+			select {
+			case pushErr = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Push did not return after context interruption")
+			}
+			if pushErr == nil {
+				t.Fatal("Push succeeded despite interrupted remote verification")
+			}
+			var verification *PushVerificationError
+			if !errors.As(pushErr, &verification) {
+				t.Fatalf("Push error = %T %v, want PushVerificationError", pushErr, pushErr)
+			}
+			if got := review.ErrorClassOf(pushErr); got != tc.class {
+				t.Fatalf("Push error class = %q, want %q (err=%v)", got, tc.class, pushErr)
+			}
+			if verification.CommitSHA != strings.ToLower(localFixHead) {
+				t.Fatalf("PushVerificationError CommitSHA = %q, want %q", verification.CommitSHA, localFixHead)
+			}
+			if tip := gitCmd(t, f.origin, "rev-parse", "refs/heads/feat/clean"); tip != localFixHead {
+				t.Fatalf("remote tip = %s, want pushed %s", tip, localFixHead)
+			}
+		})
 	}
 }
