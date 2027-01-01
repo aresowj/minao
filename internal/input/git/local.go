@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -241,11 +243,25 @@ func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string
 	}
 	gitDir := strings.TrimRight(string(gitDirOut), "\r\n")
 	realIndex := filepath.Join(gitDir, "index")
-	indexBytes, err := os.ReadFile(realIndex)
+	var realIndexModTime time.Time
+	hasRealIndex := false
+	realFile, err := os.Open(realIndex)
 	if err == nil {
+		info, statErr := realFile.Stat()
+		if statErr != nil {
+			_ = realFile.Close()
+			return ChangeSet{}, review.WrapError(review.ClassInternal, op, statErr)
+		}
+		indexBytes, readErr := io.ReadAll(realFile)
+		_ = realFile.Close()
+		if readErr != nil {
+			return ChangeSet{}, review.WrapError(review.ClassInternal, op, readErr)
+		}
 		if err := os.WriteFile(tempIndex, indexBytes, 0600); err != nil {
 			return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
 		}
+		realIndexModTime = info.ModTime()
+		hasRealIndex = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
 	}
@@ -254,6 +270,11 @@ func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string
 	if len(untracked) > 0 {
 		if err := r.addIntentToAdd(ctx, untracked, env); err != nil {
 			return ChangeSet{}, err
+		}
+	}
+	if hasRealIndex {
+		if err := os.Chtimes(tempIndex, realIndexModTime, realIndexModTime); err != nil {
+			return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
 		}
 	}
 	return r.diffWorktree(ctx, baseTree, opts, env)
