@@ -111,6 +111,9 @@ type ReviewOptions struct {
 	IncludeUntracked *bool
 	// PreviewFiles opts a dry run into a bounded, redacted material preview.
 	PreviewFiles bool
+	// RepoContext explicitly opts in to bounded related repository context.
+	RepoContext    bool
+	RepoContextSet bool
 }
 
 // Validate rejects invalid flag combinations and malformed values before any
@@ -171,6 +174,9 @@ func (o *ReviewOptions) Validate() error {
 	}
 	if o.PreviewFiles && !o.DryRun {
 		return errors.New("--preview-files requires --dry-run")
+	}
+	if o.RepoContext && !(o.Changes || o.Staged || o.BaseSet || o.PRSet) {
+		return errors.New("--repo-context requires --changes, --staged, --base, or --pr")
 	}
 	if _, err := privacy.NormalizeExclusions(o.Exclusions); err != nil {
 		return fmt.Errorf("invalid --exclude: %w", err)
@@ -462,6 +468,13 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Repo = value
+		case "repo-context":
+			v, err := boolValue(name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.RepoContext = v
+			opts.RepoContextSet = true
 		default:
 			return ReviewOptions{}, fmt.Errorf("unknown flag --%s", name)
 		}

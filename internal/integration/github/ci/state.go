@@ -219,6 +219,9 @@ type PhaseState struct {
 
 	Scope   ScopeState           `json:"scope,omitempty"`
 	Request review.ReviewRequest `json:"request,omitempty"`
+	// RepositoryContext records explicit opt-in to bounded related repository
+	// context collection during execute/resume.
+	RepositoryContext bool `json:"repository_context,omitempty"`
 
 	SkipReason string `json:"skip_reason,omitempty"`
 

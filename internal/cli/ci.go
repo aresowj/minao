@@ -62,6 +62,8 @@ Common flags:
 
 gate flags:
   --resolve-head          Fail closed resolving the PR head through the API.
+prepare flags:
+  --repo-context          Explicitly opt in to bounded related repository context.
 debounce flags:
   --head-sha <sha>        Head commit (default event/PR_REVIEW_HEAD_SHA).
   --workflow-path <path>  Workflow path for run lookup.
@@ -364,7 +366,7 @@ func commonCISpec() ciFlagSpec {
 			"execution-file": true, "action-outcome": true, "action-exit-code": true,
 			"job-status": true, "reason": true, "exit-code": true, "step-budget": true, "timeout": true,
 		},
-		bools: map[string]bool{"json": true, "resolve-head": true},
+		bools: map[string]bool{"json": true, "resolve-head": true, "repo-context": true},
 	}
 }
 
@@ -489,16 +491,26 @@ func runCIPrepare(ctx context.Context, app *App, args []string) int {
 	if strings.TrimSpace(workspace) == "" {
 		workspace = app.WorkDir()
 	}
+	repoContext := false
+	if value, ok := parsed.bools["repo-context"]; ok {
+		repoContext = value
+	} else if enabled, set, err := app.envBoolOptional("MINAO_REPO_CONTEXT"); err != nil {
+		app.fail(err)
+		return ExitInvalid
+	} else if set {
+		repoContext = enabled
+	}
 	result, err := app.ciRunner().Prepare(ctx, ci.PrepareRequest{
-		StateDir:    stateDir,
-		TrustedRoot: trustedRoot,
-		PolicyRoot:  policyRoot,
-		Workspace:   workspace,
-		EventName:   eventName,
-		EventPath:   eventPath,
-		Repository:  repo,
-		PRNumber:    prNumber,
-		RunID:       runID,
+		StateDir:          stateDir,
+		TrustedRoot:       trustedRoot,
+		PolicyRoot:        policyRoot,
+		Workspace:         workspace,
+		EventName:         eventName,
+		EventPath:         eventPath,
+		Repository:        repo,
+		PRNumber:          prNumber,
+		RunID:             runID,
+		RepositoryContext: repoContext,
 	})
 	if err != nil {
 		app.fail(err)

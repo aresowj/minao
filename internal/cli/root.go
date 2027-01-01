@@ -957,6 +957,7 @@ Review flags:
   --dry-run              Print a safe preview; no model call, auth, or setup.
   --preview-files        With --dry-run, include bounded redacted material previews.
   --repo <owner/name>    Repository for --pr (default GITHUB_REPOSITORY).
+  --repo-context         Opt in to bounded related repository context for Git/GitHub reviews.
   --publish              Explicitly publish the PR review and status comment.
   --approval-policy <advisory|approve> Trusted publication policy; advisory is the default and never APPROVE.
   --reviewer <@user|@org/team> Explicit human reviewer; repeatable; requires --publish.

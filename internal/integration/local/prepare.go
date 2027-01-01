@@ -13,6 +13,7 @@ import (
 	"github.com/aresowj/minao/internal/app"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/material"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/workspace"
 )
@@ -146,11 +147,21 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	if err != nil {
 		return nil, err
 	}
-	wrapped := wrapAttachments(source, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
-	if changes.Empty() && len(target.Attachments) == 0 {
+	if changes.Empty() && len(changes.Limitations) == 0 && len(target.Attachments) == 0 {
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
-		return &app.PreparedTarget{Request: request, Source: wrapped, Skip: &skip}, nil
+		return &app.PreparedTarget{Request: request, Source: source, Skip: &skip}, nil
 	}
+	var input review.InputSource = source
+	if opts.RepositoryContext && !changes.Empty() {
+		treeFunc := func(ctx context.Context) (repoctx.FileTree, error) {
+			if target.Mode == app.GitModeStaged {
+				return gitinput.NewIndexTree(ctx, p.repoDir())
+			}
+			return gitinput.NewWorktreeTree(ctx, p.repoDir(), p.opts.IncludeUntracked == nil || *p.opts.IncludeUntracked)
+		}
+		input = repoctx.Wrap(input, p.opts.Exclusions, changes.Files, treeFunc)
+	}
+	wrapped := wrapAttachments(input, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
 	return &app.PreparedTarget{Request: request, Source: wrapped}, nil
 }
 
@@ -186,7 +197,7 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 	if err != nil {
 		return nil, err
 	}
-	if changes.Empty() && len(target.Attachments) == 0 {
+	if changes.Empty() && len(changes.Limitations) == 0 && len(target.Attachments) == 0 {
 		request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 			"input_mode": "base",
 			"base":       baseRef,
@@ -213,7 +224,13 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 			_ = snapshot.Close()
 		}
 	}()
-	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
+	var input review.InputSource = source
+	if opts.RepositoryContext && !changes.Empty() {
+		input = repoctx.Wrap(input, p.opts.Exclusions, changes.Files, func(ctx context.Context) (repoctx.FileTree, error) {
+			return gitinput.NewCommitTree(ctx, repoDir, headOID)
+		})
+	}
+	var wrapped review.InputSource = workspaceSource{base: input, workspace: snapshot.Dir()}
 	wrapped = wrapAttachments(wrapped, target.Attachments, p.materialLimits(), p.opts.Exclusions...)
 	request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 		"input_mode": "base",

@@ -333,6 +333,8 @@ jobs:
           MINAO_INSTALL_SKILLS: "true"
           PR_REVIEW_FRESH_OPENCODE: "true"
           PR_REVIEW_INSTALL_SKILLS: "true"
+          # Optional trusted opt-in for bounded related repository context.
+          MINAO_REPO_CONTEXT: ${{ vars.MINAO_REPO_CONTEXT }}
         run: |
           set -euo pipefail
           "$MINAO_BIN" ci prepare --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}" \

@@ -1393,7 +1393,7 @@ func TestReviewShellFlagParsingLocal(t *testing.T) {
 	}
 
 	usage := reviewUsage()
-	for _, want := range []string{"--shell-mode", "--allow-shell"} {
+	for _, want := range []string{"--shell-mode", "--allow-shell", "--repo-context"} {
 		if !strings.Contains(usage, want) {
 			t.Errorf("review usage missing %q", want)
 		}
