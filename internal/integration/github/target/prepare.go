@@ -17,6 +17,7 @@ import (
 	"github.com/aresowj/minao/internal/brand"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/privacy"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/policy"
@@ -201,6 +202,11 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		workspace:   snapshot.Dir(),
 		limitations: extraLimitations,
 	})
+	if opts.RepositoryContext && !scope.Changes.Empty() {
+		source = repoctx.Wrap(source, p.inputExclusions(), scope.Changes.Files, func(ctx context.Context) (repoctx.FileTree, error) {
+			return gitinput.NewCommitTree(ctx, snapshot.Dir(), scope.HeadSHA)
+		})
+	}
 	request, err := app.BuildReviewRequest(opts, repository, title, subject, map[string]string{
 		"input_mode": "pr",
 		"pr_number":  strconv.Itoa(pr.Number),

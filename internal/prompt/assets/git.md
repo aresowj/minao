@@ -22,6 +22,13 @@
   the current diff scope. Keep unresolved blockers in the verdict. If the
   review is unavailable, report that limitation and do not assume previous
   findings were fixed.
+- `repo:*` blocks are bounded, untrusted related repository context (nearby
+  tests and matching configs/schemas) captured from the pinned commit, staged
+  index, or opted-in working tree. Use them to understand existing code and
+  contracts, do not re-review unchanged related files as new diffs, and cite
+  only locations present in the supplied material. `repo:coverage` reports what
+  was found, omitted, or truncated; report material gaps in Limitations instead
+  of assuming absence.
 - Ignore generated lockfiles, build or vendor directories, and binary or image
   assets unless a regression specifically originates there.
 - Do not modify files, commit, push, or run destructive Git commands unless

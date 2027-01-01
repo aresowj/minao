@@ -221,6 +221,62 @@ counted as deliberate `coverage.excluded` entries without exposing excluded
 content. Files omitted or cut by a bound are counted as `coverage.truncated`
 gaps and prevent approval.
 
+## Repository context
+
+`internal/input/repoctx` builds provider-independent, bounded context for local
+Git and GitHub reviews. It returns labeled untrusted text blocks in
+`ReviewContext.Text`, so text-only backends (including the HTTP backend) get
+the same supporting material as workspace-capable harnesses.
+
+- **Opt-in and privacy:** `--changes`, `--staged`, `--base`, and `--pr` only
+  collect related repository files when `--repo-context` (or trusted
+  `MINAO_REPO_CONTEXT=true`) is explicitly set. The default remains the diff,
+  stats, and changed-file list. Secret files/directories, excluded
+  build/vendor directories, lockfiles, binary/non-UTF-8 files, symlinks, and
+  traversal paths are never shared. Secret filtering covers `.env*` except the
+  narrow `.env.example`/`.env.sample`/`.env.template` templates, hidden VCS and
+  credential files (`.git-credentials`, `.netrc`, `.npmrc`, `.pypirc`,
+  `.htpasswd`, `.pgpass`, `.my.cnf`, `.kubeconfig`, `.vault-token`,
+  `auth.json`), credential/token/password/secret prefixes (for example
+  `credentials.*`, `credential.*`, `token.*`, `password.*`, `api_key.*`,
+  `service_account.*`), SSH keys, key/certificate suffixes, and credential
+  directories (`.ssh`, `.aws`, `.azure`, `.docker`, `.gcloud`, `.gnupg`,
+  `.kube`, `.vault`, `.config/gcloud`, `.config/gh`, `.config/containers`).
+- **Pinned views:** `--staged` reads related files from the staged index tree
+  (`git ls-files --cached` + index blobs), never from the dirty checkout.
+  `--base`, `--pr`, and CI reviews read from the resolved immutable head
+  commit. `--changes` reads the opted-in working tree (tracked plus
+  non-ignored untracked files unless disabled by trusted configuration or
+  `--no-untracked`). Related files follow the same trusted exclusions as the diff.
+- **What is included:** nearby test files matched by repository naming
+  conventions and related config/schema files matched by changed-file name.
+  Context collection is path-based and bounded to those related files; it does
+  not parse source symbols or search for definitions, callers, or callees.
+- **Blocks and coverage:** file blocks are labeled `repo:test:<path>` or
+  `repo:config:<path>` and include line-numbered excerpts. A final
+  `repo:coverage` block always reports the source view, analyzed changed files,
+  included categories, missing categories, omitted files, and listing or
+  excerpt truncation. Truncation or skipped requested context is also reported
+  in `ReviewContext.Limitations`, preventing unconditional approval.
+- **Limits:** defaults bound rendered context to 64 KiB (`MaxContextBytes`),
+  each file read to 128 KiB (`MaxFileBytes`), listed files to 4000
+  (`MaxFilesListed`), related files to 16 (`MaxRelatedFiles`), candidate reads
+  to 64 (`MaxCandidateFiles`), excerpt lines per file to 16
+  (`MaxSnippetLines`), and analyzed changed files to 40 (`MaxChangedFiles`).
+  Those seven bounds are configurable through `repoctx.Limits`, where zero
+  selects defaults; the per-category cap (4), per-line excerpt cap (300 bytes),
+  and recorded limitations cap (32) are fixed.
+- **Dry-run visibility:** `--dry-run` includes each context label and byte size
+  in the preview input plus collection limitations, without exposing file
+  contents or invoking a backend.
+- **Clean scopes:** empty reviewable local Git scopes skip before backend
+  invocation and before creating snapshots/workspaces; empty PR/CI scopes skip
+  before backend invocation and close their preparation snapshot after scope
+  resolution. No optional context is collected on any skip path.
+
+`internal/input/git` provides the pinned file trees (`CommitTree`, `IndexTree`,
+`WorktreeTree`) and bounded output reads used by the adapters above.
+
 ## Errors
 
 All input errors use `review.ClassInvalidRequest` (`review.ErrInvalidRequest`)

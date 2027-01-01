@@ -196,6 +196,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.workspace",
 			errors.New("workspace checkout does not match the resolved same-repository PR head"))
 	}
+	state.RepositoryContext = req.RepositoryContext
 	originURL, originErr := r.gitOutput(ctx, workspaceDir, nil, "remote", "get-url", "origin")
 	if originErr != nil || strings.TrimSpace(originURL) == "" {
 		return PrepareResult{}, review.WrapError(review.ClassUnavailable, "ci.prepare.origin",

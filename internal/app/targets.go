@@ -219,6 +219,10 @@ type PrepareOptions struct {
 	// Instructions is trusted operator review intent. Empty selects the
 	// target's built-in default instructions.
 	Instructions string `json:"instructions,omitempty"`
+	// RepositoryContext explicitly opts in to sharing bounded related
+	// repository context (nearby tests and configs/schemas) beyond
+	// the review diff. It defaults to false for privacy.
+	RepositoryContext bool `json:"repository_context,omitempty"`
 	// Publish is explicit publication intent; it never grants authority by
 	// itself and is rejected by targets without a publisher.
 	Publish bool `json:"publish,omitempty"`

@@ -232,6 +232,10 @@ func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string
 		}
 	}
 
+	if len(untracked) == 0 {
+		return r.diffWorktree(ctx, baseTree, opts, nil)
+	}
+
 	tmpDir, err := os.MkdirTemp("", "minao-git-index-")
 	if err != nil {
 		return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
@@ -269,10 +273,8 @@ func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string
 	}
 
 	env := map[string]string{"GIT_INDEX_FILE": tempIndex}
-	if len(untracked) > 0 {
-		if err := r.addIntentToAdd(ctx, untracked, env); err != nil {
-			return ChangeSet{}, err
-		}
+	if err := r.addIntentToAdd(ctx, untracked, env); err != nil {
+		return ChangeSet{}, err
 	}
 	if hasRealIndex {
 		if err := os.Chtimes(tempIndex, realIndexModTime, realIndexModTime); err != nil {

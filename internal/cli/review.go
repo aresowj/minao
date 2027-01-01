@@ -17,6 +17,7 @@ import (
 	"github.com/aresowj/minao/internal/engine"
 	gitinput "github.com/aresowj/minao/internal/input/git"
 	"github.com/aresowj/minao/internal/input/material"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	githubtarget "github.com/aresowj/minao/internal/integration/github/target"
 	"github.com/aresowj/minao/internal/output"
@@ -56,6 +57,17 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	if err != nil {
 		app.fail(err)
 		return ExitInvalid
+	}
+	// The environment opt-in only applies to Git/GitHub scopes that support
+	// repository context; a global export must not break material reviews.
+	if !opts.RepoContextSet && (opts.Changes || opts.Staged || opts.BaseSet || opts.PRSet) {
+		if enabled, set, err := app.envBoolOptional("MINAO_REPO_CONTEXT"); err != nil {
+			app.fail(err)
+			return ExitInvalid
+		} else if set {
+			opts.RepoContext = enabled
+			opts.RepoContextSet = true
+		}
 	}
 	if err := opts.Validate(); err != nil {
 		app.fail(err)
@@ -282,16 +294,33 @@ func (a *App) prepareLocalSource(ctx context.Context, cfg provider.Config, opts 
 	if err != nil {
 		return nil, err
 	}
-	var wrapped review.InputSource = source
-	wrapped = wrapAttachments(wrapped, opts.Attachments, reviewExclusions(cfg, opts)...)
+	changes, err := source.Changes(ctx)
+	if err != nil {
+		return nil, err
+	}
 	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
 		"input_mode": string(mode),
 	})
 	if err != nil {
 		return nil, err
 	}
-	_ = ctx
-	return &preparedReview{source: wrapped, request: request, closeFn: func() {}}, nil
+	if changes.Empty() && len(changes.Limitations) == 0 && len(opts.Attachments) == 0 {
+		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
+		return &preparedReview{source: source, request: request, skip: &skip, closeFn: func() {}}, nil
+	}
+	var input review.InputSource = source
+	if opts.RepoContext && !changes.Empty() {
+		input = repoctx.Wrap(input, reviewExclusions(cfg, opts),
+			changes.Files,
+			func(ctx context.Context) (repoctx.FileTree, error) {
+				if mode == gitinput.LocalStaged {
+					return gitinput.NewIndexTree(ctx, a.WorkDir())
+				}
+				return gitinput.NewWorktreeTree(ctx, a.WorkDir(), includeUntracked)
+			})
+	}
+	input = wrapAttachments(input, opts.Attachments, reviewExclusions(cfg, opts)...)
+	return &preparedReview{source: input, request: request, closeFn: func() {}}, nil
 }
 
 func (a *App) prepareBaseReview(ctx context.Context, cfg provider.Config, opts ReviewOptions) (*preparedReview, error) {
@@ -303,6 +332,34 @@ func (a *App) prepareBaseReview(ctx context.Context, cfg provider.Config, opts R
 	baseOID, err := gitinput.ResolveCommit(ctx, repoDir, opts.Base)
 	if err != nil {
 		return nil, err
+	}
+	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
+		RepoDir: repoDir,
+		Mode:    gitinput.LocalBranch,
+		Base:    baseOID,
+		Head:    headOID,
+		DiffOptions: gitinput.DiffOptions{
+			TrustedExclusions: reviewExclusions(cfg, opts),
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	changes, err := source.Changes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	subject := fmt.Sprintf("local Git changes from %s", opts.Base)
+	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
+		"input_mode": "base",
+		"base":       opts.Base,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changes.Empty() && len(changes.Limitations) == 0 && len(opts.Attachments) == 0 {
+		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
+		return &preparedReview{source: source, request: request, skip: &skip, closeFn: func() {}}, nil
 	}
 	snapshot, err := workspace.NewSnapshot(ctx, workspace.SnapshotOptions{
 		SourceDir:           repoDir,
@@ -320,28 +377,16 @@ func (a *App) prepareBaseReview(ctx context.Context, cfg provider.Config, opts R
 			_ = snapshot.Close()
 		}
 	}()
-	source, err := gitinput.NewLocalSource(gitinput.LocalOptions{
-		RepoDir: repoDir,
-		Mode:    gitinput.LocalBranch,
-		Base:    baseOID,
-		Head:    headOID,
-		DiffOptions: gitinput.DiffOptions{
-			TrustedExclusions: reviewExclusions(cfg, opts),
-		},
-	})
-	if err != nil {
-		return nil, err
+	var input review.InputSource = source
+	if opts.RepoContext && !changes.Empty() {
+		input = repoctx.Wrap(input, reviewExclusions(cfg, opts),
+			changes.Files,
+			func(ctx context.Context) (repoctx.FileTree, error) {
+				return gitinput.NewCommitTree(ctx, repoDir, headOID)
+			})
 	}
-	var wrapped review.InputSource = workspaceSource{base: source, workspace: snapshot.Dir()}
+	var wrapped review.InputSource = workspaceSource{base: input, workspace: snapshot.Dir()}
 	wrapped = wrapAttachments(wrapped, opts.Attachments, reviewExclusions(cfg, opts)...)
-	subject := fmt.Sprintf("local Git changes from %s", opts.Base)
-	request, err := a.buildRequest(opts, "", "", subject, map[string]string{
-		"input_mode": "base",
-		"base":       opts.Base,
-	})
-	if err != nil {
-		return nil, err
-	}
 	ok = true
 	return &preparedReview{
 		source:  wrapped,
@@ -375,10 +420,11 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		return nil, err
 	}
 	prepareOptions := app.PrepareOptions{
-		RequestID: preparer.NewRequestID(),
-		Publish:   opts.Publish,
-		Fix:       opts.Fix,
-		Reviewers: append([]string(nil), opts.Reviewers...),
+		RequestID:         preparer.NewRequestID(),
+		Publish:           opts.Publish,
+		Fix:               opts.Fix,
+		Reviewers:         append([]string(nil), opts.Reviewers...),
+		RepositoryContext: opts.RepoContext,
 	}
 	if opts.Publish {
 		approvalPolicy := opts.ApprovalPolicy

@@ -10,6 +10,8 @@ import (
 
 	"github.com/aresowj/minao/internal/autofix"
 	"github.com/aresowj/minao/internal/engine"
+	gitinput "github.com/aresowj/minao/internal/input/git"
+	"github.com/aresowj/minao/internal/input/repoctx"
 	"github.com/aresowj/minao/internal/integration/github/intake"
 	"github.com/aresowj/minao/internal/integration/github/publish"
 	"github.com/aresowj/minao/internal/provider"
@@ -146,6 +148,14 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		return RunResult{Phase: phase}, err
 	}
 	defer func() { _ = snapshot.Close() }()
+	engineSource := review.InputSource(source)
+	if state.RepositoryContext && !source.scope.Changes.Empty() {
+		engineSource = repoctx.Wrap(engineSource, cfg.InputExclusions(),
+			source.scope.Changes.Files,
+			func(ctx context.Context) (repoctx.FileTree, error) {
+				return gitinput.NewCommitTree(ctx, snapshot.Dir(), source.scope.HeadSHA)
+			})
+	}
 
 	fixAuth := FixAuthorization{Requested: state.AutoFixRequested, Authorized: false, Grant: state.FixGrant}
 	if !actionMode && state.AutoFix && state.FixGrant.AllowFix {
@@ -228,7 +238,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 	engineOpts := engine.Options{
 		Registry:    reg,
 		Discovery:   r.discovery(),
-		Source:      source,
+		Source:      engineSource,
 		BackendFor:  r.backendResolver(cfg, reg, &state, &fixAuth),
 		Publisher:   wrappedPub,
 		Diagnostics: r.opts.Stderr,
