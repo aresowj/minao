@@ -143,7 +143,7 @@ func (p *Preparer) prepareGit(ctx context.Context, target *app.GitTarget, opts a
 	if err != nil {
 		return nil, err
 	}
-	if changes.Empty() && len(target.Attachments) == 0 {
+	if changes.Empty() && len(changes.Limitations) == 0 && len(target.Attachments) == 0 {
 		skip := review.ReviewResult{Status: review.StatusSkipped, Summary: "no reviewable files changed"}
 		return &app.PreparedTarget{Request: request, Source: source, Skip: &skip}, nil
 	}
@@ -193,7 +193,7 @@ func (p *Preparer) prepareBase(ctx context.Context, target *app.GitTarget, opts 
 	if err != nil {
 		return nil, err
 	}
-	if changes.Empty() && len(target.Attachments) == 0 {
+	if changes.Empty() && len(changes.Limitations) == 0 && len(target.Attachments) == 0 {
 		request, err := app.BuildReviewRequest(opts, "", "", subject, map[string]string{
 			"input_mode": "base",
 			"base":       baseRef,

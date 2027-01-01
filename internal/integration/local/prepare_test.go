@@ -437,6 +437,62 @@ func TestPrepareGitEmptyChangesSkipAndAttachments(t *testing.T) {
 	}
 }
 
+func TestPrepareGitSecretOnlyChangesPreserveLimitations(t *testing.T) {
+	repo := newLocalGitRepo(t)
+	repo.commit(map[string]string{"src/app.go": "base\n"}, "base")
+	repo.run("checkout", "-q", "-b", "feature")
+	const secret = "synthetic-local-secret-only-987"
+	repo.commit(map[string]string{".env.production": "API_KEY=" + secret + "\n"}, "secret commit")
+	repo.writeFile(".env.local", "TOKEN="+secret+"\n")
+	repo.run("add", ".env.local")
+
+	tempParent := t.TempDir()
+	preparer := NewPreparer(Options{RepoDir: repo.dir, TempParent: tempParent})
+
+	for _, tc := range []struct {
+		name   string
+		target app.TargetSpec
+	}{
+		{"changes", gitTarget(app.GitModeChanges, "")},
+		{"staged", gitTarget(app.GitModeStaged, "")},
+		{"base", gitTarget(app.GitModeBase, "main")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prepared, err := preparer.Prepare(context.Background(), tc.target, app.PrepareOptions{
+				RequestID:         "req-secret-only-" + tc.name,
+				RepositoryContext: true,
+			})
+			if err != nil {
+				t.Fatalf("Prepare(%s): %v", tc.name, err)
+			}
+			defer func() {
+				if err := prepared.Close(); err != nil {
+					t.Fatalf("Close(%s): %v", tc.name, err)
+				}
+			}()
+			if prepared.Skip != nil {
+				t.Fatalf("%s unexpectedly skipped secret-only change: %+v", tc.name, prepared.Skip)
+			}
+			collected, err := prepared.Source.Collect(context.Background(), prepared.Request)
+			if err != nil {
+				t.Fatalf("Collect(%s): %v", tc.name, err)
+			}
+			if err := collected.Validate(); err != nil {
+				t.Fatalf("Validate(%s): %v", tc.name, err)
+			}
+			for _, block := range collected.Text {
+				if strings.Contains(block.Text, secret) || strings.HasPrefix(block.Label, "repo:") {
+					t.Fatalf("%s leaked secret or unexpected repo context: %+v", tc.name, block)
+				}
+			}
+			limitations := strings.Join(collected.Limitations, "\n")
+			if strings.Contains(limitations, secret) || !strings.Contains(limitations, "skipped secret file Git path") {
+				t.Fatalf("%s limitations = %q", tc.name, limitations)
+			}
+		})
+	}
+}
+
 func TestPrepareGitCleansUpOnError(t *testing.T) {
 	repo := newLocalGitRepo(t)
 	repo.commit(map[string]string{"src/base.go": "base\n"}, "base")

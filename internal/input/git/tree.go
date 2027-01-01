@@ -111,7 +111,46 @@ func (t *IndexTree) Read(ctx context.Context, filePath string, maxBytes int64) (
 	if err != nil {
 		return nil, false, err
 	}
-	return t.repo.readObject(ctx, ":"+cleaned, maxBytes)
+	oid, err := t.resolveIndexBlob(ctx, cleaned)
+	if err != nil {
+		return nil, false, err
+	}
+	return t.repo.readObject(ctx, oid, maxBytes)
+}
+
+func (t *IndexTree) resolveIndexBlob(ctx context.Context, cleaned string) (string, error) {
+	const op = "git.IndexTree.Read"
+	out, truncated, err := t.repo.execLimited(ctx, op, listOutputLimit(16),
+		"ls-files", "-z", "--stage", "--", ":(literal)"+cleaned)
+	if err != nil {
+		return "", err
+	}
+	if truncated {
+		return "", review.WrapError(review.ClassUnavailable, op, errors.New("git ls-files output exceeded limit"))
+	}
+	for _, record := range bytes.Split(out, []byte{0}) {
+		if len(record) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(record, '\t')
+		if tab <= 0 {
+			continue
+		}
+		meta := strings.Fields(string(record[:tab]))
+		if len(meta) != 3 {
+			continue
+		}
+		mode, oid, stage := meta[0], meta[1], meta[2]
+		entryPath := string(record[tab+1:])
+		if entryPath != cleaned || stage != "0" {
+			continue
+		}
+		if !strings.HasPrefix(mode, "100") || !validOID(oid) {
+			return "", repoctx.ErrNotFound
+		}
+		return strings.ToLower(oid), nil
+	}
+	return "", repoctx.ErrNotFound
 }
 
 // WorktreeTree reads files from the local working tree (tracked plus

@@ -423,3 +423,91 @@ func TestCollectRedactsSensitiveContentInRelatedFiles(t *testing.T) {
 		t.Fatalf("missing redaction limitation: %+v", result.Limitations)
 	}
 }
+
+type failingSecondReadTree struct {
+	label string
+	files map[string]string
+	reads map[string]int
+	mode  string // "notfound", "error", "toolarge", "binary"
+}
+
+func (t *failingSecondReadTree) Label() string { return t.label }
+
+func (t *failingSecondReadTree) List(_ context.Context, limit int) ([]string, bool, error) {
+	paths := make([]string, 0, len(t.files))
+	for p := range t.files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	if limit > 0 && len(paths) > limit {
+		return paths[:limit], true, nil
+	}
+	return paths, false, nil
+}
+
+func (t *failingSecondReadTree) Read(_ context.Context, p string, maxBytes int64) ([]byte, bool, error) {
+	if t.reads == nil {
+		t.reads = make(map[string]int)
+	}
+	t.reads[p]++
+	data, ok := t.files[p]
+	if !ok {
+		return nil, false, ErrNotFound
+	}
+	if t.reads[p] >= 2 {
+		switch t.mode {
+		case "notfound":
+			return nil, false, ErrNotFound
+		case "error":
+			return nil, false, context.DeadlineExceeded
+		case "toolarge":
+			return nil, true, nil
+		case "binary":
+			return []byte{0x00, 0xff}, false, nil
+		}
+	}
+	if maxBytes > 0 && int64(len(data)) > maxBytes {
+		return nil, true, nil
+	}
+	return []byte(data), false, nil
+}
+
+func TestCollectReportsUnavailableExcerptsOnSecondReadFailure(t *testing.T) {
+	cases := []struct {
+		mode string
+		want string
+	}{
+		{mode: "notfound", want: "became unavailable before excerpt extraction"},
+		{mode: "error", want: "could not re-read"},
+		{mode: "toolarge", want: "exceeded"},
+		{mode: "binary", want: "became binary or non-UTF-8 before excerpt extraction"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			tree := &failingSecondReadTree{
+				label: "local working tree",
+				mode:  tc.mode,
+				files: map[string]string{
+					"widget.go":      "package x\nfunc Widget() {}\n",
+					"widget_test.go": "package x\nfunc TestWidget() {}\n",
+				},
+			}
+			result := collectResult(t, tree, []string{"widget.go"}, Limits{})
+			if _, _, ok := blockByPrefix(result, "repo:test:"); ok {
+				t.Fatalf("unexpected excerpt block for unavailable file: %+v", result.Blocks)
+			}
+			_, coverage, ok := blockByPrefix(result, "repo:coverage")
+			if !ok {
+				t.Fatalf("missing coverage block: %+v", result)
+			}
+			if !strings.Contains(coverage, "Included related files: test 0") ||
+				!strings.Contains(coverage, "Unavailable test files during excerpt extraction: 1") {
+				t.Fatalf("coverage did not reflect unavailable excerpt:\n%s", coverage)
+			}
+			limitations := strings.Join(result.Limitations, "\n")
+			if !strings.Contains(limitations, tc.want) || !strings.Contains(limitations, "widget_test.go") {
+				t.Fatalf("limitations = %q, want %q", limitations, tc.want)
+			}
+		})
+	}
+}

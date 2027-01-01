@@ -99,7 +99,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	analyzedChanged := len(changed)
 
 	result := Result{}
-	coverage := func(selectedCounts map[string]int, omitted map[string]int, note string, listTruncated bool, maxTextBytes int64) {
+	coverage := func(selectedCounts map[string]int, omitted map[string]int, unavailable map[string]int, note string, listTruncated bool, maxTextBytes int64) {
 		var lines []string
 		lines = append(lines, "Repository context source: "+treeLabel)
 		lines = append(lines, fmt.Sprintf("Analyzed changed files: %d", analyzedChanged))
@@ -123,6 +123,9 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 			if count := omitted[cat.name]; count > 0 {
 				lines = append(lines, fmt.Sprintf("Omitted %s files due to context limits: %d", cat.name, count))
 			}
+			if count := unavailable[cat.name]; count > 0 {
+				lines = append(lines, fmt.Sprintf("Unavailable %s files during excerpt extraction: %d", cat.name, count))
+			}
 		}
 		if listTruncated {
 			lines = append(lines, "Repository file listing was truncated; some candidates may be missing.")
@@ -141,7 +144,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	}
 
 	if len(changed) == 0 {
-		coverage(map[string]int{}, nil, "No changed files were selected for repository context.", false, limits.MaxContextBytes-int64(len("repo:coverage")))
+		coverage(map[string]int{}, nil, nil, "No changed files were selected for repository context.", false, limits.MaxContextBytes-int64(len("repo:coverage")))
 		result.Limitations = append(result.Limitations, c.limitations...)
 		return result
 	}
@@ -151,7 +154,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 		if ctx.Err() == nil {
 			c.addLimitation(fmt.Sprintf("could not list repository files for related context: %v", err))
 		}
-		coverage(map[string]int{}, nil, "Repository file listing failed; related context was not collected.", false, limits.MaxContextBytes-int64(len("repo:coverage")))
+		coverage(map[string]int{}, nil, nil, "Repository file listing failed; related context was not collected.", false, limits.MaxContextBytes-int64(len("repo:coverage")))
 		result.Limitations = append(result.Limitations, c.limitations...)
 		return result
 	}
@@ -293,6 +296,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	}
 	remaining := contentBudget
 	truncatedByBytes := false
+	unavailable := make(map[string]int)
 	for _, cat := range categoryOrder {
 		for _, fm := range selected[cat.name] {
 			if remaining <= int64(len("repo:"+cat.name+":"+fm.path)) {
@@ -301,7 +305,12 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 				selectedCounts[cat.name]--
 				continue
 			}
-			block := c.renderFileBlock(ctx, treeLabel, cat.name, fm)
+			block, ok := c.renderFileBlock(ctx, treeLabel, cat.name, fm)
+			if !ok {
+				unavailable[cat.name]++
+				selectedCounts[cat.name]--
+				continue
+			}
 			availableText := remaining - int64(len(block.Label))
 			if availableText < 128 {
 				truncatedByBytes = true
@@ -351,7 +360,7 @@ func collect(ctx context.Context, req Request, limits Limits) Result {
 	if coverageAvailable < 1 {
 		coverageAvailable = 1
 	}
-	coverage(selectedCounts, omitted, scanNote, listTruncated, coverageAvailable)
+	coverage(selectedCounts, omitted, unavailable, scanNote, listTruncated, coverageAvailable)
 	result.Limitations = append(result.Limitations, c.limitations...)
 	return result
 }
@@ -365,13 +374,16 @@ func blockCategoryOrder(label string) int {
 	return len(categoryOrder)
 }
 
-func (c *collector) renderFileBlock(ctx context.Context, treeLabel, category string, fm *fileMatch) review.LabeledText {
+func (c *collector) renderFileBlock(ctx context.Context, treeLabel, category string, fm *fileMatch) (review.LabeledText, bool) {
+	snippets, ok := c.extractSnippet(ctx, category, fm)
+	if !ok {
+		return review.LabeledText{}, false
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Repository context source: %s\n", treeLabel)
 	fmt.Fprintf(&b, "Path: %s\n", fm.path)
 	fmt.Fprintf(&b, "Kind: %s\n", categoryLabel(category))
 	b.WriteString("Excerpt:\n")
-	snippets := c.extractSnippet(ctx, fm)
 	const maxSnippetLineBytes = 300
 	truncatedSnippetLines := 0
 	for _, line := range snippets.lines {
@@ -392,17 +404,32 @@ func (c *collector) renderFileBlock(ctx context.Context, treeLabel, category str
 	return review.LabeledText{
 		Label: "repo:" + category + ":" + truncateUTF8Bytes(labelPath, 180),
 		Text:  strings.TrimRight(b.String(), "\n"),
-	}
+	}, true
 }
 
 type snippetResult struct {
 	lines []string
 }
 
-func (c *collector) extractSnippet(ctx context.Context, fm *fileMatch) snippetResult {
+func (c *collector) extractSnippet(ctx context.Context, category string, fm *fileMatch) (snippetResult, bool) {
 	data, tooLarge, err := c.tree.Read(ctx, fm.path, c.limits.MaxFileBytes)
-	if err != nil || tooLarge || !validText(data) {
-		return snippetResult{lines: []string{"(file content unavailable)"}}
+	if err != nil {
+		if ctx.Err() == nil {
+			if errors.Is(err, ErrNotFound) {
+				c.addLimitation(fmt.Sprintf("repository context %s file %q became unavailable before excerpt extraction", category, fm.path))
+			} else {
+				c.addLimitation(fmt.Sprintf("repository context could not re-read %s file %q for excerpt extraction: %v", category, fm.path, err))
+			}
+		}
+		return snippetResult{}, false
+	}
+	if tooLarge {
+		c.addLimitation(fmt.Sprintf("repository context %s file %q exceeded %d bytes before excerpt extraction", category, fm.path, c.limits.MaxFileBytes))
+		return snippetResult{}, false
+	}
+	if !validText(data) {
+		c.addLimitation(fmt.Sprintf("repository context %s file %q became binary or non-UTF-8 before excerpt extraction", category, fm.path))
+		return snippetResult{}, false
 	}
 	redactedText, changed := privacy.RedactContent(string(data))
 	if changed {
@@ -410,7 +437,7 @@ func (c *collector) extractSnippet(ctx context.Context, fm *fileMatch) snippetRe
 	}
 	lines := splitSourceLines([]byte(redactedText))
 	if len(lines) == 0 {
-		return snippetResult{}
+		return snippetResult{}, true
 	}
 	anchorLine := 1
 	if len(fm.anchors) > 0 && fm.anchors[0].line > 1 {
@@ -438,7 +465,7 @@ func (c *collector) extractSnippet(ctx context.Context, fm *fileMatch) snippetRe
 	for i := start; i < end; i++ {
 		out = append(out, fmt.Sprintf("%d: %s", i+1, lines[i]))
 	}
-	return snippetResult{lines: out}
+	return snippetResult{lines: out}, true
 }
 
 func firstAnchorLine(lines []string, terms []string) int {

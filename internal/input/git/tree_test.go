@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -53,6 +54,42 @@ func TestIndexTreeReadsStagedContentNeverWorkingTree(t *testing.T) {
 	}
 	if _, tooLarge, err := tree.Read(ctx, "src/app.go", 4); err != nil || !tooLarge {
 		t.Fatalf("bounded index read = tooLarge:%v err:%v", tooLarge, err)
+	}
+}
+
+func TestIndexTreeReadResolvesStagePrefixedPathsLiterally(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+	repo.commit(map[string]string{
+		"credentials.json": "SECRET_CREDENTIALS_CANARY\n",
+		".kube/config":     "SECRET_KUBE_CANARY\n",
+		"src/app.go":       "package main\n",
+	}, "base")
+
+	tree, err := NewIndexTree(ctx, repo.dir)
+	if err != nil {
+		t.Fatalf("NewIndexTree: %v", err)
+	}
+	for _, probe := range []string{"0:credentials.json", "0:.kube/config", "1:credentials.json", ":credentials.json"} {
+		data, _, err := tree.Read(ctx, probe, 1024)
+		if !errors.Is(err, repoctx.ErrNotFound) {
+			t.Fatalf("Read(%q) = data:%q err:%v, want ErrNotFound", probe, data, err)
+		}
+		if strings.Contains(string(data), "SECRET_") {
+			t.Fatalf("Read(%q) leaked sensitive index content: %q", probe, data)
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		repo.writeFile("0:credentials.json", "SAFE_STAGE_PREFIXED_LITERAL\n")
+		repo.run("add", "0:credentials.json")
+		data, tooLarge, err := tree.Read(ctx, "0:credentials.json", 1024)
+		if err != nil || tooLarge {
+			t.Fatalf("Read(0:credentials.json) = tooLarge:%v err:%v", tooLarge, err)
+		}
+		if string(data) != "SAFE_STAGE_PREFIXED_LITERAL\n" || strings.Contains(string(data), "SECRET_") {
+			t.Fatalf("Read(0:credentials.json) = %q, want safe literal file only", data)
+		}
 	}
 }
 

@@ -221,11 +221,14 @@ the same supporting material as workspace-capable harnesses.
   included categories, missing categories, omitted files, and listing or
   excerpt truncation. Truncation or skipped requested context is also reported
   in `ReviewContext.Limitations`, preventing unconditional approval.
-- **Limits:** defaults bound rendered context to 64 KiB, each file read to
-  128 KiB, listed files to 4000, related files to 16 with per-category caps of
-  4, candidate reads to 64, 16 excerpt lines per file, and 40 analyzed changed
-  files. All bounds are configurable through `repoctx.Limits`, and zero selects
-  defaults.
+- **Limits:** defaults bound rendered context to 64 KiB (`MaxContextBytes`),
+  each file read to 128 KiB (`MaxFileBytes`), listed files to 4000
+  (`MaxFilesListed`), related files to 16 (`MaxRelatedFiles`), candidate reads
+  to 64 (`MaxCandidateFiles`), excerpt lines per file to 16
+  (`MaxSnippetLines`), and analyzed changed files to 40 (`MaxChangedFiles`).
+  Those seven bounds are configurable through `repoctx.Limits`, where zero
+  selects defaults; the per-category cap (4), per-line excerpt cap (300 bytes),
+  and recorded limitations cap (32) are fixed.
 - **Dry-run visibility:** `--dry-run` includes each context label and byte size
   in the preview input plus collection limitations, without exposing file
   contents or invoking a backend.
