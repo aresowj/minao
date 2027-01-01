@@ -15,6 +15,7 @@ import (
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/policy"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 const (
@@ -84,6 +85,10 @@ type Config struct {
 	Registry            *Registry
 	ProjectInstructions string `json:"-"`
 	Settings            Settings
+	// PathRules holds the combined top-level trusted path-scoped review rules
+	// from trusted config layers in ascending precedence. Duplicate ids are
+	// rejected rather than overridden, and profiles cannot declare rules.
+	PathRules []rules.Rule `json:"-"`
 	// Exclusions are trusted narrowing path exclusions loaded from trusted
 	// configuration and a trusted .minaoignore file. Untrusted repository files
 	// are never interpreted as policy.
@@ -144,6 +149,7 @@ type configDocument struct {
 	Effort       string                   `json:"effort,omitempty"`
 	Profile      string                   `json:"profile,omitempty"`
 	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
+	PathRules    []rules.Rule             `json:"pathRules,omitempty"`
 	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
 	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
 	Publication  PublicationPolicy        `json:"publication,omitempty"`
@@ -194,8 +200,13 @@ func Load(opts LoadOptions) (Config, error) {
 		doc    *configDocument
 	}
 	var layers []configLayer
+	loadedConfigPaths := make(map[string]bool)
 
 	loadConfigFile := func(path, source string) error {
+		pathKey := cleanAbsPath(path)
+		if loadedConfigPaths[pathKey] {
+			return nil
+		}
 		doc, ok, err := readConfigDocument(path)
 		if err != nil {
 			return err
@@ -203,6 +214,7 @@ func Load(opts LoadOptions) (Config, error) {
 		if !ok {
 			return nil
 		}
+		loadedConfigPaths[pathKey] = true
 		if err := applyRegistryOverlay(reg, builtinProviders, builtinAliases, doc.Providers, doc.Aliases, source); err != nil {
 			return err
 		}
@@ -255,6 +267,20 @@ func Load(opts LoadOptions) (Config, error) {
 	if err := reg.Validate(); err != nil {
 		return Config{}, err
 	}
+
+	// Path rules concatenate across trusted config layers in ascending
+	// precedence. Duplicate ids fail validation instead of overriding.
+	var combinedPathRules []rules.Rule
+	for _, layer := range layers {
+		if len(layer.doc.PathRules) == 0 {
+			continue
+		}
+		combinedPathRules = append(combinedPathRules, rules.Clone(layer.doc.PathRules)...)
+	}
+	if err := rules.ValidateEffective(combinedPathRules); err != nil {
+		return Config{}, fmt.Errorf("pathRules: %w", err)
+	}
+	config.PathRules = combinedPathRules
 
 	var exclusions []string
 	var includeUntracked *bool
@@ -414,6 +440,7 @@ func Load(opts LoadOptions) (Config, error) {
 func (c Config) ApplyExplicit(explicit Settings) (Config, error) {
 	out := c
 	out.Sources = append([]string(nil), c.Sources...)
+	out.PathRules = rules.Clone(c.PathRules)
 	out.Exclusions = append([]string(nil), c.Exclusions...)
 	if c.IncludeUntracked != nil {
 		value := *c.IncludeUntracked
@@ -521,6 +548,15 @@ func cleanAbsPath(path string) string {
 	return filepath.Clean(path)
 }
 
+func hasJSONKeyFold(keys map[string]json.RawMessage, name string) bool {
+	for key := range keys {
+		if strings.EqualFold(key, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func readConfigDocument(path string) (*configDocument, bool, error) {
 	data, ok, err := readBoundedFile(path)
 	if err != nil || !ok {
@@ -548,6 +584,13 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 		return nil, false, fmt.Errorf("parse config %s: permissions require config version %d", path, ConfigVersion)
 	}
 	if _, err := NormalizeReviewPermissions(doc.Permissions); err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	hasPathRules := hasJSONKeyFold(rawKeys, "pathRules")
+	if doc.Version <= ConfigVersionV1 && (hasPathRules || len(doc.PathRules) > 0) {
+		return nil, false, fmt.Errorf("parse config %s: pathRules require config version %d", path, ConfigVersion)
+	}
+	if err := rules.ValidateList(doc.PathRules); err != nil {
 		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
 	}
 	doc.permissionsSet = hasPermissions
