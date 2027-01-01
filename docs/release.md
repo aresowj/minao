@@ -4,7 +4,7 @@ Minao is distributed publicly from `aresowj/minao`. The pipeline builds Linux,
 macOS, and Windows archives for `amd64` and `arm64`, verifies them on native
 runners, and publishes a GitHub release only after authorization and
 verification. It never creates Git tags, publishes GitHub Packages, or triggers
-`aresowj/sikfan-app` or `aresowj/agents` work.
+downstream consumer repository work.
 
 ## Artifacts
 
@@ -328,28 +328,27 @@ Only an authorized release operator should roll back a release.
 3. Fix forward with a new `vX.Y.Z` tag on green `main`; never reuse artifacts
    from a failed verification or bypass the verification matrix.
 
-## v0.1.0 handoff verification before downstream launch
+## Release handoff verification before downstream adoption
 
-Before launching `aresowj/sikfan-app/minao-cutover`, and only after the public
-`v0.1.0` release exists, the release operator must verify all of the following
-and record the evidence in the handoff notes:
+Before rolling out a new public release to downstream consumer repositories,
+the release operator must verify all of the following and record the evidence
+in the handoff notes:
 
 - The tag commit is on tested `main`, the exact-SHA CI push run is green, and
   the published public release is not a draft.
 - The release has exactly the eight expected assets: the six archives,
-  `checksums.txt`, and `metadata.json` (no packages or Sikfan artifacts).
+  `checksums.txt`, and `metadata.json` (no packages or consumer-specific
+  artifacts).
 - All six archive checksums match `checksums.txt` and the independently pinned
-  operator values; `metadata.json` matches the v0.1.0 tag and commit; and the
+  operator values; `metadata.json` matches the release tag and commit; and the
   archive member set/hashes match `internal/releasecheck`.
 - The native CLI smoke passed on all six supported runner targets (the `verify`
-  job), and a local archive extraction on the operator host prints
-  `minao 0.1.0`.
+  job), and a local archive extraction on the operator host prints the expected
+  `minao <version>`.
 - Downstream prerequisites are ready: public assets download without a release
   token, or an optional `MINAO_RELEASE_TOKEN` has only `contents: read` on
-  `aresowj/minao` when it is private; the pinned checksums and tag commit are
-  recorded; and the repository owner has selected the license. No GitHub
-  Packages release is expected.
+  `aresowj/minao` when it is private; and the pinned checksums and tag commit
+  are recorded. No GitHub Packages release is expected.
 
-Only then may the release operator manually trigger `sikfan-app/minao-cutover`
-and, after that completes, the `agents/minao-skill` work. Neither downstream
-project is launched automatically by this workflow.
+Downstream consumer rollouts are triggered separately by their own operators;
+no downstream repository is updated automatically by this workflow.

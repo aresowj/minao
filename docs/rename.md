@@ -55,7 +55,7 @@ accident; update documentation and consumers together.
    replaceable assets under the configured `assets` location. Update the
    `MINAO_*` environment namespace only when `brand.EnvPrefix` and all
    consumers agree; if changed, coordinate the new read-only release-fetching
-   token name and update downstream `sikfan-app` and `agents` docs/secrets.
+   token name and update downstream consumer docs/secrets.
 7. **Downstream contract.** A rename changes archive names, binary name,
    checksum values, metadata project name, and possibly repository/token
    scope. Update `docs/release.md`, record the new pinned checksums, and
