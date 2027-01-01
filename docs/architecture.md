@@ -16,7 +16,7 @@ API. Production dependencies point inward toward shared contracts:
 
 | Layer | Packages | Responsibility |
 | --- | --- | --- |
-| Shared contracts | `internal/review`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants. `review` depends only on the standard library and image decoder. |
+| Shared contracts | `internal/review`, `internal/rules`, `internal/brand`, `internal/policy` | Ports (`Backend`, `InputSource`, `Publisher`, `ReviewerRequester`), result/error types, stable classes, fix policy, brand constants, and declarative path-rule validation/matching/rendering. `review` depends only on the standard library and image decoder. The matcher in `rules` consumes `review.ChangedFile` directly. |
 | Isolated execution | `internal/runtime` | Bounded subprocess runner, private temporary roots, isolated environments, secret redactor. |
 | Input and workspace | `internal/input/material`, `internal/input/git`, `internal/workspace` | Read-only material/Git collection, pinned snapshots, guarded fix lifecycle. Workspace invokes `git`/allowlisted setup through `runtime`, never `gh`, forge APIs, or target-authored commands. |
 | Prompt and presentation | `internal/prompt`, `internal/output` | Trusted/untrusted prompt composition, canonical structured response parsing, location validation, central result normalization, generated Markdown/JSON rendering. |
@@ -118,7 +118,13 @@ object) with `version: 1` and these fields:
 `internal/output.ParseResponse` strictly validates the version, fields,
 severities, and locations, and rejects malformed or unknown structured content
 as an `incomplete` error. Omitted `version` is accepted as legacy version 0;
-future versions are rejected until explicitly supported. The legacy
+future versions are rejected until explicitly supported. Trusted top-level
+path-specific review rules are matched from source-collected bounded
+changed-path metadata by one shared matcher used for previews and execution
+with a deterministic work budget that reports incomplete evaluation as a
+limitation, then rendered into the trusted instructions before this fixed
+output contract; rule text cannot alter output validation or trusted result
+gates. The legacy
 `markdown` envelope field is accepted for compatibility but is ignored for
 machine output. `version` and additive Go/JSON fields keep older machine
 consumers compatible; canonical Markdown generation, legacy prose downgrade,
@@ -133,7 +139,11 @@ previous review context (`pr:previous-review`) rather than the current diff,
 and unresolved previous findings withhold approval or escalate through the
 same trusted severity gate. The engine regenerates a single canonical Markdown
 body (including Previous Findings when present) whose final
-`Review verdict: ...` line always matches the JSON verdict. Every legacy raw
+`Review verdict: ...` line always matches the JSON verdict. The GitHub
+publisher publishes that normalized verdict and those findings by rendering the
+same canonical Markdown generator with publication-specific limitations and the
+effective event verdict, then truncating without dropping the final verdict or
+limitations. Every legacy raw
 Markdown response preserves its prose summary, adds an explicit non-structured
 warning limitation, and can map only to `comment` or `changes_requested`; a
 legacy `APPROVE` line becomes `comment` with a warning.
@@ -161,9 +171,12 @@ with the binary.
   versioning and documentation.
 - **Configuration:** `config.json` and `providers.json` are strictly parsed
   versioned documents (schema versions 1 and 2; version 1 keeps its original
-  fields and semantics, version 2 adds trusted profiles). Unknown fields and
+  fields and semantics, version 2 adds trusted profiles, review shell
+  permissions, and declarative path-specific review rules). Unknown fields and
   unsupported versions are rejected; `schemas/config.schema.json` documents the
-  supported shapes.
+  supported shapes. Path rules are trusted policy data only: changed target
+  paths are matched as untrusted input and never select executable code,
+  endpoints, credentials, permissions, or arbitrary configuration.
 - **Go packages:** implementation packages remain under `internal/` and are
   not an importable public API. Extension work is compiled in and tested in
   this repository rather than loaded dynamically at runtime.

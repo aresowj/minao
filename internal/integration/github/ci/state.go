@@ -202,6 +202,7 @@ type PhaseState struct {
 	AutoFixDeniedReason string          `json:"auto_fix_denied_reason,omitempty"`
 	FixGrant            policy.FixGrant `json:"fix_grant,omitempty"`
 	Reviewers           []string        `json:"reviewers,omitempty"`
+	ApprovalPolicy      string          `json:"approval_policy,omitempty"`
 
 	Scope   ScopeState           `json:"scope,omitempty"`
 	Request review.ReviewRequest `json:"request,omitempty"`
@@ -504,6 +505,13 @@ func validateStateFields(state *PhaseState) error {
 		if _, err := publish.ParseReviewer(reviewer); err != nil {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: reviewer: %v", ErrStateInvalid, err))
 		}
+	}
+	if state.ApprovalPolicy != "" {
+		policy, err := publish.NormalizeApprovalPolicy(state.ApprovalPolicy)
+		if err != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: %v", ErrStateInvalid, err))
+		}
+		state.ApprovalPolicy = string(policy)
 	}
 	return nil
 }

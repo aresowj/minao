@@ -210,35 +210,36 @@ func prepare(result review.ReviewResult, opts RenderOptions) (review.ReviewResul
 }
 
 func redactResult(result *review.ReviewResult, custom Redactor) {
-	result.Summary = redactText(result.Summary, custom)
-	result.Markdown = redactText(result.Markdown, custom)
+	result.Summary = RedactText(result.Summary, custom)
+	result.Markdown = RedactText(result.Markdown, custom)
 	for i := range result.Limitations {
-		result.Limitations[i] = redactText(result.Limitations[i], custom)
+		result.Limitations[i] = RedactText(result.Limitations[i], custom)
 	}
 	for i := range result.Findings {
 		finding := &result.Findings[i]
-		finding.Location.Path = redactText(finding.Location.Path, custom)
-		finding.Description = redactText(finding.Description, custom)
-		finding.Recommendation = redactText(finding.Recommendation, custom)
+		finding.Location.Path = RedactText(finding.Location.Path, custom)
+		finding.Description = RedactText(finding.Description, custom)
+		finding.Recommendation = RedactText(finding.Recommendation, custom)
 	}
 	for i := range result.PreviousFindings {
 		finding := &result.PreviousFindings[i]
-		finding.Location.Path = redactText(finding.Location.Path, custom)
-		finding.Description = redactText(finding.Description, custom)
-		finding.Recommendation = redactText(finding.Recommendation, custom)
-		finding.Evidence = redactText(finding.Evidence, custom)
+		finding.Location.Path = RedactText(finding.Location.Path, custom)
+		finding.Description = RedactText(finding.Description, custom)
+		finding.Recommendation = RedactText(finding.Recommendation, custom)
+		finding.Evidence = RedactText(finding.Evidence, custom)
 	}
 	for i := range result.Attempts {
 		attempt := &result.Attempts[i]
-		attempt.Backend = redactText(attempt.Backend, custom)
-		attempt.Model.Provider = redactText(attempt.Model.Provider, custom)
-		attempt.Model.ID = redactText(attempt.Model.ID, custom)
-		attempt.Model.Effort = redactText(attempt.Model.Effort, custom)
-		attempt.Reason = redactText(attempt.Reason, custom)
+		attempt.Backend = RedactText(attempt.Backend, custom)
+		attempt.Model.Provider = RedactText(attempt.Model.Provider, custom)
+		attempt.Model.ID = RedactText(attempt.Model.ID, custom)
+		attempt.Model.Effort = RedactText(attempt.Model.Effort, custom)
+		attempt.Reason = RedactText(attempt.Reason, custom)
 	}
 }
 
-func redactText(value string, custom Redactor) string {
+// RedactText applies caller-supplied masking before mandatory credential patterns.
+func RedactText(value string, custom Redactor) string {
 	if value == "" {
 		return value
 	}

@@ -165,11 +165,13 @@ func (s *LocalSource) Collect(ctx context.Context, _ review.ReviewRequest) (revi
 	if err != nil {
 		return review.ReviewContext{}, err
 	}
+	changes, changeLimitations := collected.changes.ReviewChanges()
 	context := review.ReviewContext{
 		Git:         collected.git,
 		Units:       append([]review.ReviewUnit(nil), collected.changes.Units...),
 		Coverage:    cloneCoverage(collected.changes.Coverage),
-		Limitations: append([]string(nil), collected.changes.Limitations...),
+		Changes:     changes,
+		Limitations: changeLimitations,
 	}
 
 	filesText := "(no reviewable changes)"

@@ -7,6 +7,7 @@ import (
 
 	"github.com/aresowj/minao/internal/input/privacy"
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 )
 
 // Preview is the safe, content-free description of a dry run.
@@ -27,6 +28,7 @@ type Preview struct {
 	PromptBytes       int                 `json:"prompt_bytes"`
 	PromptSHA256      string              `json:"prompt_sha256"`
 	InstructionsBytes int                 `json:"instructions_bytes"`
+	PathRules         []PreviewPathRule   `json:"path_rules,omitempty"`
 	Excluded          []string            `json:"excluded,omitempty"`
 	Input             InputPreview        `json:"input"`
 	Coverage          *review.Coverage    `json:"coverage,omitempty"`
@@ -39,6 +41,12 @@ type Preview struct {
 type PreviewCandidate struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
+}
+
+// PreviewPathRule identifies one applicable trusted path rule by id without
+// exposing its instructions or per-hit changed-path details.
+type PreviewPathRule struct {
+	ID string `json:"id"`
 }
 
 // PreviewLimits reports the effective bounded run limits for a preview.
@@ -77,7 +85,7 @@ type AttachmentPreview struct {
 	SHA256    string `json:"sha256,omitempty"`
 }
 
-func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile) Preview {
+func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, material review.ReviewContext, opts RunOptions, profile *effectiveProfile, matchedRules []rules.Rule) Preview {
 	digest := sha256.Sum256([]byte(composed))
 	timeout := previewTimeoutSeconds(route.TimeoutSeconds, profile)
 	coverage := deriveSingleCoverage(material, true)
@@ -102,6 +110,7 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 		PromptBytes:       len(composed),
 		PromptSHA256:      hex.EncodeToString(digest[:]),
 		InstructionsBytes: len(instructions),
+		PathRules:         previewPathRules(matchedRules),
 		Excluded:          normalizeExcludes(opts.Excludes),
 		Capabilities:      route.Capabilities,
 		Limitations:       limitations,
@@ -139,6 +148,17 @@ func (e *Engine) buildPreview(route RoutePlan, composed, instructions string, ma
 		})
 	}
 	return preview
+}
+
+func previewPathRules(applicable []rules.Rule) []PreviewPathRule {
+	if len(applicable) == 0 {
+		return nil
+	}
+	out := make([]PreviewPathRule, 0, len(applicable))
+	for _, rule := range applicable {
+		out = append(out, PreviewPathRule{ID: rule.ID})
+	}
+	return out
 }
 
 func previewProfileName(profile *effectiveProfile) string {

@@ -10,6 +10,7 @@ func (e *Engine) composePrompt(request review.ReviewRequest, material review.Rev
 		Request:             request,
 		Context:             material,
 		ProjectInstructions: e.opts.Prompt.ProjectInstructions,
+		PathRules:           e.opts.Prompt.PathRules,
 		Focus:               e.opts.Prompt.Focus,
 		Criteria:            e.opts.Prompt.Criteria,
 		InstructionsFile:    e.opts.Prompt.InstructionsFile,

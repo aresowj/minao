@@ -103,6 +103,16 @@ ctx, err := collector.Collect(reqCtx, reviewRequest)
 - Labels are the supplied path (slash-normalized) for explicit files and
   `folder/relative/path` for walked files; stdin uses `stdin` or `StdinLabel`.
   Control characters in labels and attachment names are escaped (`\n`, `\u001b`).
+- Git sources also attach bounded `ReviewContext.Changes` metadata (status,
+  path, and optional old path for renames/copies) as untrusted changed-path
+  data. Lists over the 10000-entry `ReviewContext` limit are truncated, and
+  paths longer than 4096 bytes or entries with invalid statuses are omitted;
+  every omission is recorded as a `ReviewContext.Limitations` entry rather
+  than failing the review. Trusted top-level path-specific review rules use
+  this metadata for matching only through the shared preview/execution
+  matcher; non-Git material reviews have no changed-path metadata and
+  therefore match no path rules. Findings remain validated against the collected `git:changed-files`
+  and diff scope by the canonical structured result contract.
 - `Collect` returns a zero context on any error. Request validation follows
   `review.ReviewRequest.Validate`.
 

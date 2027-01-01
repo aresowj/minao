@@ -211,6 +211,7 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 			Repository:      pr.Repository,
 			PRNumber:        pr.Number,
 			ExpectedHeadSHA: pr.HeadSHA,
+			ApprovalPolicy:  publish.ApprovalPolicy(opts.ApprovalPolicy),
 			Reviewers:       append([]string(nil), opts.Reviewers...),
 			Trigger:         "manual",
 			Actor:           p.env("GITHUB_ACTOR"),
@@ -253,6 +254,13 @@ func validateRequestOptions(opts app.PrepareOptions) error {
 		if _, err := publish.ParseReviewers(opts.Reviewers); err != nil {
 			return review.WrapError(review.ClassInvalidRequest, op, err)
 		}
+	}
+	if strings.TrimSpace(opts.ApprovalPolicy) != "" && !opts.Publish {
+		return review.WrapError(review.ClassInvalidRequest, op,
+			errors.New("approval policy requires authorized publication"))
+	}
+	if _, err := publish.NormalizeApprovalPolicy(opts.ApprovalPolicy); err != nil {
+		return review.WrapError(review.ClassInvalidRequest, op, err)
 	}
 	return nil
 }

@@ -117,6 +117,7 @@ func runReview(ctx context.Context, app *App, args []string) int {
 	}
 	promptOptions := engine.PromptOptions{
 		ProjectInstructions: cfg.ProjectInstructions,
+		PathRules:           cfg.PathRules,
 		Focus:               combinePromptFocus(profile, opts.Focus),
 	}
 	if profile != nil {
@@ -337,6 +338,13 @@ func (a *App) preparePullRequest(ctx context.Context, cfg provider.Config, reg *
 		Publish:   opts.Publish,
 		Fix:       opts.Fix,
 		Reviewers: append([]string(nil), opts.Reviewers...),
+	}
+	if opts.Publish {
+		approvalPolicy := opts.ApprovalPolicy
+		if approvalPolicy == "" {
+			approvalPolicy = cfg.Publication.Approval
+		}
+		prepareOptions.ApprovalPolicy = approvalPolicy
 	}
 	if opts.InstructionsSet {
 		prepareOptions.Instructions = strings.TrimSpace(opts.Instructions)
@@ -589,6 +597,12 @@ func renderPreview(w io.Writer, preview engine.Preview, format output.Format) er
 	fmt.Fprintf(&b, "- **Instruction bytes:** %d\n", preview.InstructionsBytes)
 	if preview.PromptFile != "" {
 		fmt.Fprintf(&b, "- **Prompt asset:** `%s`\n", preview.PromptFile)
+	}
+	if len(preview.PathRules) > 0 {
+		b.WriteString("\n## Applicable Path Rules\n\n")
+		for _, rule := range preview.PathRules {
+			fmt.Fprintf(&b, "- `%s`\n", markdownCell(rule.ID))
+		}
 	}
 	b.WriteString("\n## Input\n\n")
 	for _, block := range preview.Input.Text {

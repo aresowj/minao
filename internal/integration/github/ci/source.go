@@ -113,14 +113,16 @@ func (s *ciScopeSource) Collect(ctx context.Context, _ review.ReviewRequest) (re
 	if len(s.scope.Changes.Files) > 0 {
 		files = strings.Join(s.scope.Changes.Files, "\n")
 	}
+	reviewChanges, changeLimitations := s.scope.Changes.ReviewChanges()
 	collected := review.ReviewContext{
-		Workspace: s.workspace,
+		Workspace:   s.workspace,
+		Changes:     reviewChanges,
+		Limitations: changeLimitations,
 		Git: &review.GitScope{
 			BaseSHA: s.scope.BaseSHA,
 			HeadSHA: s.scope.HeadSHA,
 		},
-		Units:       append([]review.ReviewUnit(nil), s.scope.Changes.Units...),
-		Limitations: append([]string(nil), s.scope.Changes.Limitations...),
+		Units: append([]review.ReviewUnit(nil), s.scope.Changes.Units...),
 	}
 	if s.scope.Changes.Coverage != nil {
 		coverage := *s.scope.Changes.Coverage

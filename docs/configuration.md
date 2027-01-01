@@ -21,11 +21,14 @@ overlay that sets only one clears the lower layer's other field: a
 `provider`-only override falls back to that provider's default model, and a
 `model`-only override infers the provider from the model. `modelOptions` merge
 per selector and per provider key, so a higher layer replaces only the entries
-it names. Higher-precedence trusted layers replace `permissions` as a whole
-when specified.
+it names. Top-level `pathRules` concatenate across trusted layers in ascending
+precedence order; duplicate ids are rejected instead of overriding a lower
+layer. Higher-precedence trusted layers replace `permissions` as a whole when
+specified.
 
-Version 2 config documents also accept named `profiles` and a selected
-`profile`. Profile definitions merge by name as **whole records**: a
+Version 2 config documents also accept named `profiles`, a selected `profile`,
+trusted review shell `permissions`, trusted input exclusions, and trusted
+publication policy. Profile definitions merge by name as **whole records**: a
 higher-precedence profile with the same name replaces the lower record without
 field inheritance. When a layer selects a profile, the profile supplies its
 selection fields for that layer before that layer's own explicit fields; the
@@ -198,6 +201,13 @@ consume them.
   fail before status comments or model calls. Building a trigger policy
   rejects any registry whose `allowedCommentAssociations` narrows or otherwise
   differs from the fixed gate association set.
+- In CI, non-empty trusted `MINAO_PROVIDER` / `MINAO_MODEL` environment
+  settings provide the provider/model defaults. Non-empty workflow dispatch
+  inputs override them. Each layer uses pair semantics: provider-only selects
+  that provider's default model; model-only infers its provider. The reference
+  workflow maps matching GitHub repository variables into these environment
+  names. Legacy `PR_REVIEW_PROVIDER` / `PR_REVIEW_MODEL` remain supported when
+  the Minao variables are unset.
 - Automatic PR triggers never pin a provider, manual-only providers never
   become the default or enter automatic routing, and comment model/effort
   overrides remain ignored.
@@ -254,10 +264,9 @@ by personal `providers.json`) are described by `schemas/config.schema.json`.
 The embedded `internal/provider/assets/providers.json` file is a full registry
 document described in the Registry schema section above; it is not validated
 by the config schema. Config version 1 keeps its original fields and semantics.
-Version 2 explicitly adds `profile`, `profiles`, `permissions`, `exclusions`,
-and `includeUntracked`; any `profile`, `profiles`, `permissions`, `exclusions`,
-or `includeUntracked` field in a version 1 (or unversioned) document is
-rejected, even when empty.
+Version 2 explicitly adds `profile`, `profiles`, `permissions`, `pathRules`,
+`exclusions`, and `includeUntracked`; any of those fields in a version 1 (or
+unversioned) document is rejected, even when empty.
 
 `config.json` version 1 (personal or trusted project `.minao/config.json`):
 
@@ -334,8 +343,8 @@ Profile fields:
   approval to `comment`; `fail` rejects the review as an `incomplete` error so
   incomplete, legacy, or partly-inspected work cannot be reported as a
   successful review. Neither mode can approve incomplete evidence.
-- Profiles cannot declare executable hooks, command paths, endpoints,
-  credentials, or permission/capability changes.
+- Profiles cannot declare `pathRules`, executable hooks, command paths,
+  endpoints, credentials, or permission/capability changes.
 
 `ResolveProfile(registry, profile)` validates/canonicalizes a profile and
 returns a defensive `ResolvedProfile`; `ResolveRouting(registry, profile)`
@@ -346,9 +355,10 @@ The CLI, CI review phases, `Config.Resolve`, and the engine apply the selected
 profile's primary candidate, fallback list, focus, criteria, and limits.
 Explicit CLI or repository provider/model overrides take precedence over the
 profile and keep the legacy no-fallback behavior.
-The same precedence and trust rules apply to profiles: an untrusted project
-config (including profiles) is ignored entirely, and CI reads profiles only
-from the separate policy root.
+The same precedence and trust rules apply to profiles and path rules: an
+untrusted project config (including profiles and path rules) is ignored
+entirely, and CI reads profiles and path rules only from the separate policy
+root.
 
 ### Review shell permissions (version 2)
 
@@ -401,6 +411,149 @@ policy root and threads them into both local backends and the Claude action
 plan. Review profiles cannot declare or change permissions. Equivalent CLI
 overrides are `--shell-mode` and repeatable `--allow-shell`.
 
+### Path-specific review rules (version 2)
+
+Trusted version 2 configuration may declare declarative path-scoped review
+standards in top-level `pathRules`. Rules can target modules, languages,
+sensitive directories, tests, migrations, or any other repository layout
+without adding executable code or arbitrary configuration. Named profiles
+cannot declare `pathRules`; rule selection is independent of the selected
+profile.
+
+```json
+{
+  "version": 2,
+  "pathRules": [
+    {
+      "id": "payments-module",
+      "paths": ["services/payments/**"],
+      "excludePaths": ["services/payments/fixtures/**"],
+      "instructions": "Check idempotency keys, currency rounding, and ledger transaction boundaries."
+    },
+    {
+      "id": "go-language",
+      "paths": ["**/*.go"],
+      "instructions": "Check error wrapping, context cancellation, and goroutine cleanup."
+    },
+    {
+      "id": "sensitive-automation",
+      "paths": [".github/workflows/**", "internal/auth/**"],
+      "instructions": "Review privilege boundaries, secret handling, and trusted-input validation."
+    }
+  ]
+}
+```
+
+Rule fields are exact; unknown fields are rejected:
+
+- `id` (required): stable lowercase identifier matching
+  `^[a-z][a-z0-9._-]*$`, at most 64 bytes.
+- `paths` (required): 1–16 unique repository-relative glob patterns, each at
+  most 256 bytes. Only `*` (within one segment), `?` (one non-slash
+  character), and a complete `**` segment (zero or more segments) are
+  supported. Patterns cannot be absolute, contain `.`/`..` or empty segments,
+  start/end with `/`, contain backslashes, NUL, control characters (Unicode
+  `Cc`), or Unicode format controls (`Cf`), or unsupported bracket/brace glob
+  syntax.
+- `excludePaths` (optional): up to 16 unique patterns with the same syntax.
+  An entry does not match a path that matches any exclude pattern for the same
+  rule.
+- `instructions` (required): bounded trusted review guidance, 1–4096
+  characters, valid UTF-8, no NUL, control characters (Unicode `Cc`), or
+  Unicode format controls (`Cf`) except tab/newline.
+
+One trusted rule list:
+
+1. Each trusted config document may declare up to 32 rules with unique ids.
+2. Trusted layers concatenate their top-level rules in ascending precedence
+   (personal then trusted project/policy config), preserving declaration order.
+   Duplicate ids across layers are rejected rather than overridden, and the
+   combined effective list accepts at most 64 rules. Loading the same config
+   path twice counts once.
+3. Selected profiles never inherit, add, or override path rules; profile
+   documents containing `pathRules` are rejected as unknown fields.
+4. Version 1 and unversioned documents reject any `pathRules` field even when
+   empty or written with different JSON key casing.
+
+Matching uses one shared matcher over bounded structured changed-path metadata
+collected from Git, never target-provided instructions or config. The matcher
+precompiles trusted patterns and enforces a deterministic work budget; if the
+budget is exhausted, evaluation stops, the rules matched so far are retained,
+and an incomplete-evaluation limitation is surfaced in previews, CLI/CI
+prepare outputs, and review execution results so approval is withheld. Git
+collections over the 10000-entry metadata bound are truncated, paths longer
+than 4096 bytes or with invalid statuses are omitted, and every omission is
+recorded as a limitation rather than failing review. A rule applies when any
+changed file matches one of its `paths` (and not `excludePaths`). For renames,
+both the destination and old path are matched, so moving a file into or out of
+a sensitive directory triggers that directory's rules. Any Git-reported copy
+entry carrying an old path is matched the same way, but Git collection
+currently requests rename detection only (`-M`), not copy detection (`-C` or
+`--find-copies-harder`); a copied file without a Git-reported source path is
+treated as an addition. Deletions match the deleted path. Path rules apply to
+local Git changes (`--changes`, `--staged`, `--base`) and PR review in both
+the CLI and GitHub Actions; non-Git material reviews have no structured
+changed paths, so no path rules match.
+
+Applicable rules are added to the trusted prompt as
+`## Scope-Specific Review Rules` before the fixed canonical structured output
+contract, containing only validated rule ids and operator instructions.
+Untrusted target paths are used only for matching and are never interpolated
+into trusted instructions. Rule text is review guidance only: it cannot change
+the `minao-review` structured output schema, finding-location validation
+against the collected changed files and diff scope, or trusted profile result
+gates such as `blockingSeverity` and `incompleteReview`. The final verdict,
+canonical Markdown, and machine result are always produced from the validated
+structured result and trusted policy. CLI `--dry-run` identifies applicable
+rule ids only in its safe preview (`path_rules` in JSON; an Applicable Path
+Rules section in Markdown) without exposing rule instructions or per-hit
+matched paths. `config show` similarly reports rule metadata and instruction
+byte counts only. GitHub Actions resolves the same rules during
+`prepare`/`execute`/`resume` from identical bounded changed-path metadata
+through the shared matcher, reports metadata omission/truncation limitations
+in prepare results and review context, and includes applicable rules in the
+Claude composite action prompt; the PR checkout's `.minao/config.json` is never
+read in CI, so only the separate `--policy-root` config can define repository
+rules. Local runs require explicit `MINAO_TRUST_PROJECT_CONFIG=true` or a
+separate `MINAO_TRUSTED_ROOT`, exactly like profiles and project instructions.
+
+Rules are policy text only: they cannot declare shell commands, hooks,
+permissions, providers, endpoints, binaries, credentials, or executable
+extensions. Rule instructions are never sourced from PR titles, diffs,
+filenames, or other untrusted target content.
+
+### Publication approval policy (version 2)
+
+Trusted version 2 configuration may explicitly allow approved review
+publication. The default is advisory:
+
+```json
+{
+  "version": 2,
+  "publication": {
+    "approval": "approve"
+  }
+}
+```
+
+- `approval`: `""` or `"advisory"` (default) publishes pass verdicts as
+  non-blocking `COMMENT` reviews; `"approve"` is required before Minao may post
+  `APPROVE`. Any other value and unknown fields are rejected.
+- `publication` requires config version 2, merges by whole trusted layer with
+  `{}` resetting to `advisory`, and is ignored in untrusted project config just
+  like profiles and permissions. CI reads it only from its separate trusted
+  policy root and snapshots the effective policy into checksummed phase state.
+- Operator `workflow_dispatch` may explicitly select `approval_policy`
+  (`advisory` or `approve`); PR comments and other event payloads cannot widen
+  the trusted policy. The CLI equivalent is `--approval-policy`.
+- Even with `approve`, only a completed normalized `Approved()` result with no
+  findings, limitations, or missing attempts can submit `APPROVE`. A successful
+  pinned `APPROVE` may retire only earlier `CHANGES_REQUESTED` reviews that are
+  both authored by the automated bot and explicitly marked Minao-owned; other
+  workflows sharing `github-actions[bot]`, human reviews, and unmarked reviews
+  are never dismissed. `COMMENT`, fallback, stale heads, incomplete evidence,
+  and listing/context failures never clear prior blockers.
+
 ### Input privacy and trusted exclusions (version 2)
 
 Trusted version 2 configuration may narrow collected review material and choose
@@ -442,6 +595,7 @@ limitations participate in the final verdict gates: they withhold `pass`,
 downgrading it to `comment`, or reject an incomplete review when
 `incompleteReview` is `"fail"`.
 
+
 ### Profile opt-in and compatibility
 
 Profiles are opt-in: defining `profiles` in a version 2 document is validated
@@ -457,11 +611,13 @@ project config is ignored entirely and CI reads only its separate policy root.
 
 Compatibility policy: version 1 documents retain their original fields and
 semantics; version 2 adds profiles (including the trusted `blockingSeverity`
-and `incompleteReview` result gates) and review shell permissions. Both
-versions are parsed strictly, reject unknown fields and unsupported versions,
-and are documented by `schemas/config.schema.json`. Additive configuration
-fields may appear in a compatible way, while breaking changes require explicit
-versioning and documentation.
+and `incompleteReview` result gates), review shell permissions, path-specific
+review rules, input privacy and exclusions, and publication approval policy.
+Both versions are parsed strictly, reject unknown fields and unsupported
+versions, and are documented by
+`schemas/config.schema.json`. Additive configuration fields may appear in a
+compatible way, while breaking changes require explicit versioning and
+documentation.
 
 `providers.json` (personal only, schema version 1 or 2) accepts `providers`
 and `aliases` only. Unknown fields and unsupported versions are errors.

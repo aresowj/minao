@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aresowj/minao/internal/policy"
 	reviewprompt "github.com/aresowj/minao/internal/prompt"
 )
 
@@ -38,6 +39,7 @@ type PromptArgs struct {
 // buildClaudePromptAndArgs function.
 type PrepareInput struct {
 	ProjectInstructions  string
+	PathRules            string
 	Focus                string
 	Criteria             string
 	PRNumber             string
@@ -147,7 +149,7 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	if err := validatePathValue("GITHUB_WORKSPACE", in.GitHubWorkspace); err != nil {
 		return PromptArgs{}, err
 	}
-	shellMode, allowedShellCommands, err := normalizeClaudeShellOptions(in.ShellMode, in.AllowedShellCommands)
+	shellMode, allowedShellCommands, err := policy.NormalizeShellPermissions(in.ShellMode, in.AllowedShellCommands)
 	if err != nil {
 		return PromptArgs{}, err
 	}
@@ -185,6 +187,10 @@ func BuildClaudePromptAndArgs(in PrepareInput) (PromptArgs, error) {
 	}
 	if criteria := strings.TrimSpace(in.Criteria); criteria != "" {
 		prompt += "\n\n## Additional Review Criteria\n\n" + criteria
+	}
+	pathRules := strings.TrimSpace(in.PathRules)
+	if pathRules != "" {
+		prompt += "\n\n## Scope-Specific Review Rules\n\n" + pathRules
 	}
 	prompt += "\n\n" + reviewprompt.OutputContractText()
 
