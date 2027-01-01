@@ -100,6 +100,7 @@ type ReviewOptions struct {
 	AllowShell      []string
 	Format          output.Format
 	Publish         bool
+	ApprovalPolicy  string
 	Reviewers       []string
 	Fix             bool
 	DryRun          bool
@@ -182,6 +183,19 @@ func (o *ReviewOptions) Validate() error {
 	}
 	if o.Publish && !o.PRSet {
 		return errors.New("--publish requires --pr from a validated GitHub pull request")
+	}
+	if strings.TrimSpace(o.ApprovalPolicy) != "" {
+		if !o.Publish {
+			return errors.New("--approval-policy requires --publish")
+		}
+		if !o.PRSet {
+			return errors.New("--approval-policy requires --pr")
+		}
+		policy, err := publish.NormalizeApprovalPolicy(o.ApprovalPolicy)
+		if err != nil {
+			return fmt.Errorf("invalid --approval-policy: %w", err)
+		}
+		o.ApprovalPolicy = string(policy)
 	}
 	if len(o.Reviewers) > 0 {
 		if !o.Publish {
@@ -424,6 +438,12 @@ func parseReviewArgs(args []string) (ReviewOptions, error) {
 				return ReviewOptions{}, err
 			}
 			opts.Publish = v
+		case "approval-policy":
+			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
+			if err != nil {
+				return ReviewOptions{}, err
+			}
+			opts.ApprovalPolicy = value
 		case "reviewer":
 			value, err := nonEmptyFlag(args, &i, name, inline, hasEq)
 			if err != nil {

@@ -76,6 +76,10 @@ func (p *Preparer) Prepare(ctx context.Context, target app.TargetSpec, opts app.
 		return nil, review.WrapError(review.ClassUnsupported, op,
 			errors.New("local targets do not support reviewer requests"))
 	}
+	if strings.TrimSpace(opts.ApprovalPolicy) != "" {
+		return nil, review.WrapError(review.ClassUnsupported, op,
+			errors.New("local targets do not support publication approval policy"))
+	}
 	switch target.Kind {
 	case app.TargetKindMaterial:
 		return p.prepareMaterial(target.Material, opts)

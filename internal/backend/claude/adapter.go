@@ -15,10 +15,10 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/aresowj/minao/internal/brand"
 	"github.com/aresowj/minao/internal/output"
+	"github.com/aresowj/minao/internal/policy"
 	reviewprompt "github.com/aresowj/minao/internal/prompt"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/runtime"
@@ -180,7 +180,7 @@ func New(opts Options) (*Adapter, error) {
 	opts.Credentials = cloneStringMap(opts.Credentials)
 	opts.ExtraEnv = cloneStringMap(opts.ExtraEnv)
 	opts.SourceEnv = runtime.CloneEnv(opts.SourceEnv)
-	shellMode, allowedShellCommands, err := normalizeClaudeShellOptions(opts.ShellMode, opts.AllowedShellCommands)
+	shellMode, allowedShellCommands, err := policy.NormalizeShellPermissions(opts.ShellMode, opts.AllowedShellCommands)
 	if err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
@@ -837,64 +837,6 @@ type invocationInput struct {
 	Attachments          []preparedAttachment
 	ShellMode            string
 	AllowedShellCommands []string
-}
-
-func normalizeClaudeShellOptions(shellMode string, commands []string) (string, []string, error) {
-	mode := strings.TrimSpace(shellMode)
-	switch mode {
-	case "", "read-only", "allowlist", "full":
-	default:
-		return "", nil, fmt.Errorf("permissions.shell must be read-only, allowlist, or full")
-	}
-	if len(commands) > 64 {
-		return "", nil, fmt.Errorf("permissions.allowedCommands must contain at most 64 entries")
-	}
-	var cleaned []string
-	if len(commands) > 0 {
-		cleaned = make([]string, 0, len(commands))
-		for i, raw := range commands {
-			for _, r := range raw {
-				if r < 0x20 || r == 0x7f {
-					return "", nil, fmt.Errorf("permissions.allowedCommands[%d] contains control characters", i)
-				}
-			}
-			command := strings.TrimSpace(raw)
-			if command == "" {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be empty", i)
-			}
-			if utf8.RuneCountInString(command) > 256 {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must be at most 256 characters", i)
-			}
-			if strings.ContainsAny(command, "():") {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not contain '(', ')', or ':'", i)
-			}
-			if isWildcardOnlyCommand(command) {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be wildcard-only; use shell \"full\" for unrestricted shell", i)
-			}
-			cleaned = append(cleaned, command)
-		}
-	}
-	switch mode {
-	case "allowlist":
-		if len(cleaned) == 0 {
-			return "", nil, fmt.Errorf("permissions.allowedCommands must not be empty when shell is \"allowlist\"")
-		}
-	default:
-		if len(cleaned) > 0 {
-			return "", nil, fmt.Errorf("permissions.allowedCommands requires shell \"allowlist\"")
-		}
-		cleaned = nil
-	}
-	return mode, cleaned, nil
-}
-
-func isWildcardOnlyCommand(command string) bool {
-	for _, r := range command {
-		if r != '*' && r != ' ' && r != '\t' {
-			return false
-		}
-	}
-	return command != ""
 }
 
 func claudeShellRule(command string) string {

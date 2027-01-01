@@ -232,6 +232,10 @@ type PrepareOptions struct {
 	// Reviewers optionally requests human reviewers on a publisher-backed
 	// change target.
 	Reviewers []string `json:"reviewers,omitempty"`
+	// ApprovalPolicy is trusted caller policy for an optional publisher. Empty
+	// selects the publisher's advisory default; "approve" explicitly permits an
+	// approved review to submit APPROVE.
+	ApprovalPolicy string `json:"approval_policy,omitempty"`
 }
 
 // Validate checks the trusted preparation metadata.
@@ -252,6 +256,9 @@ func (o PrepareOptions) Validate() error {
 			return review.WrapError(review.ClassInvalidRequest, op,
 				errors.New("reviewers["+strconv.Itoa(i)+"] must be non-empty without control characters"))
 		}
+	}
+	if strings.ContainsAny(o.ApprovalPolicy, "\x00\r\n") {
+		return review.WrapError(review.ClassInvalidRequest, op, errors.New("approval_policy contains control characters"))
 	}
 	return nil
 }

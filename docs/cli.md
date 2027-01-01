@@ -75,7 +75,10 @@ Review flags:
   authentication requirement, target setup, or publication. Cannot be combined
   with `--publish` or `--fix`. Preview input lists every labeled block
   (including `repo:*` and `repo:coverage`) and collection limitations without
-  exposing block contents.
+  exposing block contents. The preview also identifies applicable trusted
+  path-specific review rules by id only (`path_rules` in JSON, an Applicable
+  Path Rules section in Markdown) without exposing rule instructions or
+  matched changed paths.
 - `--preview-files`: with `--dry-run`, opt into bounded, escaped, redacted
   previews of collected text blocks. Without it previews remain content-free.
 - `--repo-context`: explicitly opt in to bounded related repository context for
@@ -89,7 +92,14 @@ Review flags:
 - `--repo <owner/name>`: repository override for `--pr` (otherwise
   `GITHUB_REPOSITORY` or a GitHub `origin` remote is used).
 - `--publish`: explicitly publish a PR review and separate status comment.
-  Requires `--pr`.
+  Requires `--pr`. Publication is advisory by default: a pass verdict is posted
+  as `COMMENT`, never `APPROVE`, and existing review blockers are not cleared.
+- `--approval-policy <advisory|approve>`: trusted publication approval policy.
+  `advisory` (the default) never submits `APPROVE`; `approve` permits a fully
+  normalized approved pass (no findings or limitations) to submit `APPROVE`
+  pinned to the reviewed commit and retire only already Minao-owned blocker
+  reviews. Requires `--publish` with `--pr`. Trusted configuration may set the
+  same policy with `publication.approval`.
 - `--reviewer <@user|@org/team>` (repeatable): request explicit human reviewers.
   Requires `--publish` with `--pr`.
 - `--fix`: request guarded auto-fix on a validated PR target. Requires `--pr`.
@@ -99,12 +109,21 @@ versioned fenced `minao-review` JSON envelope with validated summary, findings,
 and limitations; the parser validates locations against the collected material
 or pinned Git scope, generates deterministic Markdown with a single matching
 verdict line, and rejects or downgrades malformed, incomplete, or legacy prose
-so it cannot approve. Selected trusted profiles may set `blockingSeverity`
-(default `high`) to escalate blocking findings to `changes_requested` and
-`incompleteReview` (`comment` default or `fail`) to gate incomplete results.
+so it cannot approve. Applicable trusted path-specific review rules are added
+to the prompt before that fixed output contract and cannot override location
+validation or result policy gates. Selected trusted profiles may set
+`blockingSeverity` (default `high`) to escalate blocking findings to
+`changes_requested` and `incompleteReview` (`comment` default or `fail`) to
+gate incomplete results.
 
-`--publish`, `--reviewer`, `--fix`, and all input-mode combinations are
-validated before collection or transport I/O. Fork or untrusted PR heads and
+Published reviews render that normalized verdict, summary, findings, previous
+findings, and limitations with the shared canonical Markdown generator, then
+pin every POST (including the `COMMENT` rejection fallback) to the exact
+reviewed commit and redact the final body. Prior blockers are
+never cleared on `COMMENT`, fallback, incomplete evidence, or missing earlier
+review context. `--publish`, `--approval-policy`, `--reviewer`, `--fix`, and
+all input-mode combinations are validated before collection or transport I/O.
+Fork or untrusted PR heads and
 fork/cross-repository fix targets are rejected. `--fix` resolves a
 `policy.FixGrant` against trusted PR metadata, uses an isolated snapshot, and
 downgrades to a read-only review with a limitation when metadata, protected
@@ -157,7 +176,8 @@ Untrusted project configuration is not loaded.
 `minao config show` prints the merged effective configuration with
 credential-shaped and secret-named values redacted. JSON is the default;
 `--format markdown` prints a short summary. Sources and registry metadata are
-shown without credential values.
+shown without credential values. Configured path rule ids, patterns, and
+instruction byte counts are shown without rule instruction text.
 
 ### version and help
 
@@ -187,7 +207,15 @@ when trust is enabled), personal `os.UserConfigDir()/minao/{config,providers}.js
 then embedded defaults. `MINAO_CONFIG_DIR` overrides the personal config
 directory. Project config is ignored by default; trust it explicitly with
 `MINAO_TRUST_PROJECT_CONFIG=true` or `MINAO_TRUSTED_ROOT=<dir>`.
-`MINAO_CI=true` requires a separate trusted root.
+`MINAO_CI=true` requires a separate trusted root. Top-level trusted version 2
+`pathRules` define declarative path-specific review standards (for modules,
+languages, sensitive directories, tests, migrations, and similar scopes);
+named profiles cannot declare path rules. They are matched against changed
+paths for local Git and PR reviews, including rename source and destination
+paths and deletions, and are included only from trusted project/policy
+configuration. See
+[configuration.md](configuration.md#path-specific-review-rules-version-2)
+for matching semantics, ordering, bounds, and trust rules.
 
 Environment inputs (all trusted operator environment, never review-target
 content):

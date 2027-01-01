@@ -34,7 +34,7 @@ var coverageByCase = map[string]caseCoverage{
 	},
 	"PR-004": {goTests: []string{"TestFetchPullRequestMetadataAndResolveHead", "TestReferenceWorkflowCompatibility", "TestCLISyntheticProcessGateFixtures"}},
 	"PR-005": {goTests: []string{"TestEmbeddedRegistryDefaults", "TestFreshInstallReusesCacheAndIsolatesProfile", "TestExpectedCallsExecuteWithStubbedExecutables"}},
-	"PR-006": {goTests: []string{"TestReferenceWorkflowCompatibility", "TestClaudeActionBridgePinsRemoteActionAndContract", "TestBuildClaudePromptAndArgsReadOnlyMatchesFrozenContract", "TestBuildClaudePromptAndArgsAutoFixContract", "TestOpenCodeReadOnlyPermissions", "TestOpenCodeAutoFixPermissions", "TestClaudePermissionRules"}},
+	"PR-006": {goTests: []string{"TestReferenceWorkflowCompatibility", "TestClaudeActionBridgePinsRemoteActionAndContract", "TestBuildClaudePromptAndArgsReadOnlyMatchesFrozenContract", "TestBuildClaudePromptAndArgsAutoFixContract", "TestBuildConfigReadOnlyPolicy", "TestBuildConfigAutoFixPolicy", "TestOpenCodeShellModesPermissionOrder"}},
 	"PR-007": {
 		goTests:    []string{"TestResolveAutofixMetadataScenarios", "TestResolveAutofixOpaqueChangeIdentity", "TestResolveAutofixNeverLaunchesGH", "TestSyntheticGHProcessFixtures"},
 		difference: "Shared workspace ResolveAutofix requires injected verified ChangeMetadata/ChangeID and never invokes gh pr view; forge discovery stays in GitHub adapters. PullRequestMetadata is a deprecated alias for ChangeMetadata and PRNumber remains a deprecated compatibility input.",
@@ -46,7 +46,7 @@ var coverageByCase = map[string]caseCoverage{
 	"PR-012": {goTests: []string{"TestDiscoveryUserToolPrecedenceWSLAndSpaces", "TestOSDiscoveryOffline"}},
 	"PR-013": {goTests: []string{"TestEmbeddedRegistryDefaults", "TestCLIModelEffortFormatting", "TestExecuteSuccessStagesIsolatedEnvironmentAttachmentsAndConfig", "TestExecuteTimeoutCancellationAndTruncationCleanup"}},
 	"PR-014": {goTests: []string{"TestBuildConfigReadOnlyPolicy", "TestExecuteScrubsMaliciousProjectConfig", "TestBuildConfigModelOptions"}},
-	"PR-015": {goTests: []string{"TestBuildConfigAutoFixPolicy", "TestOpenCodeReadOnlyPermissions", "TestOpenCodeAutoFixPermissions", "TestExecuteAutoFixConfigIsPermissive"}},
+	"PR-015": {goTests: []string{"TestBuildConfigAutoFixPolicy", "TestBuildConfigReadOnlyPolicy", "TestOpenCodeShellModesPermissionOrder", "TestExecuteAutoFixConfigIsPermissive"}},
 	"PR-016": {goTests: []string{"TestParseCommentLegacyCases", "TestResolveTriggerUsesAllowedRoutingOnly", "TestResolveProviderExplicitAndRepo", "TestResolveProviderFallbackAndAttempts", "TestRoutingCompatibility"}},
 	"PR-017": {goTests: []string{"TestProviderValidationAndAliases", "TestResolveProviderFallbackAndAttempts", "TestDoctorFailsClosedOnMissingAuthAndUnmappedCredentials"}},
 	"PR-018": {goTests: []string{"TestFreshInstallReusesCacheAndIsolatesProfile", "TestFreshInstallFailureCleansPrefixAndReportsInstallError", "TestFreshInstallTimeoutAndCancellationAreClassifiedAndCleaned"}},
@@ -64,7 +64,7 @@ var coverageByCase = map[string]caseCoverage{
 		difference:    "Minao isolates fixes in Go snapshots and restores hooks in ci finalize; the trusted composite is staged from the isolated bundle.",
 	},
 	"PR-028": {
-		goTests:       []string{"TestEmbeddedRegistryDefaults", "TestBuildClaudePromptAndArgsAutoFixContract", "TestClaudePermissionRules", "TestExpectedCallsExecuteWithStubbedExecutables"},
+		goTests:       []string{"TestEmbeddedRegistryDefaults", "TestBuildClaudePromptAndArgsAutoFixContract", "TestBuildClaudePromptAndArgsReadOnlyMatchesFrozenContract", "TestExpectedCallsExecuteWithStubbedExecutables"},
 		sConsumerOnly: "S scripts/pr-review.test.mjs:2970 asserts gh_api_retry() and exactly two --allow-scripts npm install -g sites in scripts/pr-review.sh",
 		difference:    "Legacy shell retry/npm install sites are replaced by intake.Client replayable retries and pinned provider registry metadata.",
 	},

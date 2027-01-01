@@ -1332,6 +1332,24 @@ func TestExplicitlyEmptySourceEnvIgnoresHostEnvironment(t *testing.T) {
 	}
 }
 
+func TestNewRejectsInvalidShellPermissionsLocal(t *testing.T) {
+	_, err := New(Options{
+		Binary:               dummyExecutable(t),
+		TempParent:           t.TempDir(),
+		ShellMode:            "read-only",
+		AllowedShellCommands: []string{"go test *"},
+	})
+	if err == nil {
+		t.Fatal("New accepted shell commands outside allowlist mode")
+	}
+	if review.ErrorClassOf(err) != review.ClassInvalidRequest {
+		t.Fatalf("error class = %q, err = %v", review.ErrorClassOf(err), err)
+	}
+	if !strings.Contains(err.Error(), `permissions.allowedCommands requires shell "allowlist"`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestPrepareNativeReviewShellModesLocal(t *testing.T) {
 	prepareNative := func(t *testing.T, opts Options) *PreparedExecution {
 		t.Helper()

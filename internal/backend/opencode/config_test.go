@@ -3,7 +3,6 @@ package opencode
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -30,16 +29,14 @@ func ruleIndex(rules []PermissionRule, action, resource, effect string) int {
 }
 
 func TestBuildConfigReadOnlyPolicy(t *testing.T) {
-	config, err := BuildConfig(ConfigOptions{
+	config := configFromContent(t, ConfigOptions{
 		MaxSteps:  20,
 		DiffBase:  "abc1234",
 		DiffTip:   "def5678",
 		RangeBase: "bbb2222",
 		RangeHead: "def5678",
 	})
-	if err != nil {
-		t.Fatalf("BuildConfig: %v", err)
-	}
+
 	if got := config.Websearch["provider"]; got != "exa" {
 		t.Fatalf("websearch provider = %q, want exa", got)
 	}
@@ -76,7 +73,7 @@ func TestBuildConfigReadOnlyPolicy(t *testing.T) {
 	if !hasRule(config.Permissions, "external_directory", "*", "deny") {
 		t.Error("read-only reviews must deny external directories")
 	}
-	if !hasRule(config.Permissions, "read", "*.env", "deny") {
+	if !hasRule(config.Permissions, "read", "*.env", "deny") || !hasRule(config.Permissions, "read", "*.env.*", "deny") {
 		t.Error("expected dotenv read deny")
 	}
 	if !hasRule(config.Permissions, "read", "*.env.example", "allow") {
@@ -96,10 +93,22 @@ func TestBuildConfigReadOnlyPolicy(t *testing.T) {
 			t.Errorf("%s allow index %d must follow shell deny %d", command, allow, shellDeny)
 		}
 	}
-	for _, prefix := range []string{"git diff abc1234..def5678*", "git diff --stat abc1234..def5678*", "git diff --name-only abc1234..def5678*", "git diff bbb2222..def5678*", "git diff --stat bbb2222..def5678*"} {
-		idx := ruleIndex(rules, "shell", prefix, "allow")
-		if idx <= shellDeny {
-			t.Errorf("bounded diff rule %q index %d must follow shell deny", prefix, idx)
+	wantDiffRules := map[string]bool{
+		"git diff abc1234..def5678*":             true,
+		"git diff --stat abc1234..def5678*":      true,
+		"git diff --name-only abc1234..def5678*": true,
+		"git diff bbb2222..def5678*":             true,
+		"git diff --stat bbb2222..def5678*":      true,
+		"git diff --name-only bbb2222..def5678*": true,
+	}
+	for resource := range wantDiffRules {
+		if idx := ruleIndex(rules, "shell", resource, "allow"); idx <= shellDeny {
+			t.Errorf("pinned diff rule %q at %d must follow shell deny %d", resource, idx, shellDeny)
+		}
+	}
+	for _, rule := range rules {
+		if rule.Action == "shell" && rule.Effect == "allow" && strings.HasPrefix(rule.Resource, "git diff") && !wantDiffRules[rule.Resource] {
+			t.Errorf("unexpected diff range rule %q", rule.Resource)
 		}
 	}
 	if hasRule(rules, "shell", "git diff *", "allow") {
@@ -127,11 +136,9 @@ func TestBuildConfigReadOnlyPolicy(t *testing.T) {
 }
 
 func TestBuildConfigAutoFixPolicy(t *testing.T) {
-	config, err := BuildConfig(ConfigOptions{AutoFix: true})
-	if err != nil {
-		t.Fatalf("BuildConfig: %v", err)
-	}
-	if !hasRule(config.Permissions, "external_directory", "*", "allow") {
+	config := configFromContent(t, ConfigOptions{AutoFix: true})
+
+	if !hasRule(config.Permissions, "external_directory", "*", "allow") || hasRule(config.Permissions, "external_directory", "*", "deny") {
 		t.Error("auto-fix should allow external directories")
 	}
 	if hasRule(config.Permissions, "shell", "*", "deny") {
@@ -155,6 +162,9 @@ func TestBuildConfigAutoFixPolicy(t *testing.T) {
 		if hasRule(config.Permissions, action, "*", "allow") {
 			t.Errorf("auto-fix must not allow outbound tool %s", action)
 		}
+	}
+	if ruleIndex(config.Permissions, "question", "*", "deny") <= lastAllowIndex(config.Permissions) {
+		t.Error("question deny must follow all allows")
 	}
 	if config.Agents["build"].Steps != DefaultMaxSteps {
 		t.Fatalf("default steps = %d", config.Agents["build"].Steps)
@@ -262,7 +272,7 @@ func TestBuildConfigModelOptionsErrors(t *testing.T) {
 	}
 }
 
-func TestBuildConfigContentJSONAndRedaction(t *testing.T) {
+func TestBuildConfigContentJSON(t *testing.T) {
 	content, err := BuildConfigContent(ConfigOptions{MaxSteps: 7, DiffBase: "aaaaaaa", DiffTip: "bbbbbbb"})
 	if err != nil {
 		t.Fatalf("BuildConfigContent: %v", err)
@@ -273,42 +283,6 @@ func TestBuildConfigContentJSONAndRedaction(t *testing.T) {
 	}
 	if decoded["websearch"].(map[string]any)["provider"] != "exa" {
 		t.Fatalf("unexpected config: %#v", decoded)
-	}
-
-	secretConfig := map[string]any{
-		"headers": map[string]any{"Authorization": "Bearer manifest-secret"},
-		"body": map[string]any{
-			"apiKey":          "manifest-secret",
-			"authToken":       "manifest-secret",
-			"secretKey":       "manifest-secret",
-			"private_key":     "manifest-secret",
-			"access_key_id":   "manifest-secret",
-			"secretAccessKey": "manifest-secret",
-			"passphrase":      "manifest-secret",
-			"temperature":     0,
-			"maxTokens":       4096,
-		},
-	}
-	redacted := RedactHarnessConfig(secretConfig).(map[string]any)
-	headers := redacted["headers"].(map[string]any)
-	if headers["Authorization"] != "<redacted>" {
-		t.Fatalf("header not redacted: %#v", headers)
-	}
-	body := redacted["body"].(map[string]any)
-	for _, key := range []string{"apiKey", "authToken", "secretKey", "private_key", "access_key_id", "secretAccessKey", "passphrase"} {
-		if body[key] != "<redacted>" {
-			t.Errorf("%s not redacted: %#v", key, body[key])
-		}
-	}
-	if fmt.Sprint(body["temperature"]) != "0" || fmt.Sprint(body["maxTokens"]) != "4096" {
-		t.Errorf("non-secret fields altered: %#v", body)
-	}
-	encodedRedacted, _ := json.Marshal(redacted)
-	if strings.Contains(string(encodedRedacted), "manifest-secret") {
-		t.Fatalf("redacted config leaked secret: %s", encodedRedacted)
-	}
-	if secretConfig["body"].(map[string]any)["apiKey"] != "manifest-secret" {
-		t.Fatal("RedactHarnessConfig mutated its input")
 	}
 }
 
@@ -398,5 +372,87 @@ func TestBuildConfigShellModesLocal(t *testing.T) {
 		if _, err := BuildConfig(invalid); err == nil || !errors.Is(err, review.ErrInvalidRequest) {
 			t.Fatalf("BuildConfig(%+v) error = %v, want invalid request", invalid, err)
 		}
+	}
+}
+
+func configFromContent(t *testing.T, options ConfigOptions) HarnessConfig {
+	t.Helper()
+	content, err := BuildConfigContent(options)
+	if err != nil {
+		t.Fatalf("BuildConfigContent(%+v): %v", options, err)
+	}
+	var config HarnessConfig
+	if err := json.Unmarshal([]byte(content), &config); err != nil {
+		t.Fatalf("decode config content: %v", err)
+	}
+	return config
+}
+
+func lastAllowIndex(rules []PermissionRule) int {
+	last := -1
+	for i, rule := range rules {
+		if rule.Effect == "allow" {
+			last = i
+		}
+	}
+	return last
+}
+
+func TestOpenCodeShellModesPermissionOrder(t *testing.T) {
+	base := ConfigOptions{DiffBase: "abc1234", DiffTip: "def5678"}
+	allowlist := base
+	allowlist.ShellMode = "allowlist"
+	allowlist.AllowedShellCommands = []string{"go test *", "npm run lint"}
+	rules := configFromContent(t, allowlist).Permissions
+	shellDeny := ruleIndex(rules, "shell", "*", "deny")
+	questionDeny := ruleIndex(rules, "question", "*", "deny")
+	subagentDeny := ruleIndex(rules, "subagent", "*", "deny")
+	if shellDeny < 0 || questionDeny < 0 || subagentDeny <= questionDeny {
+		t.Fatalf("allowlist denies out of order: shell=%d question=%d subagent=%d", shellDeny, questionDeny, subagentDeny)
+	}
+	for _, command := range allowlist.AllowedShellCommands {
+		idx := ruleIndex(rules, "shell", command, "allow")
+		if idx <= shellDeny || idx >= questionDeny {
+			t.Errorf("allowlisted %q at %d must follow shell deny %d and precede question deny %d", command, idx, shellDeny, questionDeny)
+		}
+		for _, denied := range []string{"git *--no-index*", "git *--output*", "git *--ext-diff*"} {
+			if denyIdx := ruleIndex(rules, "shell", denied, "deny"); denyIdx <= idx {
+				t.Errorf("dangerous deny %q at %d must follow allowlisted %q at %d", denied, denyIdx, command, idx)
+			}
+		}
+	}
+	for _, resource := range []string{
+		"git diff abc1234..def5678*", "git diff --stat abc1234..def5678*", "git diff --name-only abc1234..def5678*",
+		"git log *", "git show *",
+	} {
+		if ruleIndex(rules, "shell", resource, "allow") <= shellDeny {
+			t.Errorf("allowlist mode missing pinned read rule %q after shell deny", resource)
+		}
+	}
+
+	full := base
+	full.ShellMode = "full"
+	fullRules := configFromContent(t, full).Permissions
+	if ruleIndex(fullRules, "shell", "*", "allow") < 0 || ruleIndex(fullRules, "shell", "*", "deny") >= 0 {
+		t.Fatal("full mode must allow shell * without a shell deny")
+	}
+	for _, rule := range fullRules {
+		if rule.Action == "shell" && rule.Effect == "deny" {
+			t.Errorf("full mode must not include shell denies: %+v", rule)
+		}
+	}
+	for _, resource := range []string{"*.env", "*.env.*"} {
+		if ruleIndex(fullRules, "read", resource, "deny") < 0 {
+			t.Errorf("full mode must deny %q", resource)
+		}
+	}
+	if ruleIndex(fullRules, "read", "*.env.example", "allow") < 0 ||
+		ruleIndex(fullRules, "external_directory", "*", "deny") < 0 ||
+		ruleIndex(fullRules, "question", "*", "deny") < 0 {
+		t.Fatal("full mode must keep dotenv, external_directory, and question rules")
+	}
+	lastAllow := lastAllowIndex(fullRules)
+	if subagentDeny := ruleIndex(fullRules, "subagent", "*", "deny"); subagentDeny < 0 || subagentDeny <= lastAllow {
+		t.Fatalf("full mode subagent deny at %d must follow last allow %d", subagentDeny, lastAllow)
 	}
 }

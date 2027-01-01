@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/provider"
 	"github.com/aresowj/minao/internal/review"
+	"github.com/aresowj/minao/internal/rules"
 	"github.com/aresowj/minao/internal/workspace"
 )
 
@@ -114,6 +116,16 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	if err != nil {
 		return PrepareResult{}, invalid("ci.prepare", "%v", err)
 	}
+	approvalPolicy := cfg.Publication.Approval
+	if override, err := parseDispatchApprovalPolicy(eventName, payload); err != nil {
+		return PrepareResult{}, invalid("ci.prepare", "%v", err)
+	} else if override != "" {
+		approvalPolicy = override
+	}
+	normalizedApproval, err := publish.NormalizeApprovalPolicy(approvalPolicy)
+	if err != nil {
+		return PrepareResult{}, invalid("ci.prepare", "%v", err)
+	}
 	client, err := r.githubClient()
 	if err != nil {
 		return PrepareResult{}, wrapClass(err, review.ClassInvalidRequest, "ci.prepare")
@@ -151,6 +163,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		Fork:           pr.Fork || resolved.Fork,
 		TrustedHead:    pr.TrustedHead() && !pr.Fork && resolved.Trusted,
 		Reviewers:      append([]string(nil), reviewers...),
+		ApprovalPolicy: string(normalizedApproval),
 		TrustedRoot:    trustedRoot,
 		PolicyRoot:     policyRoot,
 		Workspace:      workspaceDir,
@@ -424,6 +437,8 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		return PrepareResult{}, review.WrapError(review.ClassInvalidRequest, "ci.prepare.request", err)
 	}
 
+	reviewChanges, changeLimitations := scope.Changes.ReviewChanges()
+	applicableRules, prepareLimitations := evaluatePreparePathRules(cfg.PathRules, reviewChanges, changeLimitations)
 	prepareResult := PrepareResult{
 		StateVersion:        StateVersion,
 		AuthMode:            authMode,
@@ -434,6 +449,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		AutoFix:             state.AutoFix,
 		AutoFixDeniedReason: state.AutoFixDeniedReason,
 		Skip:                false,
+		Limitations:         prepareLimitations,
 	}
 	if authMode == AuthModeOAuth || authMode == AuthModeWIF {
 		if r.opts.ActionPlanner == nil {
@@ -441,6 +457,7 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 		}
 		planInput := ActionPlanInput{
 			ProjectInstructions:  cfg.ProjectInstructions,
+			PathRules:            rules.RenderTrustedMarkdown(applicableRules),
 			PRNumber:             strconv.Itoa(pr.Number),
 			AutoFix:              state.AutoFix,
 			ReviewMode:           state.Scope.Mode,
@@ -525,6 +542,17 @@ func (r *Runner) Prepare(ctx context.Context, req PrepareRequest) (PrepareResult
 	}
 	prepareResult.CommentID = handle.CommentID
 	return prepareResult, nil
+}
+
+func evaluatePreparePathRules(ruleList []rules.Rule, changes []review.ChangedFile, changeLimitations []string) ([]rules.Rule, []string) {
+	matched, matchLimitations := rules.MatchWithLimitations(ruleList, changes)
+	limitations := append([]string(nil), changeLimitations...)
+	for _, limitation := range matchLimitations {
+		if !slices.Contains(limitations, limitation) {
+			limitations = append(limitations, limitation)
+		}
+	}
+	return matched, limitations
 }
 
 func defaultReviewInstructions(prNumber int) string {

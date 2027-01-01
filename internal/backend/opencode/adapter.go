@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/review"
 	"github.com/aresowj/minao/internal/runtime"
 )
@@ -174,7 +175,7 @@ func New(cfg Config) (*Backend, error) {
 	if cfg.GitBinary == "" {
 		cfg.GitBinary = DefaultGitBinary
 	}
-	shellMode, allowedShellCommands, err := normalizeShellOptions(cfg.ShellMode, cfg.AllowedShellCommands)
+	shellMode, allowedShellCommands, err := policy.NormalizeShellPermissions(cfg.ShellMode, cfg.AllowedShellCommands)
 	if err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
