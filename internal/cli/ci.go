@@ -615,6 +615,15 @@ func runCIRun(ctx context.Context, app *App, args []string, resume bool) int {
 		{"dismissed", strconv.Itoa(result.Dismissed)},
 		{"reason", result.Reason},
 	}
+	if result.Coverage != nil {
+		outputs = append(outputs,
+			[2]string{"coverage_selected", strconv.Itoa(result.Coverage.Selected)},
+			[2]string{"coverage_reviewed", strconv.Itoa(result.Coverage.Reviewed)},
+			[2]string{"coverage_excluded", strconv.Itoa(result.Coverage.Excluded)},
+			[2]string{"coverage_failed", strconv.Itoa(result.Coverage.Failed)},
+			[2]string{"coverage_truncated", strconv.Itoa(result.Coverage.Truncated)},
+		)
+	}
 	if err := app.emitCIResult(parsed, result, outputs); err != nil {
 		app.fail(err)
 		return ExitExecution

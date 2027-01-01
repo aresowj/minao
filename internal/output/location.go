@@ -114,6 +114,11 @@ func buildLocationScope(material review.ReviewContext) locationScope {
 				parseUnifiedDiff(&scope, block.Text)
 			}
 		}
+		for _, unit := range material.Units {
+			if unit.SourceLabel == "git:diff" || strings.HasPrefix(unit.Label, "git:diff") {
+				parseUnifiedDiff(&scope, unit.Text)
+			}
+		}
 	} else {
 		for _, block := range material.Text {
 			if strings.HasPrefix(block.Label, "git:") || strings.HasPrefix(block.Label, "pr:") {

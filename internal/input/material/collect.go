@@ -89,7 +89,12 @@ func (c *Collector) collect(ctx context.Context, request review.ReviewRequest, a
 	if err != nil {
 		return review.ReviewContext{}, invalidError(op, "invalid exclusions: %v", err)
 	}
-	state := &collectState{limits: limits, policy: policy}
+	state := &collectState{
+		limits:      limits,
+		policy:      policy,
+		seenSources: map[string]bool{},
+		usedLabels:  map[string]bool{},
+	}
 	stdinUsed := false
 	for _, input := range c.opts.Inputs {
 		if err := ctx.Err(); err != nil {
@@ -147,6 +152,8 @@ func (c *Collector) collect(ctx context.Context, request review.ReviewRequest, a
 	result := review.ReviewContext{
 		Text:        state.text,
 		Attachments: state.attachments,
+		Units:       state.units,
+		Coverage:    &state.coverage,
 		Limitations: state.limitations,
 	}
 	if err := result.Validate(); err != nil {
@@ -160,12 +167,68 @@ type collectState struct {
 	policy      *privacy.Policy
 	text        []review.LabeledText
 	attachments []review.Attachment
+	units       []review.ReviewUnit
+	coverage    review.Coverage
 	limitations []string
+	seenSources map[string]bool
+	usedLabels  map[string]bool
 
 	fileCount            int
 	textBytes            int64
 	limitationsTruncated bool
 	stopped              bool
+}
+
+func canonicalSourceIdentity(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = filepath.Clean(path)
+	} else {
+		abs = filepath.Clean(abs)
+	}
+	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
+		return filepath.Clean(resolved)
+	}
+	return abs
+}
+
+func (s *collectState) hasSource(identity string) bool {
+	return s.seenSources != nil && s.seenSources[identity]
+}
+
+func (s *collectState) markSource(identity string) {
+	if s.seenSources == nil {
+		s.seenSources = map[string]bool{}
+	}
+	s.seenSources[identity] = true
+}
+
+func (s *collectState) uniqueLabel(label string) string {
+	if s.usedLabels == nil {
+		s.usedLabels = map[string]bool{}
+	}
+	candidate := label
+	for suffix := 2; s.usedLabels[candidate]; suffix++ {
+		candidate = fmt.Sprintf("%s (%d)", label, suffix)
+	}
+	s.usedLabels[candidate] = true
+	return candidate
+}
+
+func (s *collectState) addText(desiredLabel, text string) {
+	label := s.uniqueLabel(desiredLabel)
+	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
+	s.units = append(s.units, review.ReviewUnit{
+		ID:          label,
+		Label:       label,
+		SourceLabel: label,
+		Path:        label,
+		Kind:        "text",
+		Text:        text,
+		Index:       1,
+		Count:       1,
+	})
+	s.coverage.Selected++
 }
 
 func (s *collectState) addLimitation(format string, args ...any) {
@@ -185,6 +248,10 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if err := ctx.Err(); err != nil {
 		return contextError(op, err)
 	}
+	sourceID := canonicalSourceIdentity(path)
+	if s.hasSource(sourceID) {
+		return nil
+	}
 	abs, absErr := filepath.Abs(path)
 	if absErr != nil {
 		abs = path
@@ -194,6 +261,7 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 		resolved = evaluated
 	}
 	if decision := s.checkExplicitFile(path, resolved); decision.Excluded {
+		s.coverage.Excluded++
 		if !decision.Silent {
 			label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
 			s.addLimitation("skipped %s %q", decision.Reason, label)
@@ -202,6 +270,7 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	}
 	label := sanitizeLabel(filepath.ToSlash(filepath.Clean(path)))
 	if redactedLabel, changed := privacy.RedactContent(label); changed {
+		s.coverage.Excluded++
 		s.addLimitation("skipped sensitive-content path %q", redactedLabel)
 		return nil
 	}
@@ -239,7 +308,8 @@ func (s *collectState) collectExplicitFile(ctx context.Context, path string, inf
 	if changed {
 		s.addLimitation("redacted sensitive content in %q", label)
 	}
-	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
+	s.markSource(sourceID)
+	s.addText(label, text)
 	s.fileCount++
 	s.textBytes += int64(len(text))
 	return nil
@@ -291,7 +361,7 @@ func (s *collectState) collectStdin(ctx context.Context, r io.Reader, label, op 
 	if changed {
 		s.addLimitation("redacted sensitive content in %q", label)
 	}
-	s.text = append(s.text, review.LabeledText{Label: label, Text: text})
+	s.addText(label, text)
 	s.fileCount++
 	s.textBytes += int64(len(text))
 	return nil

@@ -71,14 +71,14 @@ Review flags:
   (including no `(`, `)`, `:`, or wildcard-only patterns; use `--shell-mode
   full` for unrestricted shell).
 - `--format json|markdown`: output format (default `markdown`).
-- `--dry-run`: render a content-free preview and stop before any model call,
-  authentication requirement, target setup, or publication. Cannot be combined
-  with `--publish` or `--fix`. Preview input lists every labeled block
-  (including `repo:*` and `repo:coverage`) and collection limitations without
-  exposing block contents. The preview also identifies applicable trusted
-  path-specific review rules by id only (`path_rules` in JSON, an Applicable
-  Path Rules section in Markdown) without exposing rule instructions or
-  matched changed paths.
+- `--dry-run`: render a content-free preview (including review coverage) and
+  stop before any model call, authentication requirement, target setup, or
+  publication. Cannot be combined with `--publish` or `--fix`. Preview input
+  lists every labeled block (including `repo:*` and `repo:coverage`) and
+  collection limitations without exposing block contents. The preview also
+  identifies applicable trusted path-specific review rules by id only
+  (`path_rules` in JSON, an Applicable Path Rules section in Markdown) without
+  exposing rule instructions or matched changed paths.
 - `--preview-files`: with `--dry-run`, opt into bounded, escaped, redacted
   previews of collected text blocks. Without it previews remain content-free.
 - `--repo-context`: explicitly opt in to bounded related repository context for
@@ -159,6 +159,15 @@ structured location validation, and privacy limitations enter the same final
 verdict gates, so withheld or redacted evidence cannot yield an approval. See
 [inputs and repository context](inputs.md#repository-context) for collection
 bounds, privacy, and coverage reporting.
+
+Git and material collection is bounded; structured `ReviewUnit` entries and
+`coverage` (`selected`, `reviewed`, `excluded`, `failed`, `truncated`) appear
+in previews and results. Deliberate policy exclusions are reported separately
+from failed or truncated in-scope evidence, and incomplete coverage blocks
+approval. Large diffs over the legacy joined-diff bound are still reviewed in
+the original single prompt request by rendering bounded unit evidence into text
+blocks; multi-request batching is not yet enabled. See
+[bounded collection and coverage](large-changes.md).
 
 ### doctor
 

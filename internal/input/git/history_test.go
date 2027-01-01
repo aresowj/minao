@@ -424,3 +424,27 @@ func TestHistoryMergeBaseAndAncestorHelpers(t *testing.T) {
 		t.Fatalf("MergeBase(unrelated) = %q, %v; want empty", noBase, err)
 	}
 }
+
+func TestParseNameStatusLenientDiscardsUnterminatedTrailingRecord(t *testing.T) {
+	data := []byte("M\x00safe.txt\x00A\x00added.txt\x00R\x00old-prefix")
+	changes := parseNameStatusLenient(data)
+	if len(changes) != 2 {
+		t.Fatalf("changes = %+v, want only the two complete records", changes)
+	}
+	if changes[0].Status != "M" || changes[0].Path != "safe.txt" ||
+		changes[1].Status != "A" || changes[1].Path != "added.txt" {
+		t.Fatalf("changes = %+v", changes)
+	}
+
+	// A record terminated by NUL remains complete even when bytes after it are cut.
+	complete := parseNameStatusLenient([]byte("M\x00safe.txt\x00"))
+	if len(complete) != 1 || complete[0].Path != "safe.txt" {
+		t.Fatalf("complete = %+v", complete)
+	}
+	if got := parseNameStatusLenient([]byte("M\x00partial")); len(got) != 0 {
+		t.Fatalf("unterminated record was fabricated: %+v", got)
+	}
+	if got := parseNameStatusLenient([]byte("R\x00old\x00new-\x00partial")); len(got) != 1 || got[0].Path != "new-" {
+		t.Fatalf("rename prefix = %+v", got)
+	}
+}

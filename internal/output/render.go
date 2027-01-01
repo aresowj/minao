@@ -129,6 +129,16 @@ func RenderMarkdown(result review.ReviewResult, opts RenderOptions) (string, err
 		b.WriteString("\n")
 	}
 
+	if prepared.Coverage != nil {
+		b.WriteString("## Coverage\n\n")
+		fmt.Fprintf(&b, "- **Selected:** %d\n", prepared.Coverage.Selected)
+		fmt.Fprintf(&b, "- **Reviewed:** %d\n", prepared.Coverage.Reviewed)
+		fmt.Fprintf(&b, "- **Excluded (deliberate policy):** %d\n", prepared.Coverage.Excluded)
+		fmt.Fprintf(&b, "- **Failed (coverage gap):** %d\n", prepared.Coverage.Failed)
+		fmt.Fprintf(&b, "- **Truncated (coverage gap):** %d\n", prepared.Coverage.Truncated)
+		b.WriteString("\n")
+	}
+
 	b.WriteString("## Limitations\n\n")
 	if len(prepared.Limitations) == 0 {
 		b.WriteString("No limitations reported.\n\n")

@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -166,9 +168,12 @@ func (s *LocalSource) Collect(ctx context.Context, _ review.ReviewRequest) (revi
 	changes, changeLimitations := collected.changes.ReviewChanges()
 	context := review.ReviewContext{
 		Git:         collected.git,
+		Units:       append([]review.ReviewUnit(nil), collected.changes.Units...),
+		Coverage:    cloneCoverage(collected.changes.Coverage),
 		Changes:     changes,
 		Limitations: changeLimitations,
 	}
+
 	filesText := "(no reviewable changes)"
 	if len(collected.changes.Files) > 0 {
 		filesText = strings.Join(collected.changes.Files, "\n")
@@ -244,15 +249,25 @@ func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string
 	}
 	gitDir := strings.TrimRight(string(gitDirOut), "\r\n")
 	realIndex := filepath.Join(gitDir, "index")
-	realInfo, statErr := os.Stat(realIndex)
-	indexBytes, err := os.ReadFile(realIndex)
+	var realIndexModTime time.Time
+	hasRealIndex := false
+	realFile, err := os.Open(realIndex)
 	if err == nil {
+		info, statErr := realFile.Stat()
+		if statErr != nil {
+			_ = realFile.Close()
+			return ChangeSet{}, review.WrapError(review.ClassInternal, op, statErr)
+		}
+		indexBytes, readErr := io.ReadAll(realFile)
+		_ = realFile.Close()
+		if readErr != nil {
+			return ChangeSet{}, review.WrapError(review.ClassInternal, op, readErr)
+		}
 		if err := os.WriteFile(tempIndex, indexBytes, 0600); err != nil {
 			return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
 		}
-		if statErr == nil {
-			_ = os.Chtimes(tempIndex, realInfo.ModTime(), realInfo.ModTime())
-		}
+		realIndexModTime = info.ModTime()
+		hasRealIndex = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
 	}
@@ -260,6 +275,11 @@ func (r *gitRepo) diffWorktreeWithUntracked(ctx context.Context, baseTree string
 	env := map[string]string{"GIT_INDEX_FILE": tempIndex}
 	if err := r.addIntentToAdd(ctx, untracked, env); err != nil {
 		return ChangeSet{}, err
+	}
+	if hasRealIndex {
+		if err := os.Chtimes(tempIndex, realIndexModTime, realIndexModTime); err != nil {
+			return ChangeSet{}, review.WrapError(review.ClassInternal, op, err)
+		}
 	}
 	return r.diffWorktree(ctx, baseTree, opts, env)
 }
@@ -307,4 +327,12 @@ func parseNulPaths(data []byte) []string {
 		paths = append(paths, string(part))
 	}
 	return paths
+}
+
+func cloneCoverage(c *review.Coverage) *review.Coverage {
+	if c == nil {
+		return nil
+	}
+	copy := *c
+	return &copy
 }

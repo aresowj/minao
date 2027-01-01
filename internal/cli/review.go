@@ -605,7 +605,20 @@ func (s attachmentSource) Collect(ctx context.Context, request review.ReviewRequ
 		return review.ReviewContext{}, err
 	}
 	collected.Attachments = append(collected.Attachments, extra.Attachments...)
+	collected.Units = append(collected.Units, extra.Units...)
 	collected.Limitations = append(collected.Limitations, extra.Limitations...)
+	if extra.Coverage != nil {
+		if collected.Coverage == nil {
+			copy := *extra.Coverage
+			collected.Coverage = &copy
+		} else {
+			collected.Coverage.Selected += extra.Coverage.Selected
+			collected.Coverage.Reviewed += extra.Coverage.Reviewed
+			collected.Coverage.Excluded += extra.Coverage.Excluded
+			collected.Coverage.Failed += extra.Coverage.Failed
+			collected.Coverage.Truncated += extra.Coverage.Truncated
+		}
+	}
 	if err := collected.Validate(); err != nil {
 		return review.ReviewContext{}, review.WrapError(review.ClassInvalidRequest, "cli.attach", err)
 	}

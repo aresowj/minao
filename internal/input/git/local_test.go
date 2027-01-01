@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aresowj/minao/internal/review"
 )
@@ -629,5 +630,62 @@ func TestLocalSourcePathPolicyHandlesBackslashTraversalAndDirectoryNamedFiles(t 
 		if strings.Contains(value, secret) {
 			t.Fatalf("Git material leaked secret: %q", value)
 		}
+	}
+}
+
+func TestLocalSourceDetectsRacilyCleanSameSizeChange(t *testing.T) {
+	ctx := context.Background()
+	for _, includeUntracked := range []bool{false, true} {
+		name := "without_untracked"
+		if includeUntracked {
+			name = "with_untracked"
+		}
+		t.Run(name, func(t *testing.T) {
+			repo := newTestRepo(t)
+			trackedPath := filepath.Join(repo.dir, "tracked.txt")
+			past := time.Now().Add(-10 * time.Second).Truncate(time.Second)
+			repo.writeFile("tracked.txt", "one\n")
+			if err := os.Chtimes(trackedPath, past, past); err != nil {
+				t.Fatalf("chtimes initial tracked file: %v", err)
+			}
+			repo.commit(nil, "base")
+
+			// Simulate an edit in the same timestamp bucket as the index entry
+			// with unchanged byte length ("one\n" -> "two\n") while real .git/index
+			// also carries that timestamp (racily clean in realIndex).
+			repo.writeFile("tracked.txt", "two\n")
+			if err := os.Chtimes(trackedPath, past, past); err != nil {
+				t.Fatalf("chtimes edited tracked file: %v", err)
+			}
+			indexPath := filepath.Join(repo.dir, ".git", "index")
+			if err := os.Chtimes(indexPath, past, past); err != nil {
+				t.Fatalf("chtimes index: %v", err)
+			}
+			if includeUntracked {
+				repo.writeFile("untracked.txt", "new\n")
+			}
+
+			include := includeUntracked
+			source, err := NewLocalSource(LocalOptions{
+				RepoDir: repo.dir,
+				Mode:    LocalChanges,
+				DiffOptions: DiffOptions{
+					IncludeUntracked: &include,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			changes, err := source.Changes(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !containsPath(changes.Files, "tracked.txt") {
+				t.Fatalf("racily clean tracked change missing: files=%v", changes.Files)
+			}
+			if !strings.Contains(changes.Diff, "+two") {
+				t.Fatalf("expected +two in diff, got:\n%s", changes.Diff)
+			}
+		})
 	}
 }

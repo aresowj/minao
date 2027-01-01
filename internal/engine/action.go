@@ -155,7 +155,7 @@ func (e *Engine) PrepareAction(ctx context.Context, request review.ReviewRequest
 	if err := material.Validate(); err != nil {
 		return nil, review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
 	}
-	material = cloneReviewContext(material)
+	material = executionMaterial(material)
 	composed, _, matchLimitations, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
 	if len(matchLimitations) > 0 {
 		material.Limitations = mergeUniqueStrings(material.Limitations, matchLimitations)

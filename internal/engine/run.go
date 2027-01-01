@@ -95,7 +95,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 		wrapped := review.WrapError(review.ClassInvalidRequest, "engine.collect", err)
 		return RunOutcome{Result: failedReviewResult(nil, nil), ExitCode: ExitCodeFor(wrapped)}, wrapped
 	}
-	material = cloneReviewContext(material)
+	material = executionMaterial(material)
 
 	composed, matchedRules, matchLimitations, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
 	if len(matchLimitations) > 0 {

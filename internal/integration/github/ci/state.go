@@ -102,15 +102,16 @@ type HooksState struct {
 // ResultState is the redacted, secret-free outcome summary saved after an
 // execution or resume phase.
 type ResultState struct {
-	Status         string `json:"status,omitempty"`
-	Verdict        string `json:"verdict,omitempty"`
-	Published      bool   `json:"published,omitempty"`
-	RequestedEvent string `json:"requested_event,omitempty"`
-	SubmittedEvent string `json:"submitted_event,omitempty"`
-	Fallback       bool   `json:"fallback,omitempty"`
-	Dismissed      int    `json:"dismissed,omitempty"`
-	ExitCode       int    `json:"exit_code,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	Status         string           `json:"status,omitempty"`
+	Verdict        string           `json:"verdict,omitempty"`
+	Published      bool             `json:"published,omitempty"`
+	RequestedEvent string           `json:"requested_event,omitempty"`
+	SubmittedEvent string           `json:"submitted_event,omitempty"`
+	Fallback       bool             `json:"fallback,omitempty"`
+	Dismissed      int              `json:"dismissed,omitempty"`
+	ExitCode       int              `json:"exit_code,omitempty"`
+	Reason         string           `json:"reason,omitempty"`
+	Coverage       *review.Coverage `json:"coverage,omitempty"`
 }
 
 // ProfileSnapshot is the secret-free, checksummed copy of the effective

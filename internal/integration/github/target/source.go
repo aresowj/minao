@@ -40,6 +40,8 @@ func changesContext(changes gitinput.ChangeSet) review.ReviewContext {
 	}
 	reviewChanges, changeLimitations := changes.ReviewChanges()
 	collected := review.ReviewContext{
+		Units:       append([]review.ReviewUnit(nil), changes.Units...),
+		Coverage:    cloneCoverage(changes.Coverage),
 		Changes:     reviewChanges,
 		Limitations: changeLimitations,
 	}
@@ -51,6 +53,14 @@ func changesContext(changes gitinput.ChangeSet) review.ReviewContext {
 		collected.Text = append(collected.Text, review.LabeledText{Label: "git:diff", Text: changes.Diff})
 	}
 	return collected
+}
+
+func cloneCoverage(c *review.Coverage) *review.Coverage {
+	if c == nil {
+		return nil
+	}
+	copy := *c
+	return &copy
 }
 
 func sourceContextError(op string, err error) error {

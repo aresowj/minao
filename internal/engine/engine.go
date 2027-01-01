@@ -564,6 +564,11 @@ func cloneReviewContext(context review.ReviewContext) review.ReviewContext {
 	copy(out.Text, context.Text)
 	out.Attachments = make([]review.Attachment, len(context.Attachments))
 	copy(out.Attachments, context.Attachments)
+	out.Units = append([]review.ReviewUnit(nil), context.Units...)
+	if context.Coverage != nil {
+		coverage := *context.Coverage
+		out.Coverage = &coverage
+	}
 	out.Changes = append([]review.ChangedFile(nil), context.Changes...)
 	out.Limitations = append([]string(nil), context.Limitations...)
 	out.Git = cloneGitScope(context.Git)
