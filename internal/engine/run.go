@@ -97,7 +97,7 @@ func (e *Engine) Run(ctx context.Context, request review.ReviewRequest, opts Run
 	}
 	material = executionMaterial(material)
 
-	composed, matchedRules, matchLimitations, err := e.composePromptFor(request, material, profile)
+	composed, matchedRules, matchLimitations, err := e.composePromptFor(request, material, profile, opts.AutoFix && opts.FixAuthorized)
 	if len(matchLimitations) > 0 {
 		material.Limitations = mergeUniqueStrings(material.Limitations, matchLimitations)
 	}

@@ -104,11 +104,15 @@ func DefaultProtectedPaths() []string {
 		".husky",
 		".ripgreprc",
 		".github/actions/**",
+		".github/workflows/**",
 		".github/path-filters.json",
 		".github/pr-reviewer-*.json",
 		".github/prompts/**",
 		"scripts/pr-review*",
 		"patches/**",
+		"opencode.json",
+		"opencode.jsonc",
+		".opencode",
 	}
 }
 

@@ -290,7 +290,7 @@ func (e *Engine) promptOptionsFor(profile *effectiveProfile) PromptOptions {
 	return opts
 }
 
-func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile) (prompt.Composition, []rules.Rule, []string, error) {
+func (e *Engine) composePromptFor(request review.ReviewRequest, material review.ReviewContext, profile *effectiveProfile, fixAuthorized bool) (prompt.Composition, []rules.Rule, []string, error) {
 	matched, matchLimitations := rules.MatchWithLimitations(e.opts.Prompt.PathRules, material.Changes)
 	if len(matchLimitations) > 0 {
 		material.Limitations = mergeUniqueStrings(material.Limitations, matchLimitations)
@@ -299,7 +299,7 @@ func (e *Engine) composePromptFor(request review.ReviewRequest, material review.
 	effective.PathRules = matched
 	cloned := *e
 	cloned.opts.Prompt = effective
-	composed, err := cloned.composePrompt(request, material)
+	composed, err := cloned.composePrompt(request, material, fixAuthorized)
 	if err != nil {
 		return prompt.Composition{}, matched, matchLimitations, err
 	}

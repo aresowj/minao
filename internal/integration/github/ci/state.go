@@ -79,13 +79,24 @@ type ScopeState struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+// HookEntry describes a saved workspace hook for restoration.
+type HookEntry struct {
+	Path   string `json:"path"`
+	Kind   string `json:"kind"`
+	Mode   uint32 `json:"mode,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
+	Target string `json:"target,omitempty"`
+}
+
 // HooksState records the prior workspace core.hooksPath captured before a
 // phase neutralized untrusted hooks, so finalize can restore it.
 type HooksState struct {
-	Captured  bool   `json:"captured,omitempty"`
-	HadPrior  bool   `json:"had_prior,omitempty"`
-	PriorPath string `json:"prior_path,omitempty"`
-	Isolated  bool   `json:"isolated,omitempty"`
+	Captured  bool        `json:"captured,omitempty"`
+	HadPrior  bool        `json:"had_prior,omitempty"`
+	PriorPath string      `json:"prior_path,omitempty"`
+	Isolated  bool        `json:"isolated,omitempty"`
+	Preserved bool        `json:"preserved,omitempty"`
+	GitHooks  []HookEntry `json:"git_hooks,omitempty"`
 }
 
 // ResultState is the redacted, secret-free outcome summary saved after an
@@ -178,14 +189,17 @@ type PhaseState struct {
 	TitleRedacted bool   `json:"title_redacted,omitempty"`
 	Author        string `json:"author,omitempty"`
 
-	HeadSHA        string `json:"head_sha"`
-	BaseSHA        string `json:"base_sha,omitempty"`
-	HeadRef        string `json:"head_ref,omitempty"`
-	BaseRef        string `json:"base_ref,omitempty"`
-	HeadRepository string `json:"head_repository,omitempty"`
-	Fork           bool   `json:"fork,omitempty"`
-	TrustedHead    bool   `json:"trusted_head,omitempty"`
-	CheckoutRef    string `json:"checkout_ref,omitempty"`
+	HeadSHA        string   `json:"head_sha"`
+	BaseSHA        string   `json:"base_sha,omitempty"`
+	HeadRef        string   `json:"head_ref,omitempty"`
+	BaseRef        string   `json:"base_ref,omitempty"`
+	HeadRepository string   `json:"head_repository,omitempty"`
+	OriginURL      string   `json:"origin_url,omitempty"`
+	OriginFetch    string   `json:"origin_fetch,omitempty"`
+	OriginFetches  []string `json:"origin_fetches,omitempty"`
+	Fork           bool     `json:"fork,omitempty"`
+	TrustedHead    bool     `json:"trusted_head,omitempty"`
+	CheckoutRef    string   `json:"checkout_ref,omitempty"`
 
 	Provider        string           `json:"provider,omitempty"`
 	Harness         string           `json:"harness,omitempty"`
@@ -504,6 +518,21 @@ func validateStateFields(state *PhaseState) error {
 	for _, reviewer := range state.Reviewers {
 		if _, err := publish.ParseReviewer(reviewer); err != nil {
 			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: reviewer: %v", ErrStateInvalid, err))
+		}
+	}
+	for _, entry := range state.Hooks.GitHooks {
+		if _, err := normalizeTrackedHooksPath(entry.Path); err != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: hook entry path: %v", ErrStateInvalid, err))
+		}
+		switch entry.Kind {
+		case "file", "symlink", "dir":
+		default:
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: invalid hook entry kind %q", ErrStateInvalid, entry.Kind))
+		}
+	}
+	for _, fetch := range state.OriginFetches {
+		if strings.TrimSpace(fetch) == "" || validateSafeConfigValue("remote.origin.fetch", fetch) != nil {
+			return review.WrapError(review.ClassInvalidRequest, "ci.state", fmt.Errorf("%w: invalid origin_fetches entry", ErrStateInvalid))
 		}
 	}
 	if state.ApprovalPolicy != "" {
