@@ -15,12 +15,12 @@ on:
         required: true
         type: string
       provider:
-        description: "Model provider (anthropic, commandcode, deepseek, opencode, opencode-go, openrouter). Leave empty for PR_REVIEW_PROVIDER or the fallback list."
+        description: "Model provider (anthropic, commandcode, deepseek, opencode, opencode-go, openrouter). Leave empty to use MINAO_PROVIDER / PR_REVIEW_PROVIDER or automatic fallback."
         required: false
         default: ""
         type: string
       model_override:
-        description: "Model name/slug override (operator only). Leave empty for PR_REVIEW_MODEL or the fallback list."
+        description: "Model name/slug override (operator only). Leave empty to use MINAO_MODEL / PR_REVIEW_MODEL or automatic fallback."
         required: false
         default: ""
         type: string
@@ -322,6 +322,8 @@ jobs:
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
+          MINAO_PROVIDER: ${{ vars.MINAO_PROVIDER }}
+          MINAO_MODEL: ${{ vars.MINAO_MODEL }}
           MINAO_FRESH_OPENCODE: "true"
           MINAO_INSTALL_SKILLS: "true"
           PR_REVIEW_FRESH_OPENCODE: "true"
@@ -404,6 +406,8 @@ jobs:
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
+          MINAO_PROVIDER: ${{ vars.MINAO_PROVIDER }}
+          MINAO_MODEL: ${{ vars.MINAO_MODEL }}
           MINAO_FRESH_OPENCODE: "true"
           MINAO_INSTALL_SKILLS: "true"
           MINAO_STEP_DEADLINE_SECONDS: "2400"
@@ -446,6 +450,8 @@ jobs:
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
+          MINAO_PROVIDER: ${{ vars.MINAO_PROVIDER }}
+          MINAO_MODEL: ${{ vars.MINAO_MODEL }}
           MINAO_FRESH_OPENCODE: "true"
           MINAO_INSTALL_SKILLS: "true"
           PR_REVIEW_FRESH_OPENCODE: "true"
