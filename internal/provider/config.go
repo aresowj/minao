@@ -96,6 +96,7 @@ type Config struct {
 	Profiles map[string]ReviewProfile
 	// ResolvedProfiles holds validated, canonicalized copies of Profiles.
 	ResolvedProfiles map[string]ResolvedProfile
+	Publication      PublicationPolicy
 	Sources          []string
 
 	// providerFromProfile tracks whether the final merged provider/model pair
@@ -145,6 +146,7 @@ type configDocument struct {
 	Profiles     map[string]ReviewProfile `json:"profiles,omitempty"`
 	ModelOptions ModelOptions             `json:"modelOptions,omitempty"`
 	Permissions  ReviewPermissions        `json:"permissions,omitempty"`
+	Publication  PublicationPolicy        `json:"publication,omitempty"`
 	// Exclusions are trusted narrowing path exclusions. IncludeUntracked
 	// controls whether local working-tree collection adds untracked files.
 	Exclusions       []string            `json:"exclusions,omitempty"`
@@ -156,6 +158,9 @@ type configDocument struct {
 	// key, including {} or {"shell":""}, so an explicit record can narrow a
 	// lower-precedence policy to the read-only default.
 	permissionsSet bool
+	// publicationSet records whether the document contained a publication key,
+	// including {} that resets a lower layer to advisory.
+	publicationSet bool
 }
 
 type providerOverlay struct {
@@ -366,6 +371,13 @@ func Load(opts LoadOptions) (Config, error) {
 			}
 		}
 	}
+	publication := PublicationPolicy{Approval: PublicationApprovalAdvisory}
+	for _, layer := range layers {
+		if layer.doc.publicationSet {
+			publication = layer.doc.Publication
+		}
+	}
+	config.Publication = publication
 	merged, err = applyProfileSelection(merged, opts.Explicit.Profile)
 	if err != nil {
 		return Config{}, err
@@ -544,6 +556,16 @@ func readConfigDocument(path string) (*configDocument, bool, error) {
 		// must still replace a lower-precedence policy rather than be ignored.
 		doc.Permissions.Shell = ReviewShellReadOnly
 	}
+	_, hasPublication := rawKeys["publication"]
+	if doc.Version <= ConfigVersionV1 && (hasPublication || publicationSpecified(doc.Publication)) {
+		return nil, false, fmt.Errorf("parse config %s: publication requires config version %d", path, ConfigVersion)
+	}
+	publication, err := NormalizePublicationPolicy(doc.Publication)
+	if err != nil {
+		return nil, false, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	doc.Publication = publication
+	doc.publicationSet = hasPublication
 	_, hasExclusions := rawKeys["exclusions"]
 	_, hasIncludeUntracked := rawKeys["includeUntracked"]
 	if doc.Version <= ConfigVersionV1 && (hasExclusions || hasIncludeUntracked || len(doc.Exclusions) > 0 || doc.IncludeUntracked != nil) {

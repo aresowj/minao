@@ -38,6 +38,11 @@ on:
         required: false
         default: ""
         type: string
+      approval_policy:
+        description: "Publication approval policy: advisory (default) or approve (operator only)"
+        required: false
+        default: ""
+        type: string
 
 # Least privilege at the workflow level: read-only. Write scopes are granted
 # only to the review job below; GITHUB_TOKEN permissions are job-scoped.
