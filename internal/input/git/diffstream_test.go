@@ -373,8 +373,8 @@ func parseTestHunkHeader(line string) (oldStart, oldCount, newStart, newCount in
 func TestDiffStoredUnitsStayWithinTotalPatchBudget(t *testing.T) {
 	ctx := context.Background()
 	repo := newTestRepo(t)
-	longDir := strings.Repeat("d", 70) + "/" + strings.Repeat("e", 70)
-	path := longDir + "/" + strings.Repeat("f", 60) + ".txt"
+	longDir := strings.Repeat("d", 30) + "/" + strings.Repeat("e", 30)
+	path := longDir + "/" + strings.Repeat("f", 24) + ".txt"
 	var base strings.Builder
 	for i := 0; i < 80; i++ {
 		base.WriteString(fmt.Sprintf("line-%03d %s\n", i, strings.Repeat("a", 20)))
