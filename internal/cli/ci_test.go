@@ -511,8 +511,10 @@ func TestCICLIResumeOAuthActionPublishesApproval(t *testing.T) {
 		t.Fatalf("resume result = %+v", runResult)
 	}
 	posts := server.reviewPosts()
-	if len(posts) != 1 || !strings.Contains(posts[0].Body, "APPROVE") {
-		t.Fatalf("review posts = %+v", posts)
+	if len(posts) != 1 || !strings.Contains(posts[0].Body, "Review verdict: COMMENT") ||
+		strings.Contains(posts[0].Body, "Review verdict: APPROVE") ||
+		!strings.Contains(posts[0].Body, `"commit_id":"`+repo.headOID+`"`) {
+		t.Fatalf("advisory review posts = %+v", posts)
 	}
 	if len(server.commentPosts()) != 1 {
 		t.Fatalf("status comments = %d, want 1 durable handle", len(server.commentPosts()))

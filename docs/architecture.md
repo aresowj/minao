@@ -133,7 +133,11 @@ previous review context (`pr:previous-review`) rather than the current diff,
 and unresolved previous findings withhold approval or escalate through the
 same trusted severity gate. The engine regenerates a single canonical Markdown
 body (including Previous Findings when present) whose final
-`Review verdict: ...` line always matches the JSON verdict. Every legacy raw
+`Review verdict: ...` line always matches the JSON verdict. The GitHub
+publisher publishes that normalized verdict and those findings by rendering the
+same canonical Markdown generator with publication-specific limitations and the
+effective event verdict, then truncating without dropping the final verdict or
+limitations. Every legacy raw
 Markdown response preserves its prose summary, adds an explicit non-structured
 warning limitation, and can map only to `comment` or `changes_requested`; a
 legacy `APPROVE` line becomes `comment` with a warning.

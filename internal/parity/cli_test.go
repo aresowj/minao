@@ -290,7 +290,7 @@ func emitReviewExample(t *testing.T, verdict review.Verdict, state string) map[s
 	if err := result.Validate(); err != nil {
 		t.Fatalf("example result validate: %v", err)
 	}
-	event := publish.EventForVerdict(verdict)
+	event := publish.EventForVerdict(verdict, publish.ApprovalPolicyApprove)
 	if string(event) != inputEventForVerdict(verdict) {
 		t.Fatalf("EventForVerdict(%s) = %s", verdict, event)
 	}

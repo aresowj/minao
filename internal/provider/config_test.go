@@ -1711,3 +1711,78 @@ func TestReviewPermissionsExplicitEmptyNarrowsLowerLayerLocal(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadPublicationPolicyTrustValidationAndSchema(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig := func(root, body string) {
+		t.Helper()
+		path := filepath.Join(root, ".minao", "config.json")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(dir, `{"version":2,"publication":{"approval":"approve"}}`)
+	loaded, err := Load(LoadOptions{ProjectRoot: dir})
+	if err != nil {
+		t.Fatalf("Load untrusted project: %v", err)
+	}
+	if loaded.Publication.Approval != PublicationApprovalAdvisory {
+		t.Fatalf("untrusted project publication = %+v", loaded.Publication)
+	}
+	trusted, err := Load(LoadOptions{ProjectRoot: dir, TrustProjectConfig: true})
+	if err != nil {
+		t.Fatalf("Load trusted project: %v", err)
+	}
+	if trusted.Publication.Approval != PublicationApprovalApprove {
+		t.Fatalf("trusted project publication = %+v", trusted.Publication)
+	}
+	ciRoot := t.TempDir()
+	writeConfig(ciRoot, `{"version":2,"publication":{"approval":"approve"}}`)
+	ciLoaded, err := Load(LoadOptions{ProjectRoot: dir, TrustedRoot: ciRoot, CI: true})
+	if err != nil {
+		t.Fatalf("Load CI publication: %v", err)
+	}
+	if ciLoaded.Publication.Approval != PublicationApprovalApprove {
+		t.Fatalf("CI publication = %+v", ciLoaded.Publication)
+	}
+	emptyRoot := t.TempDir()
+	writeConfig(emptyRoot, `{"version":2,"publication":{}}`)
+	emptyLoaded, err := Load(LoadOptions{TrustedRoot: emptyRoot, CI: true})
+	if err != nil || emptyLoaded.Publication.Approval != PublicationApprovalAdvisory {
+		t.Fatalf("empty publication = %+v, %v", emptyLoaded.Publication, err)
+	}
+	personalDir := t.TempDir()
+	writeTestFile(t, filepath.Join(personalDir, brand.ConfigFileName), `{"version":2,"publication":{"approval":"approve"}}`)
+	resetRoot := t.TempDir()
+	writeConfig(resetRoot, `{"version":2,"publication":{}}`)
+	resetLoaded, err := Load(LoadOptions{
+		ConfigDir:          personalDir,
+		ProjectRoot:        resetRoot,
+		TrustProjectConfig: true,
+	})
+	if err != nil || resetLoaded.Publication.Approval != PublicationApprovalAdvisory {
+		t.Fatalf("higher empty publication did not reset lower approve layer = %+v, %v", resetLoaded.Publication, err)
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"v1 publication rejected", `{"version":1,"publication":{"approval":"approve"}}`},
+		{"v1 publication empty rejected", `{"version":1,"publication":{}}`},
+		{"unversioned publication rejected", `{"publication":{"approval":"approve"}}`},
+		{"unknown approval", `{"version":2,"publication":{"approval":"always"}}`},
+		{"unknown publication field", `{"version":2,"publication":{"other":true}}`},
+		{"profile cannot set publication", `{"version":2,"profiles":{"fast":{"provider":"deepseek","publication":{"approval":"approve"}}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeConfig(root, tc.body)
+			if _, err := Load(LoadOptions{TrustedRoot: root, CI: true}); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}

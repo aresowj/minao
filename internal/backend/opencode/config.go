@@ -6,10 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/aresowj/minao/internal/policy"
 	"github.com/aresowj/minao/internal/review"
 )
 
@@ -77,69 +76,6 @@ type ConfigOptions struct {
 	RangeBase            string
 	RangeHead            string
 	ModelOptions         any
-}
-
-const (
-	maxAllowedShellCommands     = 64
-	maxAllowedShellCommandChars = 256
-)
-
-func normalizeShellOptions(shellMode string, commands []string) (string, []string, error) {
-	mode := strings.TrimSpace(shellMode)
-	switch mode {
-	case "", "read-only", "allowlist", "full":
-	default:
-		return "", nil, errors.New("permissions.shell must be read-only, allowlist, or full")
-	}
-	if len(commands) > maxAllowedShellCommands {
-		return "", nil, fmt.Errorf("permissions.allowedCommands must contain at most %d entries", maxAllowedShellCommands)
-	}
-	var cleaned []string
-	if len(commands) > 0 {
-		cleaned = make([]string, 0, len(commands))
-		for i, raw := range commands {
-			for _, r := range raw {
-				if r < 0x20 || r == 0x7f {
-					return "", nil, fmt.Errorf("permissions.allowedCommands[%d] contains control characters", i)
-				}
-			}
-			command := strings.TrimSpace(raw)
-			if command == "" {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be empty", i)
-			}
-			if utf8.RuneCountInString(command) > maxAllowedShellCommandChars {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must be at most %d characters", i, maxAllowedShellCommandChars)
-			}
-			if strings.ContainsAny(command, "():") {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not contain '(', ')', or ':'", i)
-			}
-			if isWildcardOnlyCommand(command) {
-				return "", nil, fmt.Errorf("permissions.allowedCommands[%d] must not be wildcard-only; use shell \"full\" for unrestricted shell", i)
-			}
-			cleaned = append(cleaned, command)
-		}
-	}
-	switch mode {
-	case "allowlist":
-		if len(cleaned) == 0 {
-			return "", nil, errors.New("permissions.allowedCommands must not be empty when shell is \"allowlist\"")
-		}
-	default:
-		if len(cleaned) > 0 {
-			return "", nil, errors.New("permissions.allowedCommands requires shell \"allowlist\"")
-		}
-		cleaned = nil
-	}
-	return mode, cleaned, nil
-}
-
-func isWildcardOnlyCommand(command string) bool {
-	for _, r := range command {
-		if r != '*' && r != ' ' && r != '\t' {
-			return false
-		}
-	}
-	return command != ""
 }
 
 // ParseModelOptions parses a JSON object of provider model options. An empty
@@ -231,7 +167,7 @@ func normalizeModelOptions(value any) (map[string]any, error) {
 func BuildConfig(options ConfigOptions) (HarnessConfig, error) {
 	const op = "opencode.BuildConfig"
 
-	shellMode, allowedShellCommands, err := normalizeShellOptions(options.ShellMode, options.AllowedShellCommands)
+	shellMode, allowedShellCommands, err := policy.NormalizeShellPermissions(options.ShellMode, options.AllowedShellCommands)
 	if err != nil {
 		return HarnessConfig{}, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
@@ -469,77 +405,5 @@ func cloneJSON(value any) any {
 		return out
 	default:
 		return typed
-	}
-}
-
-var sensitiveConfigKey = regexp.MustCompile(`(?i)^(api[-_]?key|x[-_]?api[-_]?key|key|access[-_]?key|secret[-_]?access[-_]?key|(access|api|secret|private|signing)[-_]?key[-_]?id|secret[-_]?key|private[-_]?key|auth[-_]?token|bearer[-_]?token|id[-_]?token|session[-_]?token|access[-_]?token|refresh[-_]?token|token|secret|client[-_]?secret|api[-_]?secret|password|passphrase|passwd|auth|authorization|cookie|set[-_]?cookie|credentials?)$`)
-
-// RedactHarnessConfig returns a deep copy of a harness config/options value
-// with header values and credential-shaped keys replaced by "<redacted>". It
-// is safe to print in a request manifest; the original value is not modified.
-func RedactHarnessConfig(value any) any {
-	switch typed := value.(type) {
-	case nil:
-		return nil
-	case map[string]any, []any:
-		return redactAny(typed)
-	default:
-		normalized, err := normalizeAny(value)
-		if err != nil {
-			return "<redacted>"
-		}
-		return redactAny(normalized)
-	}
-}
-
-func redactAny(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			if strings.EqualFold(key, "headers") {
-				switch headerMap := item.(type) {
-				case map[string]any:
-					redactedHeaders := make(map[string]any, len(headerMap))
-					for header := range headerMap {
-						redactedHeaders[header] = "<redacted>"
-					}
-					out[key] = redactedHeaders
-				case map[string]string:
-					redactedHeaders := make(map[string]string, len(headerMap))
-					for header := range headerMap {
-						redactedHeaders[header] = "<redacted>"
-					}
-					out[key] = redactedHeaders
-				default:
-					out[key] = "<redacted>"
-				}
-				continue
-			}
-			if sensitiveConfigKey.MatchString(key) {
-				out[key] = "<redacted>"
-				continue
-			}
-			out[key] = redactAny(item)
-		}
-		return out
-	case map[string]string:
-		out := make(map[string]string, len(typed))
-		for key, item := range typed {
-			if sensitiveConfigKey.MatchString(key) {
-				out[key] = "<redacted>"
-			} else {
-				out[key] = item
-			}
-		}
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, item := range typed {
-			out[i] = redactAny(item)
-		}
-		return out
-	default:
-		return value
 	}
 }

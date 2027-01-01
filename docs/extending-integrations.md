@@ -155,6 +155,20 @@ The publisher receives the normalized `review.ReviewResult` and must:
 - own host API details, credentials, status/comment translation, and
   idempotency/durable-handle behavior in the integration package (for GitHub:
   `internal/integration/github/publish` and `target/publisher.go`);
+- pin every review write, including fallback events, to the exact reviewed
+  commit and reject stale heads before writing;
+- be advisory by default with an explicit trusted approval policy; never
+  approve from untrusted prompt or target content, and ensure displayed
+  verdicts and limitations agree with the normalized result even after a
+  downgrade;
+- never clear prior blockers on `COMMENT`, rejection fallback, incomplete
+  evidence, or missing earlier review context; only an explicitly verified
+  resolution may retire Minao-owned blocker review IDs, never other reviews
+  that share a bot identity;
+- render the normalized result's verdict, summary, findings, previous
+  findings, and limitations through the shared canonical Markdown generator
+  (with publication-specific limitations and the effective event verdict),
+  and redact the final rendered body before posting;
 - keep diagnostics and state credential-free and redact untrusted content;
 - return `review.ClassPublish`-classified errors on failure and never report a
   failed or incomplete execution as a successful review;

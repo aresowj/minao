@@ -210,6 +210,7 @@ func (r *Runner) runPhase(ctx context.Context, req RunRequest, actionMode bool) 
 		ExpectedHeadSHA: expectedHeadSHA,
 		Metadata:        meta,
 		StatusHandle:    handle,
+		ApprovalPolicy:  publish.ApprovalPolicy(state.ApprovalPolicy),
 		Reviewers:       append([]string(nil), state.Reviewers...),
 		Trigger:         state.Trigger,
 		Actor:           r.env("GITHUB_ACTOR"),
