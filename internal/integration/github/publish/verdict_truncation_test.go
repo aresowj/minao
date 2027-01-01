@@ -350,3 +350,52 @@ func TestSubmitReviewSentinelStrippingRedactorPreservesFallbackVerdict(t *testin
 		}
 	}
 }
+
+func TestSubmitReviewEmptyBodyFallbackPreservesSingleMarker(t *testing.T) {
+	for _, event := range []ReviewEvent{EventApprove, EventRequestChanges} {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "empty", body: ""},
+			{name: "newlines", body: "\n\r\n"},
+			{name: "marker_only", body: ReviewOwnershipMarker},
+		} {
+			for _, maxBytes := range []int{16, 512, MaxReviewBytes} {
+				t.Run(string(event)+"/"+tc.name+"/budget="+strconv.Itoa(maxBytes), func(t *testing.T) {
+					g := newFakeGitHub(t)
+					g.update(func(g *fakeGitHub) {
+						g.reviewEventStatus[event] = http.StatusUnprocessableEntity
+					})
+					out, err := SubmitReview(context.Background(), g.client(t, 0), SubmitRequest{
+						Repository: testRepo,
+						PRNumber:   42,
+						HeadSHA:    testHeadSHA,
+						Body:       tc.body,
+						Event:      event,
+						MaxBytes:   maxBytes,
+					})
+					if err != nil {
+						t.Fatalf("SubmitReview() error: %v", err)
+					}
+					if !out.Fallback || out.RequestedEvent != event || out.SubmittedEvent != EventComment {
+						t.Fatalf("outcome = %+v", out)
+					}
+					posts := filterRequests(g.requestSnapshot(), http.MethodPost, "/reviews")
+					if len(posts) != 2 {
+						t.Fatalf("review POSTs = %d, want 2", len(posts))
+					}
+					second := decodeReviewPayload(t, posts[1].Body)
+					if second.Event != EventComment || second.CommitID != testHeadSHA {
+						t.Fatalf("fallback payload = %+v", second)
+					}
+					assertReviewBodyContract(t, second.Body, maxBytes, EventComment,
+						reviewVerdictLine(EventApprove), reviewVerdictLine(EventRequestChanges))
+					if maxBytes >= 512 && !strings.Contains(second.Body, fallbackEventLimitation(event, EventComment)) {
+						t.Fatalf("fallback body missing limitation:\n%s", second.Body)
+					}
+				})
+			}
+		}
+	}
+}

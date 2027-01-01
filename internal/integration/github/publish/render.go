@@ -201,7 +201,11 @@ func submissionBody(body string, requested, effective ReviewEvent, maxBytes int)
 		return body, false
 	}
 	marker := ReviewOwnershipMarker + "\n"
-	content := strings.TrimPrefix(body, marker)
+	content := body
+	if strings.HasPrefix(content, ReviewOwnershipMarker) {
+		content = strings.TrimPrefix(content, ReviewOwnershipMarker)
+		content = strings.TrimPrefix(content, "\n")
+	}
 	cleaned := output.StripVerdictLines(content)
 	if limitation == "" && cleaned == content {
 		if maxBytes < len(marker) && len(body) > maxBytes {
@@ -211,7 +215,11 @@ func submissionBody(body string, requested, effective ReviewEvent, maxBytes int)
 	}
 	verdict := reviewVerdictLine(effective)
 	cleaned = strings.TrimSpace(cleaned)
-	full := marker + insertLimitationIntoBody(cleaned, limitation) + "\n\n" + verdict
+	fullTail := verdict
+	if bodyPart := insertLimitationIntoBody(cleaned, limitation); bodyPart != "" {
+		fullTail = bodyPart + "\n\n" + fullTail
+	}
+	full := marker + fullTail
 	if len(full) <= maxBytes {
 		return full, false
 	}
