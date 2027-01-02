@@ -258,6 +258,8 @@ func TestReusableWorkflowCompatibility(t *testing.T) {
 		"gh attestation verify \"$archive\"",
 		"--signer-workflow aresowj/minao/.github/workflows/release.yml",
 		"tar -xzf \"$archive\" --no-same-owner minao actions/claude/action.yml",
+		"CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}",
+		"\"$MINAO_BIN\" ci debounce --github-output --workflow-path \"$caller_path\"",
 		"\"$MINAO_BIN\" ci debounce --github-output",
 		"\"$MINAO_BIN\" ci gate --github-output",
 		"\"$MINAO_BIN\" ci gate --resolve-head --github-output",
@@ -358,16 +360,24 @@ func TestReleaseWorkflowPublicDistribution(t *testing.T) {
 		"gh release edit \"$TAG\" --repo \"$REPO\" --draft=false --verify-tag",
 		"id-token: write",
 		"attestations: write",
+		"group: release-publish",
 		"actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
 		"name: Update floating major tag",
 		`if [[ "$TAG" == *-* ]]; then`,
 		`major_tag="v${VERSION%%.*}"`,
+		"sort -V",
 		`gh api --method PATCH "repos/${REPO}/git/refs/tags/${major_tag}"`,
 		`gh api --method POST "repos/${REPO}/git/refs" -f "ref=refs/tags/${major_tag}"`,
 	} {
 		if !strings.Contains(releaseYML, want) {
 			t.Errorf("release workflow missing %q", want)
 		}
+	}
+	attestIdx := strings.Index(releaseYML, "name: Attest release artifacts")
+	publishIdx := strings.Index(releaseYML, "name: Publish verified draft release")
+	floatingIdx := strings.Index(releaseYML, "name: Update floating major tag")
+	if attestIdx < 0 || publishIdx < 0 || floatingIdx < 0 || !(attestIdx < publishIdx && publishIdx < floatingIdx) {
+		t.Error("release workflow must attest artifacts before publishing the draft release and update the floating major tag last")
 	}
 	for _, forbidden := range []string{".private", "private repository", "private release", "private Minao", "      - \"v*\"\n"} {
 		if strings.Contains(releaseYML, forbidden) {

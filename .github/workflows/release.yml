@@ -229,6 +229,9 @@ jobs:
     needs: [authorize, build, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
     environment:
       name: release
       url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
@@ -264,6 +267,15 @@ jobs:
           MINAO_RELEASE_TAG: ${{ github.ref_name }}
           MINAO_RELEASE_COMMIT: ${{ github.sha }}
         run: go test -count=1 -run '^TestReleaseDistribution$' ./internal/releasecheck
+
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+            dist/metadata.json
 
       - name: Publish verified draft release
         shell: bash
@@ -315,15 +327,6 @@ jobs:
           fi
           echo "Published verified release ${TAG}."
 
-      - name: Attest release artifacts
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/checksums.txt
-            dist/metadata.json
-
       - name: Update floating major tag
         shell: bash
         env:
@@ -342,6 +345,15 @@ jobs:
           if ! [[ "$major_tag" =~ ^v[0-9]+$ ]]; then
             echo "ERROR: invalid floating major tag '${major_tag}'." >&2
             exit 1
+          fi
+          highest_tag="$(gh api "repos/${REPO}/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            | grep -E "^${major_tag}\.[0-9]+\.[0-9]+$" \
+            | sort -V \
+            | tail -n 1 || true)"
+          if [[ -n "$highest_tag" && "$highest_tag" != "$TAG" ]]; then
+            echo "Skipping floating major tag update: ${highest_tag} is newer than ${TAG}."
+            exit 0
           fi
           if gh api "repos/${REPO}/git/ref/tags/${major_tag}" >/dev/null 2>&1; then
             gh api --method PATCH "repos/${REPO}/git/refs/tags/${major_tag}" -f "sha=${SHA}" -F force=true >/dev/null

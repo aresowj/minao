@@ -194,9 +194,16 @@ jobs:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           GH_TOKEN: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
           PR_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
         run: |
           set -euo pipefail
-          "$MINAO_BIN" ci debounce --github-output
+          caller_path="${CALLER_WORKFLOW_REF%@*}"
+          caller_path="${caller_path#${GITHUB_REPOSITORY}/}"
+          if [[ "$caller_path" == .github/workflows/* ]]; then
+            "$MINAO_BIN" ci debounce --github-output --workflow-path "$caller_path"
+          else
+            "$MINAO_BIN" ci debounce --github-output
+          fi
 
       - name: Clean up trusted reviewer
         if: always()

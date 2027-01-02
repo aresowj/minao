@@ -357,10 +357,18 @@ Only an authorized release operator should roll back a release.
    If tag immutability or tag ruleset settings forbid deletion, do not force
    rewrite history; leave the tag immutable and publish a fixed patch release
    instead.
-2. Remove or invalidate the pinned checksum values and any optional private
+2. If the rolled-back release updated a floating major tag (for example `v0`),
+   repoint the floating tag back to the previous verified stable release commit
+   so reusable workflow consumers on `@v0` stop resolving the withdrawn release:
+
+   ```bash
+   prev_sha="$(git ls-remote --tags https://github.com/aresowj/minao.git refs/tags/v0.0.9^{} | awk '{print $1}')"
+   gh api --method PATCH repos/aresowj/minao/git/refs/tags/v0 -f "sha=${prev_sha}" -F force=true
+   ```
+3. Remove or invalidate the pinned checksum values and any optional private
    token access in downstream projects that have not shipped a cutover, and
    notify the operators of any consumer that already pinned the release.
-3. Fix forward with a new `vX.Y.Z` tag on green `main`; never reuse artifacts
+4. Fix forward with a new `vX.Y.Z` tag on green `main`; never reuse artifacts
    from a failed verification or bypass the verification matrix.
 
 ## Release handoff verification before downstream adoption
