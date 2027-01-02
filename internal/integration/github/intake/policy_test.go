@@ -56,7 +56,7 @@ func TestTriggerPolicyBuildsImmutableCatalog(t *testing.T) {
 	if policy.DefaultProvider() != "opencode" {
 		t.Fatalf("DefaultProvider() = %q", policy.DefaultProvider())
 	}
-	wantProviders := []string{"anthropic", "commandcode", "custom-http", "deepseek", "opencode", "opencode-go", "openrouter"}
+	wantProviders := []string{"anthropic", "commandcode", "custom-http", "deepseek", "opencode", "opencode-go", "openrouter", "vercel", "vercel-token-pass"}
 	if got := policy.Providers(); !reflect.DeepEqual(got, wantProviders) {
 		t.Fatalf("Providers() = %v, want %v", got, wantProviders)
 	}
@@ -346,7 +346,7 @@ func TestResolveTriggerWithPolicyLabelsAndLegacyWrappers(t *testing.T) {
 	}
 
 	// Legacy wrappers stay on the embedded default policy catalog.
-	wantProviders := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter"}
+	wantProviders := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter", "vercel", "vercel-token-pass"}
 	if got := SupportedProviders(); !reflect.DeepEqual(got, wantProviders) {
 		t.Fatalf("SupportedProviders() = %v, want %v", got, wantProviders)
 	}

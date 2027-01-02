@@ -15,7 +15,7 @@ on:
         required: true
         type: string
       provider:
-        description: "Model provider (anthropic, commandcode, deepseek, opencode, opencode-go, openrouter). Leave empty to use MINAO_PROVIDER / PR_REVIEW_PROVIDER or automatic fallback."
+        description: "Model provider (anthropic, commandcode, deepseek, opencode, opencode-go, openrouter, vercel, vercel-token-pass). Leave empty to use MINAO_PROVIDER / PR_REVIEW_PROVIDER or automatic fallback."
         required: false
         default: ""
         type: string
@@ -324,6 +324,9 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          VERCEL_TOKEN_PASS_API_KEY: ${{ secrets.VERCEL_TOKEN_PASS_API_KEY }}
+          VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
@@ -404,6 +407,9 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          VERCEL_TOKEN_PASS_API_KEY: ${{ secrets.VERCEL_TOKEN_PASS_API_KEY }}
+          VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || vars.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -454,6 +460,9 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
+          VERCEL_TOKEN_PASS_API_KEY: ${{ secrets.VERCEL_TOKEN_PASS_API_KEY }}
+          VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
           PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
           PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
           PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}

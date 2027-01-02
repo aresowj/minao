@@ -418,7 +418,7 @@ func TestLoadTrustedProjectOverlayRules(t *testing.T) {
 		if codexCaps.MaxInputBytes != 2097152 || len(codexCaps.SupportedMediaTypes) != 3 {
 			t.Fatalf("local-codex inherited capabilities = %+v", codexCaps)
 		}
-		if len(loaded.Registry.FallbackList) != 5 {
+		if len(loaded.Registry.FallbackList) != 7 {
 			t.Fatalf("fallback list changed: %+v", loaded.Registry.FallbackList)
 		}
 		for _, entry := range loaded.Registry.FallbackList {

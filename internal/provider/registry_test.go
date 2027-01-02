@@ -105,7 +105,7 @@ func TestEmbeddedRegistryDefaults(t *testing.T) {
 		t.Fatalf("ai-review:anthropic = %q", reg.ReviewLabels["ai-review:anthropic"])
 	}
 
-	wantProviders := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter"}
+	wantProviders := []string{"anthropic", "commandcode", "deepseek", "opencode", "opencode-go", "openrouter", "vercel", "vercel-token-pass"}
 	gotProviders := sortedKeys(reg.Providers)
 	if strings.Join(gotProviders, ",") != strings.Join(wantProviders, ",") {
 		t.Fatalf("providers = %v, want %v", gotProviders, wantProviders)
@@ -116,6 +116,8 @@ func TestEmbeddedRegistryDefaults(t *testing.T) {
 		{Provider: "opencode-go", Model: "opencode-go/deepseek-v4.1-flash"},
 		{Provider: "openrouter", Model: "openrouter/deepseek/deepseek-v4.1-flash"},
 		{Provider: "deepseek", Model: "deepseek/deepseek-flash"},
+		{Provider: "vercel", Model: "vercel/deepseek/deepseek-v4.1-flash"},
+		{Provider: "vercel-token-pass", Model: "vercel-token-pass/deepseek/deepseek-v4.1-flash"},
 	}
 	if len(reg.FallbackList) != len(wantFallback) {
 		t.Fatalf("fallbackList len = %d, want %d", len(reg.FallbackList), len(wantFallback))
@@ -134,11 +136,13 @@ func TestEmbeddedRegistryDefaults(t *testing.T) {
 		t.Fatalf("unexpected anthropic provider: %+v", anthropic)
 	}
 	expectedModels := map[string]string{
-		"commandcode": "commandcode/deepseek/deepseek-v4.1-flash",
-		"deepseek":    "deepseek/deepseek-flash",
-		"opencode":    "opencode/deepseek-v4.1-flash",
-		"opencode-go": "opencode-go/deepseek-v4.1-flash",
-		"openrouter":  "openrouter/deepseek/deepseek-v4.1-flash",
+		"commandcode":       "commandcode/deepseek/deepseek-v4.1-flash",
+		"deepseek":          "deepseek/deepseek-flash",
+		"opencode":          "opencode/deepseek-v4.1-flash",
+		"opencode-go":       "opencode-go/deepseek-v4.1-flash",
+		"openrouter":        "openrouter/deepseek/deepseek-v4.1-flash",
+		"vercel":            "vercel/deepseek/deepseek-v4.1-flash",
+		"vercel-token-pass": "vercel-token-pass/deepseek/deepseek-v4.1-flash",
 	}
 	for name, model := range expectedModels {
 		p := reg.Providers[name]
@@ -466,7 +470,10 @@ func TestProviderValidationAndAliases(t *testing.T) {
 
 func TestInferProviderForModel(t *testing.T) {
 	reg := mustDefaultRegistry(t)
-	reg.Aliases = map[string]string{"fast": "openrouter"}
+	if reg.Aliases == nil {
+		reg.Aliases = map[string]string{}
+	}
+	reg.Aliases["fast"] = "openrouter"
 	cases := map[string]string{
 		"opus":                                     "anthropic",
 		"deepseek/deepseek-flash":                  "deepseek",
@@ -474,6 +481,10 @@ func TestInferProviderForModel(t *testing.T) {
 		"opencode-go/deepseek-v4.1-flash":          "opencode-go",
 		"openrouter/deepseek/deepseek-v4.1-flash":  "openrouter",
 		"commandcode/deepseek/deepseek-v4.1-flash": "commandcode",
+		"vercel/deepseek/deepseek-v4.1-flash":      "vercel",
+		"vercel-token-pass/custom-model":           "vercel-token-pass",
+		"ai-gateway/custom-model":                  "vercel",
+		"vercel-ai-gateway/custom-model":           "vercel",
 		"openrouter/custom/model#high":             "openrouter",
 		"anthropic/opus":                           "anthropic",
 		"fast/custom-model":                        "openrouter",
@@ -643,8 +654,8 @@ func TestResolveProviderFallbackAndAttempts(t *testing.T) {
 		if !errors.As(err, &noUsable) {
 			t.Fatalf("error type = %T %v", err, err)
 		}
-		if len(noUsable.Attempts) != 5 {
-			t.Fatalf("attempts = %d, want 5", len(noUsable.Attempts))
+		if len(noUsable.Attempts) != 7 {
+			t.Fatalf("attempts = %d, want 7", len(noUsable.Attempts))
 		}
 		for _, attempt := range noUsable.Attempts {
 			if attempt.Provider == "anthropic" || attempt.Provider == "claude" {
@@ -706,6 +717,33 @@ func TestResolveProviderFallbackAndAttempts(t *testing.T) {
 func TestCheckCandidateUsabilityDiscoveryRules(t *testing.T) {
 	reg := mustDefaultRegistry(t)
 	ctx := context.Background()
+
+	t.Run("vercel credentials and fallback order", func(t *testing.T) {
+		discovery := newFakeDiscovery()
+		if ok, reason := CheckCandidateUsability(ctx, reg, "vercel", "", discovery, CheckOptions{}); ok || !strings.Contains(reason, "AI_GATEWAY_API_KEY") {
+			t.Fatalf("vercel without credentials = %v, %q", ok, reason)
+		}
+		if ok, reason := CheckCandidateUsability(ctx, reg, "vercel-token-pass", "", discovery, CheckOptions{}); ok || !strings.Contains(reason, "VERCEL_TOKEN_PASS_API_KEY") {
+			t.Fatalf("vercel-token-pass without credentials = %v, %q", ok, reason)
+		}
+		discovery.env["VERCEL_OIDC_TOKEN"] = true
+		if ok, _ := CheckCandidateUsability(ctx, reg, "vercel", "", discovery, CheckOptions{}); !ok {
+			t.Fatal("vercel rejected OIDC credential")
+		}
+		if ok, _ := CheckCandidateUsability(ctx, reg, "vercel-token-pass", "", discovery, CheckOptions{}); !ok {
+			t.Fatal("vercel-token-pass rejected OIDC credential")
+		}
+		discovery.env["AI_GATEWAY_API_KEY"] = true
+		selection, err := ResolveProvider(ctx, reg, ResolveInput{}, discovery)
+		if err != nil || selection.Provider != "vercel" || selection.Model != reg.Providers["vercel"].Model {
+			t.Fatalf("vercel fallback selection = %+v, %v", selection, err)
+		}
+		discovery.env["VERCEL_TOKEN_PASS_API_KEY"] = true
+		selection, err = ResolveProvider(ctx, reg, ResolveInput{ExplicitProvider: "vercel-token-pass"}, discovery)
+		if err != nil || selection.Provider != "vercel-token-pass" || selection.Model != reg.Providers["vercel-token-pass"].Model {
+			t.Fatalf("vercel-token-pass explicit selection = %+v, %v", selection, err)
+		}
+	})
 
 	t.Run("commandcode env and profile", func(t *testing.T) {
 		discovery := newFakeDiscovery()

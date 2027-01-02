@@ -172,7 +172,15 @@ for your shell or use `--provider` and `--model` for one review.
 | `commandcode` | `opencode` | `COMMANDCODE_API_KEY` |
 | `openrouter` | `opencode` | `OPENROUTER_API_KEY` |
 | `deepseek` | `opencode` | `DEEPSEEK_API_KEY` |
+| `vercel` (AI Gateway) | `opencode` | `AI_GATEWAY_API_KEY` or `VERCEL_OIDC_TOKEN` |
+| `vercel-token-pass` (Token Pass) | `opencode` | `VERCEL_TOKEN_PASS_API_KEY` or `AI_GATEWAY_API_KEY` |
 | `anthropic` (manual selection only) | `claude` | `ANTHROPIC_API_KEY` |
+
+Vercel AI Gateway and Token Pass use OpenCode's built-in `vercel` provider.
+`vercel-token-pass` prefers a Token Pass-scoped key from
+`VERCEL_TOKEN_PASS_API_KEY` (`TOKEN_PASS_API_KEY` is also accepted) and falls
+back to standard AI Gateway credentials. A standard `AI_GATEWAY_API_KEY` can
+spend Token Pass credit for featured models, so it works with either provider.
 
 ### Install OpenCode
 

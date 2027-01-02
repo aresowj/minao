@@ -77,6 +77,7 @@ func allAuthDiscovery(t *testing.T) *testDiscovery {
 	return newTestDiscovery(t,
 		"COMMANDCODE_API_KEY", "OPENCODE_API_KEY", "OPENROUTER_API_KEY",
 		"DEEPSEEK_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
+		"AI_GATEWAY_API_KEY",
 	)
 }
 
@@ -240,7 +241,7 @@ func TestProvidersListsRegistryOffline(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &parsed); err != nil {
 		t.Fatalf("providers stdout is not JSON: %v\n%s", err, stdout)
 	}
-	if parsed.DefaultProvider != "opencode" || len(parsed.Providers) != 6 {
+	if parsed.DefaultProvider != "opencode" || len(parsed.Providers) != 8 {
 		t.Fatalf("providers output = %+v", parsed)
 	}
 	for _, p := range parsed.Providers {
@@ -331,8 +332,8 @@ func TestDoctorJSONReportsAllProvidersWithFakeBackends(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 		t.Fatalf("doctor output is not JSON: %v\n%s", err, stdout)
 	}
-	if len(report.Providers) != 6 {
-		t.Fatalf("doctor providers = %d, want 6", len(report.Providers))
+	if len(report.Providers) != 8 {
+		t.Fatalf("doctor providers = %d, want 8", len(report.Providers))
 	}
 	for _, p := range report.Providers {
 		if p.ProbeStatus != "OK" {

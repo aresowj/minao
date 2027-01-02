@@ -23,6 +23,14 @@
     {
       "provider": "deepseek",
       "model": "deepseek/deepseek-flash"
+    },
+    {
+      "provider": "vercel",
+      "model": "vercel/deepseek/deepseek-v4.1-flash"
+    },
+    {
+      "provider": "vercel-token-pass",
+      "model": "vercel-token-pass/deepseek/deepseek-v4.1-flash"
     }
   ],
   "allowedCommentAssociations": [
@@ -36,9 +44,16 @@
     "ai-review:commandcode": "commandcode",
     "ai-review:opencode": "opencode",
     "ai-review:opencode-go": "opencode-go",
-    "ai-review:openrouter": "openrouter"
+    "ai-review:openrouter": "openrouter",
+    "ai-review:vercel": "vercel",
+    "ai-review:vercel-ai-gateway": "vercel",
+    "ai-review:vercel-token-pass": "vercel-token-pass"
   },
-  "aliases": {},
+  "aliases": {
+    "ai-gateway": "vercel",
+    "token-pass": "vercel-token-pass",
+    "vercel-ai-gateway": "vercel"
+  },
   "providers": {
     "anthropic": {
       "displayName": "Anthropic",
@@ -180,6 +195,62 @@
         "OPENCODE_API_KEY"
       ],
       "profileAuthKey": "opencode-go",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profilePaths": [
+        "~/.config/opencode",
+        "~/.local/share/opencode"
+      ]
+    },
+    "vercel": {
+      "displayName": "Vercel AI Gateway",
+      "harness": "opencode",
+      "openWeight": true,
+      "model": "vercel/deepseek/deepseek-v4.1-flash",
+      "modelNote": "DeepSeek v4.1 Flash via Vercel AI Gateway",
+      "effort": "default",
+      "authEnvVars": [
+        "AI_GATEWAY_API_KEY",
+        "VERCEL_OIDC_TOKEN",
+        "VERCEL_TOKEN",
+        "VERCEL_AI_GATEWAY_API_KEY"
+      ],
+      "candidateEnvVars": [
+        "AI_GATEWAY_API_KEY",
+        "VERCEL_OIDC_TOKEN",
+        "VERCEL_TOKEN",
+        "VERCEL_AI_GATEWAY_API_KEY"
+      ],
+      "profileAuthKey": "vercel",
+      "profileAuthPath": "~/.local/share/opencode/auth.json",
+      "profilePaths": [
+        "~/.config/opencode",
+        "~/.local/share/opencode"
+      ]
+    },
+    "vercel-token-pass": {
+      "displayName": "Vercel Token Pass",
+      "harness": "opencode",
+      "openWeight": true,
+      "model": "vercel-token-pass/deepseek/deepseek-v4.1-flash",
+      "modelNote": "DeepSeek v4.1 Flash via Vercel Token Pass on AI Gateway",
+      "effort": "default",
+      "authEnvVars": [
+        "VERCEL_TOKEN_PASS_API_KEY",
+        "TOKEN_PASS_API_KEY",
+        "AI_GATEWAY_API_KEY",
+        "VERCEL_OIDC_TOKEN",
+        "VERCEL_TOKEN",
+        "VERCEL_AI_GATEWAY_API_KEY"
+      ],
+      "candidateEnvVars": [
+        "VERCEL_TOKEN_PASS_API_KEY",
+        "TOKEN_PASS_API_KEY",
+        "AI_GATEWAY_API_KEY",
+        "VERCEL_OIDC_TOKEN",
+        "VERCEL_TOKEN",
+        "VERCEL_AI_GATEWAY_API_KEY"
+      ],
+      "profileAuthKey": "vercel",
       "profileAuthPath": "~/.local/share/opencode/auth.json",
       "profilePaths": [
         "~/.config/opencode",

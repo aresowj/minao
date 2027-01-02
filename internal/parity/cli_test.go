@@ -268,7 +268,7 @@ func TestCLISyntheticProcessGateFixtures(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &providers); err != nil {
 		t.Fatalf("providers JSON: %v\n%s", err, stdout)
 	}
-	if providers.DefaultProvider != "opencode" || len(providers.Providers) != 6 || len(providers.Fallback) != 5 {
+	if providers.DefaultProvider != "opencode" || len(providers.Providers) != 8 || len(providers.Fallback) != 7 {
 		t.Fatalf("providers output = %+v", providers)
 	}
 	for _, p := range providers.Fallback {

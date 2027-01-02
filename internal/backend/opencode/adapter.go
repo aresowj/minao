@@ -64,7 +64,22 @@ var (
 	rateLimitPattern    = regexp.MustCompile(`(?i)(rate.?limit|usage limit|weekly limit|too many requests|\b429\b)`)
 	authFailurePattern  = regexp.MustCompile(`(?i)(unauthori[sz]ed|forbidden|invalid.{0,12}key|authenticat|api key|\b40[13]\b)`)
 	supportedMediaTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true}
-	credentialProviders = []credentialTarget{{env: "DEEPSEEK_API_KEY", providers: []string{"deepseek"}}, {env: "COMMANDCODE_API_KEY", providers: []string{"commandcode"}}, {env: "OPENCODE_API_KEY", providers: []string{"opencode", "opencode-go"}}, {env: "OPENROUTER_API_KEY", providers: []string{"openrouter"}}}
+	credentialProviders = []credentialTarget{
+		{env: "DEEPSEEK_API_KEY", providers: []string{"deepseek"}},
+		{env: "COMMANDCODE_API_KEY", providers: []string{"commandcode"}},
+		{env: "OPENCODE_API_KEY", providers: []string{"opencode", "opencode-go"}},
+		{env: "OPENROUTER_API_KEY", providers: []string{"openrouter"}},
+		// Vercel credentials seed OpenCode's first-party "vercel" provider.
+		// Ordered from lowest to highest precedence when several are present:
+		// an AI Gateway API key takes priority over OIDC, and a Token Pass key
+		// takes priority over standard gateway credentials.
+		{env: "VERCEL_OIDC_TOKEN", providers: []string{"vercel"}},
+		{env: "VERCEL_TOKEN", providers: []string{"vercel"}},
+		{env: "VERCEL_AI_GATEWAY_API_KEY", providers: []string{"vercel"}},
+		{env: "AI_GATEWAY_API_KEY", providers: []string{"vercel"}},
+		{env: "TOKEN_PASS_API_KEY", providers: []string{"vercel"}},
+		{env: "VERCEL_TOKEN_PASS_API_KEY", providers: []string{"vercel"}},
+	}
 )
 
 type credentialTarget struct {
@@ -658,8 +673,20 @@ func (b *Backend) deleteSession(env *runtime.Environment, binary, dir, sessionID
 	}, sessionID)
 }
 
+// cliModelProviderAliases maps Minao provider identifiers that share an
+// OpenCode provider namespace to the OpenCode provider id used in --model.
+var cliModelProviderAliases = map[string]string{
+	"vercel-token-pass": "vercel",
+}
+
 func cliModel(model review.Model) string {
 	full := model.String()
+	for from, to := range cliModelProviderAliases {
+		if strings.HasPrefix(full, from+"/") {
+			full = to + strings.TrimPrefix(full, from)
+			break
+		}
+	}
 	effort := strings.TrimSpace(model.Effort)
 	if effort != "" && !strings.EqualFold(effort, "default") {
 		if hash := strings.LastIndexByte(full, '#'); hash >= 0 {

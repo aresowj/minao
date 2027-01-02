@@ -78,6 +78,7 @@ func okDiscovery(t *testing.T) *fakeDiscovery {
 			"OPENROUTER_API_KEY":      true,
 			"DEEPSEEK_API_KEY":        true,
 			"CLAUDE_CODE_OAUTH_TOKEN": true,
+			"AI_GATEWAY_API_KEY":      true,
 		},
 		home:        t.TempDir(),
 		exists:      map[string]bool{},

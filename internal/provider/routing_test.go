@@ -114,7 +114,7 @@ func TestResolveProviderWithRouting(t *testing.T) {
 		selection.Source != "fallback" || !selection.FallbackUsed {
 		t.Fatalf("fallback selection = %+v", selection)
 	}
-	if len(reg.FallbackList) != 5 {
+	if len(reg.FallbackList) != 7 {
 		t.Fatalf("registry fallback mutated: %+v", reg.FallbackList)
 	}
 
