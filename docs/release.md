@@ -269,10 +269,13 @@ Version and verification behavior in `.github/workflows/pr-review.yml`:
   `gh attestation verify` against `aresowj/minao/.github/workflows/release.yml`
   (controlled by `inputs.verify_attestation`, `true` by default).
 - **Optional overrides and caller variables:** In a reusable workflow, pass
-  consumer repository variables explicitly through `with:` inputs (`base_branch`,
-  `version`, `sha256_amd64`, `sha256_arm64`, `provider`, `model`,
-  `model_options`, `repo_context`, and Anthropic WIF IDs) as shown in
-  `examples/github/reusable-pr-review.yml`; `.github/workflows/pr-review.yml`
+  consumer repository variables explicitly through `with:` inputs. The minimal
+  caller example (`examples/github/reusable-pr-review.yml`) maps `base_branch`,
+  `provider`, `model`, `model_options`, and `repo_context`; callers that also
+  want explicit version/checksum pins or Anthropic WIF IDs can map `version`,
+  `sha256_amd64`, `sha256_arm64`, `anthropic_federation_rule_id`,
+  `anthropic_organization_id`, `anthropic_service_account_id`, and
+  `anthropic_workspace_id` the same way. `.github/workflows/pr-review.yml`
   never reads `vars.*` directly. When an explicit 64-hex `sha256_amd64` /
   `sha256_arm64` pin is provided, `sha256sum --check` enforces that digest
   directly without downloading `checksums.txt` or calling
