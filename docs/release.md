@@ -70,7 +70,7 @@ Before pushing a release tag, the release operator must configure and confirm:
    gh run list --repo aresowj/minao --workflow ci.yml --branch main --limit 5
    ```
 
-2. Create and push an annotated `v*` tag only after the release operator's
+2. Create and push an annotated `v*.*.*` tag only after the release operator's
    acceptance checks pass. For the first public release:
 
    ```bash
@@ -82,22 +82,26 @@ Before pushing a release tag, the release operator must configure and confirm:
    match the tag before tagging. The release smoke check requires
    `minao --version` to print `minao <version>`.
 
-3. The workflow runs automatically on the tag push:
+3. The workflow runs automatically on `v*.*.*` tag pushes (floating major tags
+   such as `v0` do not re-trigger releases):
 
    - `authorize` verifies the repository is the canonical `aresowj/minao`
-     repository, the tag is `v*` semver, the tag commit is on `main`, the actor
-     has `admin` or `maintain` permission, and exact-SHA `CI` push on `main`
-     succeeded.
+     repository, the tag is `v*.*.*` semver, the tag commit is on `main`, the
+     actor has `admin` or `maintain` permission, and exact-SHA `CI` push on
+     `main` succeeded.
    - `build` pins GoReleaser v2.20.7, runs `goreleaser check`, runs
      `goreleaser release --clean --draft` to create a draft release with all
      assets, and runs `TestReleaseDistribution` over `dist/`.
    - `verify` runs on all six native runner/architecture pairs, verifies the
      staged distribution, and smoke-tests the matching archive's native CLI.
-   - `publish` waits for the protected `release` environment approval,
-     re-verifies `dist/`, re-checks the canonical repository, confirms the draft
-     has exactly the expected eight assets, publishes the draft with
-     `gh release edit --draft=false`, and checks that the release is no longer a
-     draft.
+   - `publish` is serialized via job-level concurrency (`release-publish`),
+     waits for the protected `release` environment approval, re-verifies
+     `dist/`, signs SLSA build provenance attestations for all eight assets with
+     `actions/attest-build-provenance`, re-checks the canonical repository and
+     eight expected draft assets, publishes the draft with
+     `gh release edit --draft=false`, checks that the release is no longer a
+     draft, and updates the floating major tag (for example `v0` for the highest
+     published non-prerelease tag in that major series).
 4. Inspect the published release and record the pinned checksums for
    downstream handoff. Never run the workflow from a pull request, and never
    publish during PR execution.
@@ -243,12 +247,52 @@ Model provider credentials such as `DEEPSEEK_API_KEY` are separate from any
 release download credential and from GitHub review tokens. The example has
 read-only `contents: read` permissions and never passes `--publish` or `--fix`.
 
+## Configuring the reusable consumer workflow
+
+Most consumer repositories can call the shared reusable workflow directly using
+[`examples/github/reusable-pr-review.yml`](../examples/github/reusable-pr-review.yml)
+instead of copying the full standalone workflow. The caller references
+`aresowj/minao/.github/workflows/pr-review.yml@v0` (or an exact release tag
+`vX.Y.Z` or commit SHA) and passes explicit `secrets:` and top-level
+`permissions:` (`actions: read`, `contents: write`, `issues: write`,
+`pull-requests: write`, `id-token: write`).
+
+Version and verification behavior in `.github/workflows/pr-review.yml`:
+
+- **Pinning choices:**
+  - `@v0` (floating major tag): tracks the latest non-prerelease release in major
+    version `v0` and rejects mismatched major versions.
+  - `@v0.1.0` (exact release tag) or `@<commit-sha>`: locks the workflow itself;
+    exact `vX.Y.Z` tags also resolve the matching release archive automatically.
+- **Build provenance attestation:** When no explicit SHA-256 pin is provided,
+  the installer downloads `checksums.txt`, checks the archive digest, and runs
+  `gh attestation verify` against `aresowj/minao/.github/workflows/release.yml`
+  (controlled by `inputs.verify_attestation`, `true` by default).
+- **Optional overrides and caller variables:** In a reusable workflow, pass
+  consumer repository variables explicitly through `with:` inputs. The minimal
+  caller example (`examples/github/reusable-pr-review.yml`) maps `base_branch`,
+  `provider`, `model`, `model_options`, and `repo_context`; callers that also
+  want explicit version/checksum pins or Anthropic WIF IDs can map `version`,
+  `sha256_amd64`, `sha256_arm64`, `anthropic_federation_rule_id`,
+  `anthropic_organization_id`, `anthropic_service_account_id`, and
+  `anthropic_workspace_id` the same way. `.github/workflows/pr-review.yml`
+  never reads `vars.*` directly. When an explicit 64-hex `sha256_amd64` /
+  `sha256_arm64` pin is provided, `sha256sum --check` enforces that digest
+  directly without downloading `checksums.txt` or calling
+  `gh attestation verify`.
+- **Custom runners and tokens:** Pass `inputs.runs_on` (JSON array string,
+  default `'["self-hosted", "linux"]'`) and optionally `MINAO_GITHUB_TOKEN` or
+  `MINAO_RELEASE_TOKEN` via `secrets:`. (`id-token: write` is required when
+  using Anthropic Workload Identity Federation; OpenCode providers use
+  `secrets.OPENCODE_API_KEY`.)
+
 ## Configuring the advanced consumer workflow
 
-Copy `examples/github/on-demand-pr-review.yml` to the consumer's
-`.github/workflows/` directory. That workflow remains the advanced on-demand
-reference with trigger gating, debounce, publication, guarded fixes, failover,
-and Claude Action compatibility.
+For full local ownership of every workflow job, copy
+`examples/github/on-demand-pr-review.yml` to the consumer's
+`.github/workflows/` directory. That standalone workflow remains supported with
+trigger gating, debounce, publication, guarded fixes, failover, and Claude
+Action compatibility.
 
 Every job requires a self-hosted runner labeled `self-hosted` and `linux`.
 Use an isolated runner for each job and discard it afterward so untrusted
@@ -322,10 +366,18 @@ Only an authorized release operator should roll back a release.
    If tag immutability or tag ruleset settings forbid deletion, do not force
    rewrite history; leave the tag immutable and publish a fixed patch release
    instead.
-2. Remove or invalidate the pinned checksum values and any optional private
+2. If the rolled-back release updated a floating major tag (for example `v0`),
+   repoint the floating tag back to the previous verified stable release commit
+   so reusable workflow consumers on `@v0` stop resolving the withdrawn release:
+
+   ```bash
+   prev_sha="$(git ls-remote --tags https://github.com/aresowj/minao.git refs/tags/v0.0.9^{} | awk '{print $1}')"
+   gh api --method PATCH repos/aresowj/minao/git/refs/tags/v0 -f "sha=${prev_sha}" -F force=true
+   ```
+3. Remove or invalidate the pinned checksum values and any optional private
    token access in downstream projects that have not shipped a cutover, and
    notify the operators of any consumer that already pinned the release.
-3. Fix forward with a new `vX.Y.Z` tag on green `main`; never reuse artifacts
+4. Fix forward with a new `vX.Y.Z` tag on green `main`; never reuse artifacts
    from a failed verification or bypass the verification matrix.
 
 ## Release handoff verification before downstream adoption

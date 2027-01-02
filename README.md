@@ -266,21 +266,27 @@ can run Minao and access your configured provider. Then try this prompt.
 ## Run reviews in GitHub Actions
 
 Both workflows download Minao directly. Public downloads need no token.
-Before enabling either workflow, [verify the archive against an independent checksum](docs/release.md#fetching-and-independently-pinning-release-checksums).
 
 - **Read-only reviews** — Start with the [minimal Ubuntu workflow](docs/release.md#minimal-public-read-only-setup).
   It runs a review without posting findings or applying fixes.
 - **On-demand PR reviews** — Set up isolated, single-job Linux runners
-  labeled `self-hosted` and `linux`. Copy the [PR review workflow](examples/github/on-demand-pr-review.yml)
-  and [pin the version and SHA-256 checksum](docs/release.md#configuring-the-advanced-consumer-workflow).
+  labeled `self-hosted` and `linux`. For most repositories, copy the short
+  [reusable PR review caller](examples/github/reusable-pr-review.yml), which
+  calls `aresowj/minao/.github/workflows/pr-review.yml@v0`, verifies the
+  release checksum and GitHub build provenance attestation by default, and
+  supports optional `version` / `sha256_*` inputs (mapped from repo variables if
+  desired). If you prefer
+  full local ownership with explicit SHA-256 pins, copy the standalone
+  [PR review workflow](examples/github/on-demand-pr-review.yml) and
+  [pin the version and SHA-256 checksum](docs/release.md#configuring-the-advanced-consumer-workflow).
   Automatic reviews, `/review`, and manual dispatch only review PRs targeting
   the repository default branch. Set the Actions variable `PR_REVIEW_BASE_BRANCH`
   to choose another branch. Retargeting a non-draft PR to that branch triggers
   a review.
   Enable publishing or guarded fixes explicitly. The workflow downloads releases
-  from `aresowj/minao`. To use a mirror, edit both download paths in the workflow.
-  Set `MINAO_RELEASE_TOKEN` only if the release repository is private.
-  For Claude, see the [Claude composite action](actions/claude/action.yml).
+  from `aresowj/minao`. To use a mirror, edit the download paths in the
+  standalone workflow. Set `MINAO_RELEASE_TOKEN` only if the release repository
+  is private. For Claude, see the [Claude composite action](actions/claude/action.yml).
 
 ## Contribute to Minao
 

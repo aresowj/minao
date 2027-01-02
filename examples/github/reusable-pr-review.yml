@@ -1,0 +1,40 @@
+name: On-Demand PR Review
+
+run-name: "On-Demand PR Review · PR #${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}"
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [opened, synchronize, labeled, ready_for_review, edited, closed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to review"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+jobs:
+  pr-review:
+    uses: aresowj/minao/.github/workflows/pr-review.yml@v0
+    with:
+      runs_on: '["self-hosted", "linux"]'
+      pr_number: ${{ inputs.pr_number }}
+      base_branch: ${{ vars.PR_REVIEW_BASE_BRANCH }}
+      provider: ${{ vars.MINAO_PROVIDER || vars.PR_REVIEW_PROVIDER }}
+      model: ${{ vars.MINAO_MODEL || vars.PR_REVIEW_MODEL }}
+      model_options: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
+      repo_context: ${{ vars.MINAO_REPO_CONTEXT }}
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
