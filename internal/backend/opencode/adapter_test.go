@@ -1581,6 +1581,8 @@ func TestCLIModelEffortFormatting(t *testing.T) {
 		{model: review.Model{Provider: "vercel", ID: "vercel/deepseek/deepseek-v4.1-flash"}, want: "vercel/deepseek/deepseek-v4.1-flash"},
 		{model: review.Model{Provider: "vercel-token-pass", ID: "vercel-token-pass/deepseek/deepseek-v4.1-flash"}, want: "vercel/deepseek/deepseek-v4.1-flash"},
 		{model: review.Model{Provider: "vercel-token-pass", ID: "vercel-token-pass/deepseek/deepseek-v4.1-flash", Effort: "high"}, want: "vercel/deepseek/deepseek-v4.1-flash#high"},
+		{model: review.Model{Provider: "vercel-token-pass", ID: "deepseek/deepseek-v4.1-flash"}, want: "vercel/deepseek/deepseek-v4.1-flash"},
+		{model: review.Model{Provider: "vercel-token-pass", ID: "deepseek/deepseek-v4.1-flash", Effort: "high"}, want: "vercel/deepseek/deepseek-v4.1-flash#high"},
 	}
 	for _, tc := range cases {
 		if got := cliModel(tc.model); got != tc.want {

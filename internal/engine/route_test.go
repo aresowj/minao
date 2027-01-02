@@ -764,3 +764,15 @@ func TestModelCapabilitySourceNarrowsVisionBeforeExecute(t *testing.T) {
 		t.Fatalf("backend calls = %d", backend.callCount())
 	}
 }
+
+func TestAllowsVendorNamespacedModelOnGatewayProvider(t *testing.T) {
+	reg := mustDefaultRegistry(t)
+	sel := provider.Selection{
+		Provider: "vercel-token-pass",
+		Model:    "deepseek/deepseek-v4.1-flash",
+		Effort:   "default",
+	}
+	if err := validateSelectionCompatibility(reg, sel); err != nil {
+		t.Fatalf("validateSelectionCompatibility(%+v) = %v, want nil", sel, err)
+	}
+}

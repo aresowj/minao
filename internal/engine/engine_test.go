@@ -561,7 +561,7 @@ func TestExplicitIncompatibleSelectionRejectedBeforeModelCall(t *testing.T) {
 	})
 	outcome, err := engine.Run(context.Background(), sampleRequest(), RunOptions{
 		ExplicitProvider: "deepseek",
-		ExplicitModel:    "openrouter/deepseek/deepseek-v4.1-flash",
+		ExplicitModel:    "invalid model",
 	}, nil)
 	if err == nil || review.ErrorClassOf(err) != review.ClassInvalidRequest {
 		t.Fatalf("err = %v (class %s)", err, review.ErrorClassOf(err))
