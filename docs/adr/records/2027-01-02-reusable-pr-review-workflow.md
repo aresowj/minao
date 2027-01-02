@@ -21,14 +21,16 @@ while keeping `examples/github/on-demand-pr-review.yml` unchanged for
 consumers that require full local workflow ownership.
 
 Update `.github/workflows/release.yml` to narrow `on.push.tags` to `"v*.*.*"`,
-attest published release archives and manifests with
-`actions/attest-build-provenance` (`id-token: write`, `attestations: write`),
-and maintain a floating major tag (`v<major>`) for non-prerelease tags. In
-`.github/workflows/pr-review.yml`, resolve the release version from explicit
-overrides (`inputs.version` or `vars.MINAO_VERSION`), an exact `workflow_ref`
-semver tag, or the latest release (enforcing major-version parity for `@vN`
-refs), and verify `checksums.txt` plus `gh attestation verify` by default when no
-explicit SHA-256 pin is configured.
+serialize `publish` via job-level concurrency (`release-publish`), attest
+published release archives and manifests with `actions/attest-build-provenance`
+(`id-token: write`, `attestations: write`) before publishing the draft release,
+and maintain a floating major tag (`v<major>`) for the highest stable
+non-prerelease tag in that major series. In `.github/workflows/pr-review.yml`,
+accept all consumer configuration through explicit `workflow_call` inputs (never
+reading `vars.*` directly), resolve the release version from `inputs.version`,
+an exact `job.workflow_ref` semver tag, or the latest release (enforcing
+major-version parity for `@vN` refs), and verify `checksums.txt` plus
+`gh attestation verify` by default when no explicit SHA-256 pin is configured.
 
 ## Alternatives
 
@@ -43,10 +45,10 @@ used.
 ## Consequences
 
 Consumer repositories can adopt Minao with a short caller workflow pinned to
-`@v0`, an exact release tag `@vX.Y.Z`, or a commit SHA while retaining explicit
-secret passing, `MINAO_GITHUB_TOKEN` override support, and optional
-`MINAO_VERSION` / `MINAO_SHA256_*` overrides. Self-hosted runners executing the
-reusable workflow require `gh` with `attestation verify` support unless
+`@v0`, an exact release tag `@vX.Y.Z`, or a commit SHA while mapping any caller
+repository variables into explicit `with:` inputs and retaining explicit secret
+passing and `MINAO_GITHUB_TOKEN` override support. Self-hosted runners executing
+the reusable workflow require `gh` with `attestation verify` support unless
 explicit SHA-256 pins are provided or `verify_attestation: false` is set. See
 [the release guide](../../release.md) and
 [reusable workflow tests](../../../internal/parity/workflow_test.go).

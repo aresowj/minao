@@ -274,7 +274,8 @@ Both workflows download Minao directly. Public downloads need no token.
   [reusable PR review caller](examples/github/reusable-pr-review.yml), which
   calls `aresowj/minao/.github/workflows/pr-review.yml@v0`, verifies the
   release checksum and GitHub build provenance attestation by default, and
-  supports optional `MINAO_VERSION` / `MINAO_SHA256_*` overrides. If you prefer
+  supports optional `version` / `sha256_*` inputs (mapped from repo variables if
+  desired). If you prefer
   full local ownership with explicit SHA-256 pins, copy the standalone
   [PR review workflow](examples/github/on-demand-pr-review.yml) and
   [pin the version and SHA-256 checksum](docs/release.md#configuring-the-advanced-consumer-workflow).

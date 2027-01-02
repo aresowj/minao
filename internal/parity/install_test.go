@@ -479,3 +479,124 @@ echo "minao $BINARY_VERSION"
 		})
 	}
 }
+
+func TestReleaseFloatingMajorTagUpdate(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux runner workflow")
+	}
+	releaseYML := readParityFile(t, ".github/workflows/release.yml")
+	_, step, ok := strings.Cut(releaseYML, "- name: Update floating major tag\n")
+	if !ok {
+		t.Fatal("missing Update floating major tag step")
+	}
+	_, script, ok := strings.Cut(step, "run: |\n")
+	if !ok {
+		t.Fatal("missing Update floating major tag script")
+	}
+
+	fixture := t.TempDir()
+	ghPath := filepath.Join(fixture, "gh")
+	ghStub := `#!/bin/bash
+set -eu
+log="$ACTION_LOG"
+if [[ "${1:-}" != "api" ]]; then
+  echo "unexpected gh command: $*" >&2
+  exit 1
+fi
+shift
+method="GET"
+if [[ "${1:-}" == "--method" ]]; then
+  method="$2"
+  shift 2
+fi
+endpoint="${1:-}"
+shift
+case "${method} ${endpoint}" in
+  "GET repos/aresowj/minao/releases")
+    printf '%s\n' "$PUBLISHED_TAGS"
+    ;;
+  "GET repos/aresowj/minao/git/ref/tags/"*)
+    [[ "${TAG_EXISTS:-0}" == "1" ]]
+    ;;
+  "PATCH repos/aresowj/minao/git/refs/tags/"*)
+    echo "PATCH ${endpoint} $*" >> "$log"
+    ;;
+  "POST repos/aresowj/minao/git/refs")
+    echo "POST ${endpoint} $*" >> "$log"
+    ;;
+  *)
+    echo "unexpected gh api call: ${method} ${endpoint} $*" >&2
+    exit 1
+    ;;
+esac
+`
+	if err := os.WriteFile(ghPath, []byte(ghStub), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name          string
+		tag           string
+		version       string
+		publishedTags string
+		tagExists     string
+		wantAction    string
+	}{
+		{
+			name:          "skips prerelease tag",
+			tag:           "v0.2.0-rc.1",
+			version:       "0.2.0-rc.1",
+			publishedTags: "v0.1.0",
+			tagExists:     "1",
+			wantAction:    "",
+		},
+		{
+			name:          "skips when newer stable release exists in same major",
+			tag:           "v1.2.3",
+			version:       "1.2.3",
+			publishedTags: "v1.2.3\nv1.2.4",
+			tagExists:     "1",
+			wantAction:    "",
+		},
+		{
+			name:          "creates floating major tag when missing",
+			tag:           "v0.1.0",
+			version:       "0.1.0",
+			publishedTags: "v0.1.0",
+			tagExists:     "0",
+			wantAction:    "POST repos/aresowj/minao/git/refs -f ref=refs/tags/v0 -f sha=deadbeef",
+		},
+		{
+			name:          "updates existing floating major tag for highest release",
+			tag:           "v1.2.4",
+			version:       "1.2.4",
+			publishedTags: "v1.2.3\nv1.2.4\nv2.0.0",
+			tagExists:     "1",
+			wantAction:    "PATCH repos/aresowj/minao/git/refs/tags/v1 -f sha=deadbeef -F force=true",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			actionLog := filepath.Join(t.TempDir(), "actions.log")
+			cmd := exec.Command("bash", "-c", script)
+			cmd.Env = []string{
+				"PATH=" + fixture + ":" + os.Getenv("PATH"),
+				"GH_TOKEN=test-token",
+				"REPO=aresowj/minao",
+				"TAG=" + tc.tag,
+				"VERSION=" + tc.version,
+				"SHA=deadbeef",
+				"PUBLISHED_TAGS=" + tc.publishedTags,
+				"TAG_EXISTS=" + tc.tagExists,
+				"ACTION_LOG=" + actionLog,
+			}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("floating major tag update failed: %v: %s", err, out)
+			}
+			gotBytes, _ := os.ReadFile(actionLog)
+			got := strings.TrimSpace(string(gotBytes))
+			if got != tc.wantAction {
+				t.Fatalf("api action = %q, want %q", got, tc.wantAction)
+			}
+		})
+	}
+}

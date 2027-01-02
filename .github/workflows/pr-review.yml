@@ -9,7 +9,7 @@ on:
         type: string
         default: '["self-hosted", "linux"]'
       version:
-        description: "Optional Minao version without leading v (defaults to vars.MINAO_VERSION, workflow ref tag, or latest release)"
+        description: "Optional Minao version without leading v (defaults to workflow ref tag or latest release)"
         required: false
         type: string
         default: ""
@@ -30,6 +30,51 @@ on:
         default: true
       pr_number:
         description: "Optional PR number for workflow_dispatch callers"
+        required: false
+        type: string
+        default: ""
+      base_branch:
+        description: "Optional target base branch for reviews (defaults to repository default branch)"
+        required: false
+        type: string
+        default: ""
+      provider:
+        description: "Optional default model provider"
+        required: false
+        type: string
+        default: ""
+      model:
+        description: "Optional default model name/slug"
+        required: false
+        type: string
+        default: ""
+      model_options:
+        description: "Optional JSON model options override"
+        required: false
+        type: string
+        default: ""
+      repo_context:
+        description: "Optional trusted opt-in for bounded related repository context"
+        required: false
+        type: string
+        default: ""
+      anthropic_federation_rule_id:
+        description: "Optional Anthropic Workload Identity Federation rule ID"
+        required: false
+        type: string
+        default: ""
+      anthropic_organization_id:
+        description: "Optional Anthropic organization ID for WIF"
+        required: false
+        type: string
+        default: ""
+      anthropic_service_account_id:
+        description: "Optional Anthropic service account ID for WIF"
+        required: false
+        type: string
+        default: ""
+      anthropic_workspace_id:
+        description: "Optional Anthropic workspace ID for WIF"
         required: false
         type: string
         default: ""
@@ -76,7 +121,7 @@ jobs:
     # already in flight or started within the window. A review of a different
     # commit never suppresses the new commit's review.
     name: Debounce synchronize reviews
-    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == (vars.PR_REVIEW_BASE_BRANCH || github.event.repository.default_branch) && !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.base.ref == (inputs.base_branch || github.event.repository.default_branch) && !github.event.pull_request.draft && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(inputs.runs_on) }}
     timeout-minutes: 5
     concurrency:
@@ -107,9 +152,9 @@ jobs:
           GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN }}
           ATTESTATION_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
-          RELEASE_VERSION: ${{ inputs.version || vars.MINAO_VERSION }}
-          SHA256_AMD64: ${{ inputs.sha256_amd64 || vars.MINAO_SHA256_AMD64 }}
-          SHA256_ARM64: ${{ inputs.sha256_arm64 || vars.MINAO_SHA256_ARM64 }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SHA256_AMD64: ${{ inputs.sha256_amd64 }}
+          SHA256_ARM64: ${{ inputs.sha256_arm64 }}
           VERIFY_ATTESTATION: ${{ inputs.verify_attestation }}
         run: |
           set -euo pipefail
@@ -259,7 +304,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_ACTION: ${{ github.event.action }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number || github.event.inputs.pr_number }}
-          REVIEW_BASE: ${{ vars.PR_REVIEW_BASE_BRANCH || github.event.repository.default_branch }}
+          REVIEW_BASE: ${{ inputs.base_branch || github.event.repository.default_branch }}
           GH_TOKEN: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -283,7 +328,7 @@ jobs:
             fi
             exit 0
           fi
-          "$MINAO_BIN" ci gate --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
+          "$MINAO_BIN" ci gate --pr "$PR_NUMBER" --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
 
       - name: Clean up trusted reviewer
         if: always()
@@ -368,7 +413,7 @@ jobs:
         env:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number || github.event.inputs.pr_number }}
-          REVIEW_BASE: ${{ vars.PR_REVIEW_BASE_BRANCH || github.event.repository.default_branch }}
+          REVIEW_BASE: ${{ inputs.base_branch || github.event.repository.default_branch }}
           GH_TOKEN: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -378,7 +423,7 @@ jobs:
             echo "PR no longer targets the review branch" >&2
             exit 1
           fi
-          "$MINAO_BIN" ci gate --resolve-head --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
+          "$MINAO_BIN" ci gate --resolve-head --pr "$PR_NUMBER" --github-output --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}"
 
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -397,12 +442,13 @@ jobs:
           MINAO_BIN: ${{ steps.trusted.outputs.dir }}/minao
           TRUSTED_DIR: ${{ steps.trusted.outputs.dir }}/checkout
           MINAO_STATE_DIR: ${{ runner.temp }}/minao-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number || github.event.inputs.pr_number }}
           GH_TOKEN: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID || vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || inputs.anthropic_federation_rule_id }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || inputs.anthropic_organization_id }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || inputs.anthropic_service_account_id }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID || inputs.anthropic_workspace_id }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           COMMANDCODE_API_KEY: ${{ secrets.COMMANDCODE_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -411,20 +457,20 @@ jobs:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           VERCEL_TOKEN_PASS_API_KEY: ${{ secrets.VERCEL_TOKEN_PASS_API_KEY }}
           VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
-          PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
-          PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
-          PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          MINAO_PROVIDER: ${{ vars.MINAO_PROVIDER }}
-          MINAO_MODEL: ${{ vars.MINAO_MODEL }}
+          PR_REVIEW_MODEL_OPTIONS: ${{ inputs.model_options }}
+          PR_REVIEW_PROVIDER: ${{ inputs.provider }}
+          PR_REVIEW_MODEL: ${{ inputs.model }}
+          MINAO_PROVIDER: ${{ inputs.provider }}
+          MINAO_MODEL: ${{ inputs.model }}
           MINAO_FRESH_OPENCODE: "true"
           MINAO_INSTALL_SKILLS: "true"
           PR_REVIEW_FRESH_OPENCODE: "true"
           PR_REVIEW_INSTALL_SKILLS: "true"
           # Optional trusted opt-in for bounded related repository context.
-          MINAO_REPO_CONTEXT: ${{ vars.MINAO_REPO_CONTEXT }}
+          MINAO_REPO_CONTEXT: ${{ inputs.repo_context }}
         run: |
           set -euo pipefail
-          "$MINAO_BIN" ci prepare --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}" \
+          "$MINAO_BIN" ci prepare --pr "$PR_NUMBER" --event-path "${REVIEW_EVENT_PATH:-$GITHUB_EVENT_PATH}" \
             --state-dir "$MINAO_STATE_DIR" \
             --trusted-root "${MINAO_BIN%/*}" \
             --policy-root "$TRUSTED_DIR" \
@@ -464,10 +510,10 @@ jobs:
         with:
           auth-mode: ${{ steps.prepare.outputs.auth_mode }}
           claude-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic-federation-rule-id: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          anthropic-organization-id: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || vars.ANTHROPIC_ORGANIZATION_ID }}
-          anthropic-service-account-id: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          anthropic-workspace-id: ${{ secrets.ANTHROPIC_WORKSPACE_ID || vars.ANTHROPIC_WORKSPACE_ID }}
+          anthropic-federation-rule-id: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || inputs.anthropic_federation_rule_id }}
+          anthropic-organization-id: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || inputs.anthropic_organization_id }}
+          anthropic-service-account-id: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || inputs.anthropic_service_account_id }}
+          anthropic-workspace-id: ${{ secrets.ANTHROPIC_WORKSPACE_ID || inputs.anthropic_workspace_id }}
           github-token: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
           prompt: ${{ steps.prepare.outputs.claude_prompt }}
           claude-args: ${{ steps.prepare.outputs.claude_args }}
@@ -496,15 +542,15 @@ jobs:
           VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID || vars.ANTHROPIC_WORKSPACE_ID }}
-          PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
-          PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
-          PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          MINAO_PROVIDER: ${{ vars.MINAO_PROVIDER }}
-          MINAO_MODEL: ${{ vars.MINAO_MODEL }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || inputs.anthropic_federation_rule_id }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || inputs.anthropic_organization_id }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || inputs.anthropic_service_account_id }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID || inputs.anthropic_workspace_id }}
+          PR_REVIEW_MODEL_OPTIONS: ${{ inputs.model_options }}
+          PR_REVIEW_PROVIDER: ${{ inputs.provider }}
+          PR_REVIEW_MODEL: ${{ inputs.model }}
+          MINAO_PROVIDER: ${{ inputs.provider }}
+          MINAO_MODEL: ${{ inputs.model }}
           MINAO_FRESH_OPENCODE: "true"
           MINAO_INSTALL_SKILLS: "true"
           MINAO_STEP_DEADLINE_SECONDS: "2400"
@@ -536,10 +582,10 @@ jobs:
           GH_TOKEN: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || vars.ANTHROPIC_ORGANIZATION_ID }}
-          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID || vars.ANTHROPIC_WORKSPACE_ID }}
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID || inputs.anthropic_federation_rule_id }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID || inputs.anthropic_organization_id }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID || inputs.anthropic_service_account_id }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID || inputs.anthropic_workspace_id }}
           COMMANDCODE_API_KEY: ${{ secrets.COMMANDCODE_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
@@ -547,11 +593,11 @@ jobs:
           AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY }}
           VERCEL_TOKEN_PASS_API_KEY: ${{ secrets.VERCEL_TOKEN_PASS_API_KEY }}
           VERCEL_OIDC_TOKEN: ${{ secrets.VERCEL_OIDC_TOKEN }}
-          PR_REVIEW_MODEL_OPTIONS: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
-          PR_REVIEW_PROVIDER: ${{ vars.PR_REVIEW_PROVIDER }}
-          PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL }}
-          MINAO_PROVIDER: ${{ vars.MINAO_PROVIDER }}
-          MINAO_MODEL: ${{ vars.MINAO_MODEL }}
+          PR_REVIEW_MODEL_OPTIONS: ${{ inputs.model_options }}
+          PR_REVIEW_PROVIDER: ${{ inputs.provider }}
+          PR_REVIEW_MODEL: ${{ inputs.model }}
+          MINAO_PROVIDER: ${{ inputs.provider }}
+          MINAO_MODEL: ${{ inputs.model }}
           MINAO_FRESH_OPENCODE: "true"
           MINAO_INSTALL_SKILLS: "true"
           PR_REVIEW_FRESH_OPENCODE: "true"

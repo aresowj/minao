@@ -27,6 +27,11 @@ jobs:
     with:
       runs_on: '["self-hosted", "linux"]'
       pr_number: ${{ inputs.pr_number }}
+      base_branch: ${{ vars.PR_REVIEW_BASE_BRANCH }}
+      provider: ${{ vars.MINAO_PROVIDER || vars.PR_REVIEW_PROVIDER }}
+      model: ${{ vars.MINAO_MODEL || vars.PR_REVIEW_MODEL }}
+      model_options: ${{ vars.PR_REVIEW_MODEL_OPTIONS }}
+      repo_context: ${{ vars.MINAO_REPO_CONTEXT }}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

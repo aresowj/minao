@@ -94,13 +94,14 @@ Before pushing a release tag, the release operator must configure and confirm:
      assets, and runs `TestReleaseDistribution` over `dist/`.
    - `verify` runs on all six native runner/architecture pairs, verifies the
      staged distribution, and smoke-tests the matching archive's native CLI.
-   - `publish` waits for the protected `release` environment approval,
-     re-verifies `dist/`, re-checks the canonical repository, confirms the draft
-     has exactly the expected eight assets, publishes the draft with
+   - `publish` is serialized via job-level concurrency (`release-publish`),
+     waits for the protected `release` environment approval, re-verifies
+     `dist/`, signs SLSA build provenance attestations for all eight assets with
+     `actions/attest-build-provenance`, re-checks the canonical repository and
+     eight expected draft assets, publishes the draft with
      `gh release edit --draft=false`, checks that the release is no longer a
-     draft, signs SLSA build provenance attestations for all eight assets with
-     `actions/attest-build-provenance`, and updates the floating major tag
-     (for example `v0` for non-prerelease tags).
+     draft, and updates the floating major tag (for example `v0` for the highest
+     published non-prerelease tag in that major series).
 4. Inspect the published release and record the pinned checksums for
    downstream handoff. Never run the workflow from a pull request, and never
    publish during PR execution.
@@ -267,15 +268,20 @@ Version and verification behavior in `.github/workflows/pr-review.yml`:
   the installer downloads `checksums.txt`, checks the archive digest, and runs
   `gh attestation verify` against `aresowj/minao/.github/workflows/release.yml`
   (controlled by `inputs.verify_attestation`, `true` by default).
-- **Optional overrides:** Pass `inputs.version` / `vars.MINAO_VERSION` and
-  `inputs.sha256_amd64` / `vars.MINAO_SHA256_AMD64` or `inputs.sha256_arm64` /
-  `vars.MINAO_SHA256_ARM64` to override the release version or supply an explicit
-  64-hex SHA-256 pin. When an explicit pin is set, `sha256sum --check` enforces
-  that digest directly without downloading `checksums.txt` or calling
+- **Optional overrides and caller variables:** In a reusable workflow, pass
+  consumer repository variables explicitly through `with:` inputs (`base_branch`,
+  `version`, `sha256_amd64`, `sha256_arm64`, `provider`, `model`,
+  `model_options`, `repo_context`, and Anthropic WIF IDs) as shown in
+  `examples/github/reusable-pr-review.yml`; `.github/workflows/pr-review.yml`
+  never reads `vars.*` directly. When an explicit 64-hex `sha256_amd64` /
+  `sha256_arm64` pin is provided, `sha256sum --check` enforces that digest
+  directly without downloading `checksums.txt` or calling
   `gh attestation verify`.
 - **Custom runners and tokens:** Pass `inputs.runs_on` (JSON array string,
   default `'["self-hosted", "linux"]'`) and optionally `MINAO_GITHUB_TOKEN` or
-  `MINAO_RELEASE_TOKEN` via `secrets:`.
+  `MINAO_RELEASE_TOKEN` via `secrets:`. (`id-token: write` is required when
+  using Anthropic Workload Identity Federation; OpenCode providers use
+  `secrets.OPENCODE_API_KEY`.)
 
 ## Configuring the advanced consumer workflow
 
