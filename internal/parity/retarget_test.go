@@ -11,7 +11,7 @@ func TestReviewBaseGate(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux runner workflow")
 	}
-	for _, path := range []string{".github/workflows/on-demand-pr-review.yml", "examples/github/on-demand-pr-review.yml"} {
+	for _, path := range []string{".github/workflows/on-demand-pr-review.yml", ".github/workflows/pr-review.yml", "examples/github/on-demand-pr-review.yml"} {
 		t.Run(path, func(t *testing.T) {
 			workflow := readParityFile(t, path)
 			script := func(marker string) string {

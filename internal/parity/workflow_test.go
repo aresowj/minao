@@ -205,9 +205,150 @@ func TestSelfReviewWorkflowUsesMainSource(t *testing.T) {
 	}
 }
 
+func TestReusableWorkflowCompatibility(t *testing.T) {
+	yml := readParityFile(t, ".github/workflows/pr-review.yml")
+	checks := []string{
+		"workflow_call:",
+		"runs_on:",
+		`default: '["self-hosted", "linux"]'`,
+		"version:",
+		"sha256_amd64:",
+		"sha256_arm64:",
+		"verify_attestation:",
+		"pr_number:",
+		"MINAO_RELEASE_TOKEN:",
+		"MINAO_GITHUB_TOKEN:",
+		"CLAUDE_CODE_OAUTH_TOKEN:",
+		"ANTHROPIC_FEDERATION_RULE_ID:",
+		"ANTHROPIC_ORGANIZATION_ID:",
+		"ANTHROPIC_SERVICE_ACCOUNT_ID:",
+		"ANTHROPIC_WORKSPACE_ID:",
+		"ANTHROPIC_API_KEY:",
+		"COMMANDCODE_API_KEY:",
+		"DEEPSEEK_API_KEY:",
+		"OPENCODE_API_KEY:",
+		"OPENROUTER_API_KEY:",
+		"AI_GATEWAY_API_KEY:",
+		"VERCEL_TOKEN_PASS_API_KEY:",
+		"VERCEL_OIDC_TOKEN:",
+		"runs-on: ${{ fromJSON(inputs.runs_on) }}",
+		"\n  debounce:\n",
+		"\n  gate:\n",
+		"\n  close:\n",
+		"\n  review:\n",
+		"\npermissions:\n  contents: read\n",
+		"    permissions:\n      actions: read\n      contents: read",
+		"    permissions:\n      contents: read\n      pull-requests: read",
+		"    permissions:\n      contents: write\n      issues: write\n      pull-requests: write\n      id-token: write",
+		"GH_TOKEN: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}",
+		"github-token: ${{ secrets.MINAO_GITHUB_TOKEN || secrets.GITHUB_TOKEN }}",
+		"PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number || github.event.inputs.pr_number }}",
+		"GH_TOKEN: ${{ secrets.MINAO_RELEASE_TOKEN }}",
+		"ATTESTATION_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+		"WORKFLOW_REF: ${{ job.workflow_ref }}",
+		"RELEASE_VERSION: ${{ inputs.version || vars.MINAO_VERSION }}",
+		"SHA256_AMD64: ${{ inputs.sha256_amd64 || vars.MINAO_SHA256_AMD64 }}",
+		"SHA256_ARM64: ${{ inputs.sha256_arm64 || vars.MINAO_SHA256_ARM64 }}",
+		"VERIFY_ATTESTATION: ${{ inputs.verify_attestation }}",
+		"gh release view --repo aresowj/minao --json tagName --jq .tagName",
+		`--write-out '%{url_effective}'`,
+		"https://github.com/aresowj/minao/releases/latest",
+		"unset GH_TOKEN ATTESTATION_TOKEN",
+		"unset att_token",
+		"gh attestation verify \"$archive\"",
+		"--signer-workflow aresowj/minao/.github/workflows/release.yml",
+		"tar -xzf \"$archive\" --no-same-owner minao actions/claude/action.yml",
+		"\"$MINAO_BIN\" ci debounce --github-output",
+		"\"$MINAO_BIN\" ci gate --github-output",
+		"\"$MINAO_BIN\" ci gate --resolve-head --github-output",
+		"\"$MINAO_BIN\" ci prepare",
+		"\"$MINAO_BIN\" ci execute",
+		"\"$MINAO_BIN\" ci resume",
+		"\"$MINAO_BIN\" ci finalize",
+		"uses: ./.github/actions/minao-claude",
+	}
+	for _, want := range checks {
+		if !strings.Contains(yml, want) {
+			t.Errorf("reusable workflow missing %q", want)
+		}
+	}
+	if strings.Count(yml, "runs-on: ${{ fromJSON(inputs.runs_on) }}") != 4 {
+		t.Error("reusable workflow must apply inputs.runs_on to all 4 jobs")
+	}
+	if strings.Count(yml, "- *install\n") != 2 {
+		t.Error("reusable workflow must reuse *install in gate and review jobs")
+	}
+	for _, forbidden := range []string{
+		"go build",
+		"pull_request_target",
+		"workflow_run:",
+		"${{ github.event.comment.body }}",
+		"${{ secrets.GITHUB_TOKEN }}:",
+		"--reviewer ",
+		"--permission-mode bypassPermissions",
+		"--permission-mode acceptEdits",
+		"secrets.GITHUB_TOKEN }}:",
+	} {
+		if strings.Contains(yml, forbidden) {
+			t.Errorf("reusable workflow contains forbidden token %q", forbidden)
+		}
+	}
+	if strings.Contains(yml, "Bash(gh pr comment:*)") {
+		t.Error("reusable workflow must not permit direct gh pr comment writes")
+	}
+	for _, name := range []string{
+		intake.ReviewClaudeStepName,
+		intake.ReviewFailoverStepName,
+		intake.ReviewIsolatedStepName,
+	} {
+		if !strings.Contains(yml, "name: "+name) {
+			t.Errorf("reusable workflow missing review step name %q", name)
+		}
+	}
+	stepPattern := regexp.MustCompile(intake.ReviewStepPattern)
+	matched := 0
+	for _, line := range strings.Split(yml, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "- name: ") && !strings.HasPrefix(trimmed, "name: ") {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimPrefix(trimmed, "- "), "name: ")
+		if stepPattern.MatchString(name) {
+			matched++
+		}
+	}
+	if matched != 3 {
+		t.Fatalf("reusable workflow review-step names matching debounce pattern = %d, want 3", matched)
+	}
+
+	caller := readParityFile(t, "examples/github/reusable-pr-review.yml")
+	for _, want := range []string{
+		`run-name: "On-Demand PR Review · PR #${{ github.event.pull_request.number || github.event.issue.number || inputs.pr_number }}"`,
+		"issue_comment:\n    types: [created]",
+		"pull_request:\n    types: [opened, synchronize, labeled, ready_for_review, edited, closed]",
+		"workflow_dispatch:",
+		"pr_number:",
+		"permissions:\n  actions: read\n  contents: write\n  issues: write\n  pull-requests: write\n  id-token: write",
+		"uses: aresowj/minao/.github/workflows/pr-review.yml@v0",
+		"runs_on:",
+		"pr_number: ${{ inputs.pr_number }}",
+		"secrets:",
+	} {
+		if !strings.Contains(caller, want) {
+			t.Errorf("reusable caller example missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"secrets: inherit", "pull_request_target", "workflow_run:"} {
+		if strings.Contains(caller, forbidden) {
+			t.Errorf("reusable caller example contains forbidden token %q", forbidden)
+		}
+	}
+}
+
 func TestReleaseWorkflowPublicDistribution(t *testing.T) {
 	releaseYML := readParityFile(t, ".github/workflows/release.yml")
 	for _, want := range []string{
+		`      - "v*.*.*"`,
 		`if [[ "$REPO" != "aresowj/minao" ]]; then`,
 		`gh api "repos/${REPO}/compare/${SHA}...main"`,
 		`repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&status=success`,
@@ -215,14 +356,22 @@ func TestReleaseWorkflowPublicDistribution(t *testing.T) {
 		"MINAO_VERIFY_RELEASE: \"1\"",
 		"go test -count=1 -run '^(TestReleaseDistribution|TestNativeArchiveSmoke)$' ./internal/releasecheck",
 		"gh release edit \"$TAG\" --repo \"$REPO\" --draft=false --verify-tag",
+		"id-token: write",
+		"attestations: write",
+		"actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+		"name: Update floating major tag",
+		`if [[ "$TAG" == *-* ]]; then`,
+		`major_tag="v${VERSION%%.*}"`,
+		`gh api --method PATCH "repos/${REPO}/git/refs/tags/${major_tag}"`,
+		`gh api --method POST "repos/${REPO}/git/refs" -f "ref=refs/tags/${major_tag}"`,
 	} {
 		if !strings.Contains(releaseYML, want) {
 			t.Errorf("release workflow missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{".private", "private repository", "private release", "private Minao"} {
+	for _, forbidden := range []string{".private", "private repository", "private release", "private Minao", "      - \"v*\"\n"} {
 		if strings.Contains(releaseYML, forbidden) {
-			t.Errorf("release workflow still contains private-only marker %q", forbidden)
+			t.Errorf("release workflow contains forbidden token %q", forbidden)
 		}
 	}
 	if strings.Count(releaseYML, `if [[ "$REPO" != "aresowj/minao" ]]; then`) != 2 {
