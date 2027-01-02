@@ -430,7 +430,7 @@ func (e *Engine) planSelection(ctx context.Context, sel provider.Selection, inpu
 	if input.Profile != nil && strings.TrimSpace(input.Profile.Effort) != "" {
 		sel.Effort = strings.TrimSpace(input.Profile.Effort)
 	}
-	if err := validateSelectionCompatibility(e.registry, rp, sel); err != nil {
+	if err := validateSelectionCompatibility(e.registry, sel); err != nil {
 		return RoutePlan{}, review.WrapError(review.ClassInvalidRequest, op, err)
 	}
 	if verifyAuth && input.RequireAuth {
@@ -544,19 +544,13 @@ func (e *Engine) planSelection(ctx context.Context, sel provider.Selection, inpu
 	}, nil
 }
 
-func validateSelectionCompatibility(reg *provider.Registry, rp provider.ResolvedProvider, sel provider.Selection) error {
+func validateSelectionCompatibility(reg *provider.Registry, sel provider.Selection) error {
 	if reg == nil {
 		return errors.New("registry is nil")
 	}
 	model := strings.TrimSpace(sel.Model)
 	if model == "" || len(model) > 512 || strings.ContainsAny(model, " \t\r\n\x00") {
 		return fmt.Errorf("model %q is invalid", sel.Model)
-	}
-	if slash := strings.IndexByte(model, '/'); slash > 0 {
-		namespace := strings.ToLower(strings.TrimSpace(model[:slash]))
-		if canonical, err := reg.ResolveProviderName(namespace); err == nil && canonical != rp.Name {
-			return fmt.Errorf("model %q belongs to provider %q, not %q", model, canonical, rp.Name)
-		}
 	}
 	if strings.TrimSpace(sel.Effort) == "" {
 		return errors.New("effort is required")
